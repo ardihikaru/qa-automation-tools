@@ -17,9 +17,9 @@ import (
 	"github.com/qa-automation/ai-backend/internal/auth"
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/models"
+	"github.com/qa-automation/ai-backend/internal/services/configstore"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
 	"github.com/qa-automation/ai-backend/internal/services/knowledge"
-	"github.com/qa-automation/ai-backend/internal/services/configstore"
 	"github.com/qa-automation/ai-backend/internal/services/repopool"
 )
 
