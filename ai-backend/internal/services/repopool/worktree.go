@@ -301,8 +301,8 @@ func (p *Pool) OpenPR(ctx context.Context, wt, base, head, title, body string) (
 	if t := strings.TrimSpace(title); t == "" || len(t) > 250 || strings.HasPrefix(t, "-") {
 		return "", inputErr("invalid PR title")
 	}
-	// `gh pr create` works on GitHub only: refuse a worktree whose origin is elsewhere.
-	if origin, err := run(ctx, wt, []string{wt}, 10*time.Second, "git", "remote", "get-url", "origin"); err != nil || !IsGitHub(origin) {
+	// `gh pr create` works on GitHub only: refuse a worktree whose origin is a remote on another host.
+	if origin, err := run(ctx, wt, []string{wt}, 10*time.Second, "git", "remote", "get-url", "origin"); err == nil && remoteOffGitHub(origin) {
 		return "", ErrNotGitHub
 	}
 	out, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body", body)

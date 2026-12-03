@@ -141,6 +141,20 @@ func RepoHost(raw string) string {
 // IsGitHub reports whether raw is a GitHub repository URL.
 func IsGitHub(raw string) bool { return RepoHost(raw) == githubHost }
 
+// remoteOffGitHub reports whether a git remote names a host other than GitHub (an https/ssh URL
+// or an scp-like "user@host:path"). A local path is not a host (tests use local bare origins).
+func remoteOffGitHub(remote string) bool {
+	s := strings.TrimSpace(remote)
+	if IsGitHub(s) {
+		return false
+	}
+	if u, err := url.Parse(s); err == nil && u.Host != "" {
+		return true
+	}
+	at, colon := strings.Index(s, "@"), strings.Index(s, ":")
+	return at > 0 && colon > at && !strings.Contains(s[:at], "/")
+}
+
 // fetchURL is the https URL git clones and fetches from: the GitHub form for GitHub, else the
 // validated host URL with its original case and a ".git" suffix. It never carries credentials.
 func fetchURL(raw string) string {

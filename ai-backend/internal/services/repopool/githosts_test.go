@@ -300,8 +300,17 @@ func TestOpenPRRefusesNonGitHubOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The test origin is a local path: not GitHub, so gh is never started.
+	// An origin on another host: refused before gh is started.
+	gitT(t, wt, "remote", "set-url", "origin", "https://git.example.com/group/monorepo.git")
 	if _, err := p.OpenPR(context.Background(), wt, "main", "qa-auto/tc-a-002", "title", "body"); !errors.Is(err, ErrNotGitHub) {
 		t.Fatalf("want ErrNotGitHub, got %v", err)
+	}
+	for remote, off := range map[string]bool{
+		"https://github.com/o/r.git": false, "git@github.com:o/r.git": false, "/tmp/origin.git": false, "../origin.git": false,
+		"https://git.example.com/g/r.git": true, "git@git.example.com:g/r.git": true, "ssh://git@git.example.com/g/r": true,
+	} {
+		if remoteOffGitHub(remote) != off {
+			t.Errorf("remoteOffGitHub(%q) = %v", remote, !off)
+		}
 	}
 }
