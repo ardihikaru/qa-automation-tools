@@ -79,6 +79,16 @@ type ValidateOptions struct {
 	// Kind is the repository kind GAOS asked for (GAOS_RELEASE_B.md §3.2): "be" allows only
 	// tests/api/rest/, "fullstack" only tests/web/; "" allows either.
 	Kind string
+	// UpdatePath is set on an update: the file must be returned at exactly this existing path
+	// (which may be any runnable spec folder, e.g. tests/api/graphql/), instead of PathRe's.
+	UpdatePath string
+}
+
+// UpdatePathOK reports whether p may be rewritten by an update of code: a clean, relative path
+// under tests/ whose file name is the case's spec.
+func UpdatePathOK(code, p string) bool {
+	return CaseCodeRe.MatchString(code) && len(p) <= 300 && path.Clean(p) == p && !strings.Contains(p, "..") &&
+		strings.HasPrefix(p, "tests/") && strings.HasSuffix(p, "/"+code+".spec.ts")
 }
 
 var (
@@ -139,10 +149,17 @@ func Validate(f GeneratedFile, o ValidateOptions) error {
 	if !CaseCodeRe.MatchString(o.Code) {
 		return errors.New("invalid case code")
 	}
-	if !PathRe(o.Code).MatchString(f.Path) || path.Clean(f.Path) != f.Path {
+	switch {
+	case o.UpdatePath != "":
+		// An update rewrites the existing file in place; the kind's folder rule is for new files.
+		if f.Path != o.UpdatePath || !UpdatePathOK(o.Code, f.Path) {
+			return fmt.Errorf("the path must be the existing spec %s", o.UpdatePath)
+		}
+	case !PathRe(o.Code).MatchString(f.Path) || path.Clean(f.Path) != f.Path:
 		return fmt.Errorf("the path must be tests/<web|api/rest>/<module>/%s.spec.ts", o.Code)
 	}
 	switch {
+	case o.UpdatePath != "":
 	case o.Kind == "be" && !strings.HasPrefix(f.Path, "tests/api/rest/"):
 		return fmt.Errorf("this repository is backend only: the path must be tests/api/rest/<module>/%s.spec.ts", o.Code)
 	case o.Kind == "fullstack" && !strings.HasPrefix(f.Path, "tests/web/"):

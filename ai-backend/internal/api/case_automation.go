@@ -183,7 +183,7 @@ func (r *Router) handleCaseAction(w http.ResponseWriter, req *http.Request, pid 
 type caseEnqueueIn struct {
 	PID         int
 	Code        string
-	Action      string // "run" | "create-automation"
+	Action      string // "run" | "create-automation" | "update-automation"
 	TriggeredBy string
 	BatchID     string
 	BatchSeq    int
@@ -191,6 +191,9 @@ type caseEnqueueIn struct {
 	// auto-merge of the approved spec (only GAOS's route sets either).
 	Kind      string
 	AutoMerge bool
+	// Note is what an update-automation must change in the case's existing spec (only GAOS's
+	// route sets it, mode update).
+	Note string
 }
 
 // caseErr is a refusal, typed so a non-HTTP caller (the epic driver) can act on it.
@@ -223,7 +226,7 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 	if r.executor == nil || r.repoPool == nil || r.caseAuto.hostPool == "" {
 		return refuse(http.StatusServiceUnavailable, "unconfigured", "case automation is not configured (playwright-executor, REPO_POOL_DIR and REPO_POOL_HOST_DIR are needed)")
 	}
-	if action == "create-automation" && (r.aiService == nil || !r.aiService.Configured()) {
+	if action != "run" && (r.aiService == nil || !r.aiService.Configured()) {
 		return refuse(http.StatusServiceUnavailable, "unconfigured", "AI is not configured")
 	}
 	c, err := r.loadCase(ctx, d, pid, code)
@@ -245,12 +248,14 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		return refuse(http.StatusConflict, "no_spec", "the case has no automation spec to run")
 	case action == "create-automation" && hasSpec:
 		return refuse(http.StatusConflict, "has_spec", "the case already has an automation spec")
+	case action == "update-automation" && !hasSpec:
+		return refuse(http.StatusConflict, "no_spec", "the case has no automation spec to update")
 	case repo == nil:
 		return refuse(http.StatusConflict, "no_repo", "the product has no automation repo")
 	}
 	payload := map[string]interface{}{"product_id": pid, "case_code": code, "triggered_by": in.TriggeredBy}
 	jobType := "case_run"
-	if action == "run" {
+	if action != "create-automation" {
 		for _, p := range c.SpecPaths {
 			if !runnableSpec(p) {
 				return refuse(http.StatusConflict, "bad_spec", "the case's spec cannot be run here (only tests/web, tests/api/rest and tests/api/graphql specs are supported)")
@@ -259,6 +264,8 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		if len(c.SpecPaths) > 5 {
 			c.SpecPaths = c.SpecPaths[:5]
 		}
+	}
+	if action == "run" {
 		abs, err := r.repoPool.ResolveDir(repo.RootDir)
 		if err != nil {
 			return refuse(http.StatusConflict, "no_repo", "the automation repo is not available in the pool")
@@ -275,6 +282,11 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		payload["spec_paths"] = []string{}
 		payload["branch"] = repopool.AutoBranch(code)
 		payload["pr_url"] = ""
+		if action == "update-automation" {
+			// The machine rewrites the first existing spec in place (caseJobFor: Job.SpecPath).
+			payload["spec_paths"] = c.SpecPaths
+			payload["update_note"] = in.Note
+		}
 	}
 	if in.BatchID != "" {
 		payload["batch_id"] = in.BatchID
@@ -611,9 +623,19 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 	if o := r.dashboardOrigin; o != "" && o != "*" {
 		job.JobURL = strings.TrimRight(o, "/") + "/jobs/" + jobID
 	}
-	if sp, ok := payload["spec_paths"].([]interface{}); ok && len(sp) > 0 {
-		job.SpecPath, _ = sp[0].(string)
+	// spec_paths is []string in the payload of a job this process enqueued, []interface{} once
+	// read back from the database.
+	switch sp := payload["spec_paths"].(type) {
+	case []interface{}:
+		if len(sp) > 0 {
+			job.SpecPath, _ = sp[0].(string)
+		}
+	case []string:
+		if len(sp) > 0 {
+			job.SpecPath = sp[0]
+		}
 	}
+	job.UpdateNote, _ = payload["update_note"].(string)
 	return job, repo, nil
 }
 

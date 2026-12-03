@@ -16,10 +16,10 @@ func specAutoMergeOn() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("QA_SPEC_AUTO_MERGE")), "on")
 }
 
-// gaosCapabilities answers the capabilities of this build: "kind" always, "auto-merge" only when
-// the operator turned the switch on.
+// gaosCapabilities answers the capabilities of this build: "kind" and "update" (mode update of
+// POST /api/v1/gaos/automation) always, "auto-merge" only when the operator turned the switch on.
 func (r *Router) gaosCapabilities(w http.ResponseWriter, _ *http.Request) {
-	caps := []string{"kind"}
+	caps := []string{"kind", "update"}
 	if specAutoMergeOn() {
 		caps = append(caps, "auto-merge")
 	}

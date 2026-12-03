@@ -173,7 +173,7 @@ func TestSpecAutoMergeEnablesOnlyWhenEveryCheckHolds(t *testing.T) {
 
 func TestGAOSCapabilitiesFollowTheSwitch(t *testing.T) {
 	r := &Router{}
-	for _, tc := range []struct{ env, want string }{{"", `["kind"]`}, {"on", `["kind","auto-merge"]`}} {
+	for _, tc := range []struct{ env, want string }{{"", `["kind","update"]`}, {"on", `["kind","update","auto-merge"]`}} {
 		t.Setenv("QA_SPEC_AUTO_MERGE", tc.env)
 		w := httptest.NewRecorder()
 		r.gaosCapabilities(w, httptest.NewRequest(http.MethodGet, gaosCapabilitiesPath, nil))
