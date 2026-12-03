@@ -26,7 +26,8 @@ func (testCatalog) Name() string { return TestCatalogFormatName }
 // Version 2: optional 13th column "Prod since" (MODULE_CHECKLIST_EXPORT.md, Amendment 1).
 // Version 3: optional 14th column "Periode pelaksanaan" (development period, Amendment 2).
 // Version 4: GFM cell escaping (`\|`) and <br> decoding in cells and story text.
-func (testCatalog) Version() int { return 4 }
+// Version 5: the MOB level (mobile cases, listed only; MONOREPO_AND_GIT_HOSTS.md).
+func (testCatalog) Version() int { return 5 }
 
 const (
 	modulesDir = "docs/modules/"

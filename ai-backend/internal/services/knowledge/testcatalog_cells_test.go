@@ -96,7 +96,7 @@ func TestStoryTextRoundTrip(t *testing.T) {
 }
 
 func TestParserVersion(t *testing.T) {
-	if v := (testCatalog{}).Version(); v != 4 {
-		t.Errorf("Version = %d, want 4", v)
+	if v := (testCatalog{}).Version(); v != 5 {
+		t.Errorf("Version = %d, want 5", v)
 	}
 }
