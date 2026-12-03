@@ -141,14 +141,21 @@ func (s *Syncer) ConvertCatalogEdit(ctx context.Context, pid int, r *CatalogEdit
 	if s.drafts == nil || !s.drafts.Enabled() {
 		return nil, ErrTranslationDisabled
 	}
+	current, err := s.currentCatalogText(ctx, pid, r)
+	if err != nil {
+		return nil, err
+	}
 	orig := map[string]string{}
 	for field, p := range r.translatable() {
 		typed := strings.TrimSpace(*p)
 		if typed == "" || typed == "—" {
 			continue
 		}
+		if cur, ok := current[field]; ok && cur == typed {
+			continue // unchanged: the form sends it back as stored, in whatever language the repo has it
+		}
 		cctx, cancel := context.WithTimeout(ctx, s.aiTimeout)
-		en, src, err := s.drafts.draftToEnglish(cctx, pid, typed)
+		en, src, err := s.drafts.draftToEnglish(cctx, pid, typed, LangID)
 		cancel()
 		if err != nil {
 			return nil, err
@@ -160,6 +167,51 @@ func (s *Syncer) ConvertCatalogEdit(ctx context.Context, pid int, r *CatalogEdit
 		orig[field] = typed
 	}
 	return orig, nil
+}
+
+// currentCatalogText is the stored text of the fields an update may send back unchanged, keyed like
+// translatable(): only what the user changed is converted (an unchanged Bahasa name in the repo
+// must not be "translated" by an edit of the notes).
+func (s *Syncer) currentCatalogText(ctx context.Context, pid int, r *CatalogEditRequest) (map[string]string, error) {
+	out := map[string]string{}
+	var err error
+	switch r.Kind {
+	case EditFeatureUpdate:
+		var name, notes, sub string
+		err = s.DB.QueryRow(ctx, `SELECT f.name, COALESCE(f.notes, ''), COALESCE(sm.name, '') FROM kb_features f
+LEFT JOIN kb_submodules sm ON sm.product_id = f.product_id AND sm.code = f.submodule_code
+WHERE f.product_id = ? AND f.code = ? AND f.removed_at IS NULL`, pid, r.Code).Scan(&name, &notes, &sub)
+		out["feature.name"], out["feature.notes"], out["feature.submodule"] = name, notes, sub
+	case EditFeatureCreate:
+		// Picking an existing sub-module sends its stored name: it is not new text.
+		rs, qerr := s.DB.Query(ctx, `SELECT name FROM kb_submodules WHERE product_id = ? AND module_code = ? AND removed_at IS NULL`, pid, r.ModuleCode)
+		if qerr != nil {
+			return nil, qerr
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var n string
+			if err := rs.Scan(&n); err != nil {
+				return nil, err
+			}
+			if r.Feature != nil && strings.EqualFold(strings.TrimSpace(r.Feature.Submodule), n) {
+				out["feature.submodule"] = strings.TrimSpace(r.Feature.Submodule)
+			}
+		}
+		return out, rs.Err()
+	case EditModuleUpdate:
+		var name string
+		err = s.DB.QueryRow(ctx, `SELECT name FROM kb_modules WHERE product_id = ? AND code = ?`, pid, r.Code).Scan(&name)
+		out["name"] = name
+	case EditSubmoduleUpdate:
+		var name string
+		err = s.DB.QueryRow(ctx, `SELECT name FROM kb_submodules WHERE product_id = ? AND code = ?`, pid, r.Code).Scan(&name)
+		out["name"] = name
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]string{}, nil
+	}
+	return out, err
 }
 
 // CatalogEditRow is one kb_catalog_edits row as the API returns it.

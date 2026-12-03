@@ -31,12 +31,14 @@ func (s *Syncer) SetDraftTranslator(t *Translator) { s.drafts = t }
 
 const draftSystem = `You convert text of a software QA test catalog (a hospital information system) to English.
 
-The user message is a JSON object {"text": string}. Reply with ONLY a JSON object (no prose, no code fences): {"source_lang": "en" | "id" | "mixed", "text": string}.
+The user message is a JSON object {"text": string, "declared_lang"?: "en" | "id"}. Reply with ONLY a JSON object (no prose, no code fences): {"source_lang": "en" | "id" | "mixed", "text": string}.
 
 source_lang is the language the input is written in:
 - "en": the input is already English; text is the input unchanged.
 - "id": the input is Indonesian; text is its natural English translation.
 - "mixed": the input mixes both; text is the whole input in English.
+
+declared_lang is the language the writer said they typed in. When it is "id", the input is Indonesian unless every word of it is English: short Indonesian notes and phrases that contain English technical words (for example "end-to-end", "billing", "login") are "id" or "mixed", never "en".
 
 Keep these exactly as written, inside the English text: the keywords Given / When / Then; UI element, button, menu, tab and field labels; field names; codes (for example TC-ABC-001, US-ABC-01, A01.07); URLs; identifiers; anything in backticks or {curly braces}. Translate only the prose around them. Do not add, drop or reorder them. Keep line breaks. Never add explanations.`
 
@@ -85,11 +87,16 @@ func checkDraftReply(src string, r draftReply) error {
 
 // draftToEnglish converts one text. english is the text to store, srcLang what the model found.
 // An invalid reply is retried once; a failed call is not.
-func (t *Translator) draftToEnglish(ctx context.Context, pid int, text string) (english, srcLang string, err error) {
+// declared is the language the writer chose (en, id, or ""). When it is id and the model still says
+// "en", the call is retried once with that pointed out: a model can take a short Indonesian phrase
+// with English words for English (CATALOG_EDITING.md, found in the live test).
+func (t *Translator) draftToEnglish(ctx context.Context, pid int, text, declared string) (english, srcLang string, err error) {
 	in, _ := json.Marshal(struct {
-		Text string `json:"text"`
-	}{text})
+		Text     string `json:"text"`
+		Declared string `json:"declared_lang,omitempty"`
+	}{text, declared})
 	msgs := []models.Message{{Role: "system", Content: draftSystem}, {Role: "user", Content: string(in)}}
+	pushedBack := false
 	ref := fmt.Sprintf("draft-%d-%d", pid, time.Now().UnixNano())
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -106,6 +113,13 @@ func (t *Translator) draftToEnglish(ctx context.Context, pid int, text string) (
 		}
 		if perr != nil {
 			last = perr
+			continue
+		}
+		if r.SourceLang == "en" && declared == LangID && !pushedBack {
+			pushedBack = true
+			msgs = append(msgs, models.Message{Role: "assistant", Content: reply},
+				models.Message{Role: "user", Content: `The writer declared this text Indonesian. Unless every word is English, translate it to English and answer source_lang "id" or "mixed". Reply with the JSON object only.`})
+			attempt-- // the push-back does not use up the retry for an invalid reply
 			continue
 		}
 		if r.SourceLang == "en" {
@@ -156,7 +170,7 @@ func (s *Syncer) convertDraft(ctx context.Context, pid int, raw any) (*draftOrig
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.aiTimeout)
 	defer cancel()
-	en, src, err := s.drafts.draftToEnglish(cctx, pid, trimmed)
+	en, src, err := s.drafts.draftToEnglish(cctx, pid, trimmed, lang)
 	if err != nil {
 		return nil, err
 	}

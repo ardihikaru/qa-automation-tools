@@ -239,3 +239,39 @@ func TestConvertCatalogEditAndStoreOriginals(t *testing.T) {
 		t.Fatalf("en: %v %v", orig, err)
 	}
 }
+
+func TestCatalogEditConvertsOnlyChangedTextAndPushesBack(t *testing.T) {
+	e := newPubEnv(t, "claude-haiku-5-5")
+	ctx := context.Background()
+	var asked []string
+	e.chat.reply = func(text string, n int) (string, error) {
+		asked = append(asked, text)
+		if text == "catatan uji otomatis dari pengujian end-to-end" {
+			if len(asked) == 1 || asked[len(asked)-2] != text {
+				return jsonReply("en", text), nil // the live model's mistake: Indonesian taken for English
+			}
+			return jsonReply("id", "automated test note from end-to-end testing"), nil
+		}
+		return jsonReply("id", "SHOULD NOT BE CALLED"), nil
+	}
+	cur, err := e.s.Entity(ctx, e.pid, TypeFeature, "A01.01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := cur["name"].(string)
+	req := &CatalogEditRequest{Kind: EditFeatureUpdate, Code: "A01.01", Lang: LangID,
+		Feature: &FeatureFields{Name: name, Notes: "catatan uji otomatis dari pengujian end-to-end", Status: "PROD"}}
+	orig, err := e.s.ConvertCatalogEdit(ctx, e.pid, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Feature.Name != name {
+		t.Fatalf("the unchanged name was converted: %q", req.Feature.Name)
+	}
+	if req.Feature.Notes != "automated test note from end-to-end testing" || orig["feature.notes"] != "catatan uji otomatis dari pengujian end-to-end" || len(orig) != 1 {
+		t.Fatalf("notes %q orig %v", req.Feature.Notes, orig)
+	}
+	if len(asked) != 2 {
+		t.Fatalf("model asked %d times (%v), want the notes twice (push-back)", len(asked), asked)
+	}
+}
