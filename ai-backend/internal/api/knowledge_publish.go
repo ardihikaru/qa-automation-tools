@@ -118,6 +118,10 @@ func (r *Router) startPublish(w http.ResponseWriter, req *http.Request, pid int,
 		writeJSONError(w, http.StatusConflict, "the product has no automation repo")
 		return
 	}
+	if !repopool.IsGitHub(repo.RepoURL) {
+		writeJSONError(w, http.StatusConflict, errPRNeedsGitHub)
+		return
+	}
 	if err := publishGuard(ctx, r, repo.ID); err != nil {
 		publishGuardError(w, err)
 		return
@@ -371,7 +375,12 @@ func (r *Router) runDraftsPublish(id string, payload map[string]interface{}) {
 	}
 
 	// Codes, render and the round-trip gate (steps 4 to 6).
-	files, err := readDocsTree(wt)
+	// The catalog lives in the automation project (sub_dir of a monorepo); git paths are repo-relative.
+	proj := wt
+	if repo.SubDir != "" {
+		proj = filepath.Join(wt, filepath.FromSlash(repo.SubDir))
+	}
+	files, err := readDocsTree(proj)
 	if err != nil {
 		fail(fmt.Errorf("reading the catalog failed: %w", err), caseauto.StepWrite)
 		return
@@ -386,7 +395,7 @@ func (r *Router) runDraftsPublish(id string, payload map[string]interface{}) {
 		fail(fmt.Errorf("rendering the drafts failed: %w", err), caseauto.StepWrite)
 		return
 	}
-	if err := writeCatalogFile(wt, rendered.File, rendered.Content); err != nil {
+	if err := writeCatalogFile(proj, rendered.File, rendered.Content); err != nil {
 		fail(fmt.Errorf("writing %s failed: %w", rendered.File, err), caseauto.StepWrite)
 		return
 	}
@@ -406,7 +415,7 @@ func (r *Router) runDraftsPublish(id string, payload map[string]interface{}) {
 	// Commit, push, pull request.
 	ev("info", caseauto.StepPush, "committing and pushing "+branch)
 	msg := fmt.Sprintf("docs(catalog): add %d stories and %d test cases to %s", len(set.Stories), len(set.Cases), epic)
-	if err := git.Commit(ctx, wt, msg, []string{rendered.File}); err != nil {
+	if err := git.Commit(ctx, wt, msg, []string{(&poolRepo{repo: repo}).repoPath(rendered.File)}); err != nil {
 		fail(fmt.Errorf("commit failed: %w", err), caseauto.StepPush)
 		return
 	}

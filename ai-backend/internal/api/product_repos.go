@@ -84,6 +84,7 @@ type repoBody struct {
 	Name          string   `json:"name"`
 	RepoURL       string   `json:"repo_url"`
 	RootDir       string   `json:"root_dir"`
+	SubDir        string   `json:"sub_dir"`
 	IsMain        bool     `json:"is_main"`
 	IsAutomation  bool     `json:"is_automation"`
 	IsCentral     bool     `json:"is_central"`
@@ -95,6 +96,7 @@ type repoPatch struct {
 	Name         *string `json:"name"`
 	RepoURL      *string `json:"repo_url"`
 	RootDir      *string `json:"root_dir"`
+	SubDir       *string `json:"sub_dir"`
 	IsMain       *bool   `json:"is_main"`
 	IsAutomation *bool   `json:"is_automation"`
 	IsCentral    *bool   `json:"is_central"`
@@ -169,9 +171,22 @@ func normalizeBranches(branches []string, def string, strict bool) ([]string, st
 	return list, def, ""
 }
 
+// normalizeSubDir trims and validates a sub_dir (the automation project inside a monorepo
+// checkout): empty is allowed, otherwise the root_dir path rules apply.
+func normalizeSubDir(sub *string) string {
+	*sub = strings.Trim(strings.TrimSpace(*sub), "/")
+	if err := repopool.ValidateSubDir(*sub); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 // validateRepo validates and normalises a repo for creation (branches optional).
 func validateRepo(in *repoBody) string {
 	if msg := validateRepoFields(&in.Name, &in.RepoURL, &in.RootDir); msg != "" {
+		return msg
+	}
+	if msg := normalizeSubDir(&in.SubDir); msg != "" {
 		return msg
 	}
 	list, def, msg := normalizeBranches(in.Branches, in.DefaultBranch, false)
@@ -274,8 +289,8 @@ func mirrorAutomationToLegacy(tx *sql.Tx, productID int) error {
 }
 
 func insertRepo(ctx context.Context, q queryer, productID int, in repoBody) (int, error) {
-	res, err := q.ExecContext(ctx, `INSERT INTO product_repos (product_id, name, repo_url, root_dir, is_main, is_automation, is_central)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, productID, in.Name, in.RepoURL, in.RootDir, in.IsMain, in.IsAutomation, in.IsCentral)
+	res, err := q.ExecContext(ctx, `INSERT INTO product_repos (product_id, name, repo_url, root_dir, sub_dir, is_main, is_automation, is_central)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, productID, in.Name, in.RepoURL, in.RootDir, in.SubDir, in.IsMain, in.IsAutomation, in.IsCentral)
 	if err != nil {
 		return 0, err
 	}
@@ -621,7 +636,13 @@ func (r *Router) updateRepo(w http.ResponseWriter, req *http.Request, d *db.DB, 
 		if !ok {
 			return errRepoNotFound
 		}
-		name, repoURL, rootDir := cur.Name, cur.RepoURL, cur.RootDir
+		name, repoURL, rootDir, subDir := cur.Name, cur.RepoURL, cur.RootDir, cur.SubDir
+		if patch.SubDir != nil {
+			subDir = *patch.SubDir
+			if msg := normalizeSubDir(&subDir); msg != "" {
+				return badRequest(msg)
+			}
+		}
 		if patch.Name != nil {
 			name = *patch.Name
 		}
@@ -672,13 +693,13 @@ func (r *Router) updateRepo(w http.ResponseWriter, req *http.Request, d *db.DB, 
 		if patch.IsCentral != nil {
 			isCentral = *patch.IsCentral
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE product_repos SET name=?, repo_url=?, root_dir=?, is_main=?, is_automation=?, is_central=? WHERE id=?`,
-			name, repoURL, rootDir, isMain, isAutomation, isCentral, rid); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE product_repos SET name=?, repo_url=?, root_dir=?, sub_dir=?, is_main=?, is_automation=?, is_central=? WHERE id=?`,
+			name, repoURL, rootDir, subDir, isMain, isAutomation, isCentral, rid); err != nil {
 			return err
 		}
-		// Verification depends on the URL and directory, and a repo's report shape depends on its
+		// Verification depends on the URL and directories, and a repo's report shape depends on its
 		// automation role, so a newly promoted automation repo starts unverified as well.
-		if repoURL != cur.RepoURL || rootDir != cur.RootDir || promoteAutomation {
+		if repoURL != cur.RepoURL || rootDir != cur.RootDir || subDir != cur.SubDir || promoteAutomation {
 			if err := clearVerify(ctx, tx, rid); err != nil {
 				return err
 			}

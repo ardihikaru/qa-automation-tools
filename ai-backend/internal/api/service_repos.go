@@ -123,7 +123,8 @@ func (r *Router) SpecReader() gaossync.SpecReader {
 		if err != nil || repo == nil {
 			return nil, os.ErrNotExist
 		}
-		root, err := r.repoPool.ResolveDir(repo.RootDir)
+		// Spec paths are relative to the automation project (sub_dir of a monorepo).
+		root, err := r.repoPool.ResolveDir(repo.ProjectDir())
 		if err != nil {
 			return nil, err
 		}

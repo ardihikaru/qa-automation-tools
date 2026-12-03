@@ -69,7 +69,7 @@ func gaosAutomationFixture(t *testing.T) (*Router, *db.DB) {
 	r.SetGAOSInboundToken(inboundTok)
 	must(t, d, `INSERT INTO products (id, name, repo_url, staging_url, root_dir) VALUES (1,'SUT','r1','s1','d1'),(2,'OTHER','r2','s2','d2')`)
 	must(t, d, `INSERT INTO product_settings (product_id, gaos_integrated, gaos_product_id) VALUES (1,1,'p-6'),(2,0,'p-7')`)
-	must(t, d, `INSERT INTO product_repos (product_id, name, repo_url, root_dir, is_main, is_automation) VALUES (1,'auto','u','auto-dir',1,1)`)
+	must(t, d, `INSERT INTO product_repos (product_id, name, repo_url, root_dir, is_main, is_automation) VALUES (1,'auto','https://github.com/o/auto','auto-dir',1,1)`)
 	addCase(t, d, "TC-AUTH-001", "AUTH", "planned", "", "P0", `[]`)
 	exec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)

@@ -1173,6 +1173,13 @@ ALTER TABLE ai_conversations MODIFY kind VARCHAR(16) NOT NULL;`,
   INDEX idx_kb_publications_state (product_id, state),
   CONSTRAINT fk_kb_publications_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// MONOREPO_AND_GIT_HOSTS.md: the automation project's directory inside a repo checkout (a
+	// monorepo); '' = the checkout root, today's behaviour.
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'product_repos' AND column_name = 'sub_dir'
+ALTER TABLE product_repos ADD COLUMN sub_dir VARCHAR(200) NOT NULL DEFAULT '' AFTER root_dir;`,
+	// The sub_dir a knowledge sync read, so a changed sub_dir is never an "unchanged commit".
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'kb_syncs' AND column_name = 'sub_dir'
+ALTER TABLE kb_syncs ADD COLUMN sub_dir VARCHAR(200) NOT NULL DEFAULT '' AFTER branch;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

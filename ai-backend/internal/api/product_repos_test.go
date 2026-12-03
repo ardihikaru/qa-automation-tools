@@ -163,7 +163,7 @@ func TestProductJSONShape(t *testing.T) {
 		}
 	}
 	repo := m["repos"].([]any)[0].(map[string]any)
-	for _, k := range []string{"id", "product_id", "name", "repo_url", "root_dir", "is_main", "is_automation", "is_central", "default_branch", "branches",
+	for _, k := range []string{"id", "product_id", "name", "repo_url", "root_dir", "sub_dir", "is_main", "is_automation", "is_central", "default_branch", "branches",
 		"playwright_accessible", "last_verified_at", "verify_report", "sync_report", "created_at", "updated_at"} {
 		if _, ok := repo[k]; !ok {
 			t.Errorf("repo JSON lacks %q", k)

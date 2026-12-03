@@ -32,7 +32,7 @@ const productCols = `id, name, repo_url, staging_url, root_dir, branch, playwrig
 	last_verified_at, verify_report, created_at, updated_at`
 
 // repoCols selects from product_repos aliased as r.
-const repoCols = `r.id, r.product_id, r.name, r.repo_url, r.root_dir, r.is_main, r.is_automation, r.is_central,
+const repoCols = `r.id, r.product_id, r.name, r.repo_url, r.root_dir, r.sub_dir, r.is_main, r.is_automation, r.is_central,
 	r.playwright_accessible, r.last_verified_at, r.verify_report, r.sync_report, r.created_at, r.updated_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -69,7 +69,7 @@ func scanRepo(s rowScanner) (models.ProductRepo, error) {
 	var rp models.ProductRepo
 	var verified sql.NullTime
 	var verifyRep, syncRep sql.NullString
-	if err := s.Scan(&rp.ID, &rp.ProductID, &rp.Name, &rp.RepoURL, &rp.RootDir, &rp.IsMain, &rp.IsAutomation, &rp.IsCentral,
+	if err := s.Scan(&rp.ID, &rp.ProductID, &rp.Name, &rp.RepoURL, &rp.RootDir, &rp.SubDir, &rp.IsMain, &rp.IsAutomation, &rp.IsCentral,
 		&rp.PlaywrightAccessible, &verified, &verifyRep, &syncRep, &rp.CreatedAt, &rp.UpdatedAt); err != nil {
 		return rp, err
 	}
@@ -838,7 +838,7 @@ func (r *Router) respondProduct(w http.ResponseWriter, req *http.Request, id, st
 func (r *Router) verifyAndStore(ctx context.Context, p models.Product, repo models.ProductRepo) error {
 	var rep repopool.Report
 	if repo.IsAutomation {
-		rep = r.repoPool.Verify(ctx, repo.RepoURL, repo.RootDir, p.StagingURL)
+		rep = r.repoPool.VerifySub(ctx, repo.RepoURL, repo.RootDir, repo.SubDir, p.StagingURL)
 	} else {
 		rep = r.repoPool.VerifyRepo(ctx, repo.RepoURL, repo.RootDir, false)
 	}
@@ -850,7 +850,7 @@ func (r *Router) verifyAndStore(ctx context.Context, p models.Product, repo mode
 
 // storeVerify persists a report conditionally, in one transaction that starts by locking the
 // product row: a result is dropped when the inputs it was computed from changed meanwhile
-// (repo_url, root_dir, its automation role; for the automation repo also staging_url).
+// (repo_url, root_dir, sub_dir, its automation role; for the automation repo also staging_url).
 func (r *Router) storeVerify(ctx context.Context, productID int, repo models.ProductRepo, probedStaging string, rep repopool.Report) error {
 	b, err := json.Marshal(rep)
 	if err != nil {
@@ -872,7 +872,7 @@ func (r *Router) storeVerify(ctx context.Context, productID int, repo models.Pro
 			return nil // stale: role or staging URL changed since the check ran
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE product_repos SET playwright_accessible=?, last_verified_at=UTC_TIMESTAMP(), verify_report=?
-			WHERE id=? AND repo_url=? AND root_dir=?`, rep.OK, string(b), repo.ID, repo.RepoURL, repo.RootDir); err != nil {
+			WHERE id=? AND repo_url=? AND root_dir=? AND sub_dir=?`, rep.OK, string(b), repo.ID, repo.RepoURL, repo.RootDir, repo.SubDir); err != nil {
 			return err
 		}
 		if isAutomation {
@@ -920,7 +920,7 @@ func (r *Router) verifyAllProducts(ctx context.Context) {
 		for _, rp := range p.Repos {
 			var rep repopool.Report
 			if rp.IsAutomation {
-				rep = r.repoPool.VerifyRepo(ctx, rp.RepoURL, rp.RootDir, true)
+				rep = r.repoPool.VerifyRepoSub(ctx, rp.RepoURL, rp.RootDir, rp.SubDir, true)
 				if !rep.Busy {
 					rep.Append(probe)
 				}

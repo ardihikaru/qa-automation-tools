@@ -292,7 +292,7 @@ func TestTheEnqueuePathCarriesTheBatchAndHonoursCancel(t *testing.T) {
 	if !r.aiService.Configured() {
 		t.Skip("the fake AI manager did not count as configured")
 	}
-	must(t, d, `INSERT INTO product_repos (product_id, name, repo_url, root_dir, is_main, is_automation) VALUES (1,'auto','u','auto-dir',1,1)`)
+	must(t, d, `INSERT INTO product_repos (product_id, name, repo_url, root_dir, is_main, is_automation) VALUES (1,'auto','https://github.com/o/auto','auto-dir',1,1)`)
 	addCase(t, d, "TC-AUTH-001", "AUTH", "planned", "", "P0", `[]`)
 	addCase(t, d, "TC-AUTH-002", "AUTH", "planned", "", "P0", `[]`)
 	b := newBatch(t, d, "TC-AUTH-001", "TC-AUTH-002")
