@@ -215,3 +215,5 @@ To add new tests:
 **Last Updated**: 2026-11-13
 **Total Tests**: 83 (48 API + 35 dashboard)
 **Pass Rate**: not re-measured after the ai-manager and auth changes. The previous 100% (83/83) result is from 2026-04-18.
+
+- `tests/dashboard/configuration.spec.ts` (CONFIGURATION_AND_SECRETS.md): needs a real Admin (`QA_USERNAME`/`QA_PASSWORD`) on an instance with `QATOOL_CONFIG_KEY`; skips otherwise. It saves and clears a non-secret (`GAOS_WEB_URL`) and a fake secret (`RESULTS_INGEST_TOKEN`) only when they are not already saved in the app, checks masking and that no response carries the secret, and opens and cancels the restart dialog. The restart itself stays manual.

@@ -130,7 +130,7 @@ export default function ConfigRow({ k, group, canEdit, testable, onSaved, onDirt
   const shownError = serverErr ?? problem;
 
   return (
-    <div className="py-4 first:pt-0 last:pb-0 border-b border-gray-100 last:border-0" onKeyDown={onKey}>
+    <div data-config-key={k.key} className="py-4 first:pt-0 last:pb-0 border-b border-gray-100 last:border-0" onKeyDown={onKey}>
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={id} className="text-sm font-medium text-gray-900">
           {k.label}
