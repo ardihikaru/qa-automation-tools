@@ -128,6 +128,7 @@ func (r *Router) gaosCaseProposals(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	results := make([]gaosProposalResult, 0, len(b.Cases))
+	epics := map[string]bool{}
 	for i, c := range b.Cases {
 		var res gaosProposalResult
 		var err error
@@ -145,6 +146,15 @@ func (r *Router) gaosCaseProposals(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		results = append(results, res)
+		if res.Outcome == "created" || res.Outcome == "updated" {
+			epics[c.Epic] = true
+		}
+	}
+	// Give the new drafts a story now (one per bundle), so they can be published as they are.
+	for epic := range epics {
+		if _, err := r.kb.AttachAutoStories(ctx, pid, epic, ""); err != nil {
+			log.Printf("gaos case proposals: auto story for %s: %v", epic, err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }

@@ -157,6 +157,11 @@ COALESCE(reason_category, ''), COALESCE(reason_detail, '') FROM kb_test_cases WH
 			return nil, err
 		}
 		_ = json.Unmarshal(spec, &c.SpecPaths)
+		if c.ReasonCategory == "" {
+			// A detail without a category is a note (GAOS writes its provenance there), not a catalog
+			// reason; the Reason cell needs "category: detail", so it stays in the QA tool only.
+			c.ReasonDetail = ""
+		}
 		cands = append(cands, cand{c})
 	}
 	if err := rs.Err(); err != nil {

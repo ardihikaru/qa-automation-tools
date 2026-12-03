@@ -4,6 +4,7 @@ package api
 // request on the product's automation repo. Human-triggered, one epic per publish.
 //
 //	POST /api/products/{id}/knowledge/publish        {epic_code}  -> 202 {job_id}
+//	GET  /api/products/{id}/knowledge/publish/preview?epic=E     -> 200 {epic_code,drafts,auto_stories,publishable}
 //	GET  /api/products/{id}/knowledge/publications                -> 200 {publications:[{id,epic_code,state,pr_url,branch,job_id,codes}]}
 //
 // The work is a `drafts_publish` job (job_runs + job_events, shown on /jobs/:id). It reuses the
@@ -70,6 +71,22 @@ func (r *Router) handlePublish(w http.ResponseWriter, req *http.Request, pid int
 		}
 		list, err := s.Publications(req.Context(), pid)
 		respond(w, map[string]any{"publications": list}, err)
+	case "publish/preview":
+		if req.Method != http.MethodGet {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		epic := strings.TrimSpace(req.URL.Query().Get("epic"))
+		if epic == "" {
+			writeJSONError(w, http.StatusBadRequest, "epic is required")
+			return
+		}
+		p, err := s.PreviewPublish(req.Context(), pid, epic)
+		if err != nil {
+			writeKnowledgeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, p)
 	case "publish":
 		if req.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -138,6 +155,11 @@ func (r *Router) startPublish(w http.ResponseWriter, req *http.Request, pid int,
 		return
 	} else if running {
 		writeJSONError(w, http.StatusConflict, knowledge.ErrSyncRunning.Error())
+		return
+	}
+	// Story-less draft cases get a story draft per GAOS bundle (the catalog needs a story per case).
+	if _, err := r.kb.AttachAutoStories(ctx, pid, epic, userID(req)); err != nil {
+		writeKnowledgeError(w, err)
 		return
 	}
 	set, err := r.kb.CollectDrafts(ctx, pid, epic)
