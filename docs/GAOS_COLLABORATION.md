@@ -114,17 +114,19 @@ cookie, no session, `401` a wrong or missing token, `503` token not configured (
 ### `POST /api/v1/gaos/automation`
 
 Body: `{"product":"p-6","caseCode":"TC-AUTH-001","mode":"create"}`. `mode` is `create` (generate and write a new
-automation for the case) or `run` (run the spec the case already has). Answer: `202 {"job_id":"job-..."}`.
+automation for the case), `update` (rewrite the spec the case already has so that it covers a change; body field
+`note`, required, 1 to 2,000 characters, no credentials) or `run` (run the spec the case already has). Answer:
+`202 {"job_id":"job-..."}`. Before sending `update`, check that `GET /api/v1/gaos/capabilities` lists `"update"`.
 
 * `product` is the GAOS product id and must name a product this side has flagged as integrated (`gaos_integrated` and
   `gaos_product_id`); an unknown id, and an id of a product that is not flagged, are both `404 unknown product`.
 * `caseCode` is the case of that product; an unknown (or deleted) case is `404 unknown case`.
-* A bad body, and a mode that is neither `create` nor `run`, are `422`.
+* A bad body, a mode that is none of `create`, `update` and `run`, and an `update` without a usable `note`, are `422`.
 * The job is the ordinary case automation job (`case_create` or `case_run`): it is on the job page, its log is the
   usual one, and a `create` still waits for a human to approve the spec before the pull request is opened. **GAOS does
   not get the approval gate.**
 * A job that is already active for that case is not started twice: the call answers `200 {"job_id"}` with the active
-  job's id. A case that already has a spec (`create`), a case that has none (`run`), and a product without an
+  job's id. A case that already has a spec (`create`), a case that has none (`run`, `update`), and a product without an
   automation repository are `409`.
 * `caseCode` `"*"` with `mode` `run` runs every automated case of the product (one `case_run` per case, one after
   the other, through the same path) as one job of type `gaos_run_all`; `202 {"job_id"}`, or `200` with the active
@@ -137,7 +139,7 @@ automation for the case) or `run` (run the spec the case already has). Answer: `
 ### Release B fields (`kind`, `auto_merge`, capabilities)
 
 [GAOS_RELEASE_B.md](designs/GAOS_RELEASE_B.md). GAOS first reads `GET /api/v1/gaos/capabilities`
-(`{"capabilities":["kind"]}`, plus `"auto-merge"` when `QA_SPEC_AUTO_MERGE=on`) and sends only what is listed.
+(`{"capabilities":["kind","update"]}`, plus `"auto-merge"` when `QA_SPEC_AUTO_MERGE=on`) and sends only what is listed.
 
 * `kind` (`be` | `fullstack`, optional): a `*` run of `be` runs only `API` and `GQL` cases; a `create` of `be` must be
   an `API` case and writes under `tests/api/rest/`, of `fullstack` a `WEB` or `E2E` case under `tests/web/`; anything

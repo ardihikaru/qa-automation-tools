@@ -65,7 +65,10 @@ type Job struct {
 	JobURL        string   // link to the job page, for the PR body
 	GaosProductID string   // "" = the product is not GAOS-integrated: dashboard door only
 	Kind          string   // GAOS_RELEASE_B.md §3.2: "be" | "fullstack" | "" (any folder)
-	SpecPath      string   // set on resume: the file already written
+	SpecPath      string   // set on resume: the file already written; on an update: the existing spec
+	// UpdateNote is set on an update (GAOS mode update): the existing spec at SpecPath is
+	// rewritten in place so that it covers this change. "" = a new spec is created.
+	UpdateNote string
 }
 
 // Workspace identifies the prepared worktree to the adapters.
@@ -303,7 +306,7 @@ func (m *Machine) Run(ctx context.Context, job Job) (*Outcome, error) {
 // Resume continues a job whose approval was open when the backend restarted: it skips to the
 // approval step using the file already written in the worktree.
 func (m *Machine) Resume(ctx context.Context, job Job) (*Outcome, error) {
-	if job.SpecPath == "" || !PathRe(job.Case.Code).MatchString(job.SpecPath) {
+	if job.SpecPath == "" || !(PathRe(job.Case.Code).MatchString(job.SpecPath) || job.UpdateNote != "" && UpdatePathOK(job.Case.Code, job.SpecPath)) {
 		return nil, m.fail(ctx, job, StepApproval, "cannot resume: the job has no valid spec path")
 	}
 	ws, err := m.Repo.Open(ctx, job)
@@ -445,6 +448,18 @@ func (m *Machine) initialConvo(ctx context.Context, r *run) error {
 	}
 	var examples []string
 	r.opts = ValidateOptions{Code: job.Case.Code, AllowedHosts: job.AllowedHosts, AllowedImports: map[string]bool{}, Kind: job.Kind}
+	var current string // an update: the existing spec, as the default branch holds it
+	if job.UpdateNote != "" {
+		if !UpdatePathOK(job.Case.Code, job.SpecPath) {
+			return m.fail(ctx, job, StepGenerate, "cannot update: the case's spec path %q is not a spec of %s", job.SpecPath, job.Case.Code)
+		}
+		b, err := m.Repo.ReadFile(r.ws, job.SpecPath)
+		if err != nil {
+			return m.fail(ctx, job, StepGenerate, "cannot update: %s is not in the repo", job.SpecPath)
+		}
+		current = Clip(string(b), MaxSpecBytes)
+		r.opts.UpdatePath = job.SpecPath
+	}
 	for _, p := range pickExamples(specs, job.Case.Code, 2) {
 		b, err := m.Repo.ReadFile(r.ws, p)
 		if err != nil {
@@ -480,6 +495,11 @@ func (m *Machine) initialConvo(ctx context.Context, r *run) error {
 	}
 	if len(c.Features) > 0 {
 		fmt.Fprintf(&sb, "FEATURES: %s\n", strings.Join(c.Features, ", "))
+	}
+	if job.UpdateNote != "" {
+		fmt.Fprintf(&sb, "\nUPDATE OF AN EXISTING SPEC: This case already has a spec at %s. Update it — return the whole updated file at the same path (FILE: %s) — so that it covers this change:\n%s\n",
+			job.SpecPath, job.SpecPath, Clip(job.UpdateNote, 8000))
+		sb.WriteString("\nCURRENT FILE " + job.SpecPath + ":\n```ts\n" + strings.TrimRight(current, "\n") + "\n```\n")
 	}
 	if guide != "" {
 		sb.WriteString("\nREPO GUIDE (AGENTS.md):\n" + guide + "\n")
@@ -687,7 +707,11 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 		title = job.Case.Code
 	}
 	title = Clip(m.Redact.Redact(title), 72)
-	msg := fmt.Sprintf("test(%s): automate %s", job.Case.Code, title)
+	verb := "automate"
+	if job.UpdateNote != "" {
+		verb = "update"
+	}
+	msg := fmt.Sprintf("test(%s): %s %s", job.Case.Code, verb, title)
 	// GAOS_RELEASE_B.md §3.3: what an earlier attempt of this job recorded is not this commit.
 	m.setPayload(ctx, job, "pushed_sha", "")
 	m.setPayload(ctx, job, "auto_merge", "")

@@ -162,6 +162,8 @@ func (r *Router) handleKnowledge(w http.ResponseWriter, req *http.Request, pid i
 
 	case (seg == "publish" || seg == "publications") && len(rest) == 1:
 		r.handlePublish(w, req, pid, seg, canWrite)
+	case seg == "publish" && len(rest) == 2 && rest[1] == "preview":
+		r.handlePublish(w, req, pid, "publish/preview", canWrite)
 
 	case seg == "translations" && len(rest) == 2:
 		r.handleTranslations(w, req, pid, rest[1], canWrite)

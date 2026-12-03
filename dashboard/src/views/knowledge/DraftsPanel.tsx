@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ExternalLink, GitPullRequest } from 'lucide-react';
 import SubmitButton from '../../components/SubmitButton';
 import {
+  Blocker,
+  DraftPreview,
   Publication,
+  PublishPreview,
+  StoryItem,
+  TestCase,
   PublicationState,
   EntityType,
   entityHref,
@@ -14,6 +19,9 @@ import {
   listStories,
   listTestCases,
   publishDrafts,
+  blockersOf,
+  getPublishPreview,
+  saveDraft,
 } from './api';
 import { CodeLabel, Disclosure, ErrorNote } from './ui';
 
@@ -24,6 +32,86 @@ interface Draft {
   code: string;
   epic: string;
   text: string;
+  /** The full row of a test-case draft (needed to re-save it with another story). */
+  tc?: TestCase;
+}
+
+/** What a publish would do with one draft: ready, a new story for it, or why it is blocked. */
+function PreviewChip({ p }: { p?: DraftPreview }) {
+  if (!p) return null;
+  if (p.locked) return <span className="badge bg-gray-100 text-gray-700 shrink-0">in an open PR</span>;
+  if (p.auto_story)
+    return (
+      <span className="badge bg-amber-50 text-amber-800 shrink-0" title={`Has no story: published under a new story draft ${p.auto_story}`}>
+        new story
+      </span>
+    );
+  if (p.publishable) return <span className="badge bg-green-50 text-green-800 shrink-0">ready</span>;
+  return null;
+}
+
+/** Picks a story for a blocked test-case draft (the epic's stories, synced and local). */
+function AssignStory({ pid, d, onSaved }: { pid: number; d: Draft; onSaved: () => void }) {
+  const [stories, setStories] = useState<StoryItem[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const load = () => {
+    if (stories) return;
+    listStories(pid, { epic: d.epic, page_size: 200 })
+      .then((p) => setStories(p.items ?? []))
+      .catch((e) => setErr(errorText(e, 'Could not load stories')));
+  };
+  async function pick(code: string) {
+    const tc = d.tc;
+    if (!code || !tc) return;
+    setBusy(true);
+    setErr('');
+    try {
+      await saveDraft(
+        pid,
+        'test_case',
+        {
+          epic_code: tc.epic_code,
+          story_code: code,
+          scenario: tc.scenario,
+          polarity: tc.polarity,
+          level: tc.level,
+          priority: tc.priority,
+          status: tc.status,
+          spec_paths: tc.spec_paths ?? [],
+          reason_category: tc.reason_category ?? '',
+          reason_detail: tc.reason_detail ?? '',
+        },
+        tc.code,
+      );
+      onSaved();
+    } catch (e) {
+      setErr(errorText(e, 'Could not save'));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <span className="inline-flex items-center gap-1 shrink-0">
+      <select
+        aria-label={`Story for ${d.code}`}
+        className="input text-xs py-0.5 min-h-7 max-w-[14rem]"
+        disabled={busy}
+        defaultValue=""
+        onFocus={load}
+        onMouseDown={load}
+        onChange={(e) => void pick(e.target.value)}
+      >
+        <option value="">{stories ? 'Assign story…' : 'Assign story… (loading)'}</option>
+        {(stories ?? []).map((s) => (
+          <option key={s.code} value={s.code}>
+            {s.code} — {s.text.replace(/<br\s*\/?>/gi, ' ').slice(0, 60)}
+          </option>
+        ))}
+      </select>
+      {err && <span className="text-xs text-red-700">{err}</span>}
+    </span>
+  );
 }
 
 const STATE_LABEL: Record<PublicationState, string> = {
@@ -77,6 +165,9 @@ export default function DraftsPanel({ pid, refreshKey = 0, onChanged }: { pid: n
   const [pubs, setPubs] = useState<Publication[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<Record<string, string>>({});
+  const [rowBlockers, setRowBlockers] = useState<Record<string, Blocker[]>>({});
+  const [previews, setPreviews] = useState<Record<string, PublishPreview>>({});
+  const [reload, setReload] = useState(0);
   const [publishing, setPublishing] = useState<Set<string>>(new Set());
   const inflight = useRef<Set<string>>(new Set());
   const [pollKey, setPollKey] = useState(0);
@@ -90,13 +181,24 @@ export default function DraftsPanel({ pid, refreshKey = 0, onChanged }: { pid: n
     Promise.all([listStories(pid, { origin: 'local', page_size: 200 }, ac.signal), listTestCases(pid, { origin: 'local', page_size: 200 }, ac.signal)])
       .then(([s, t]) => {
         setDrafts([
-          ...(s.items ?? []).map((x) => ({ type: 'story' as const, code: x.code, epic: x.epic_code, text: x.text })),
-          ...(t.items ?? []).map((x) => ({ type: 'test_case' as const, code: x.code, epic: x.epic_code, text: x.scenario })),
+          ...(s.items ?? []).map((x) => ({
+            type: 'story' as const,
+            code: x.code,
+            epic: x.epic_code,
+            text: x.text,
+          })),
+          ...(t.items ?? []).map((x) => ({
+            type: 'test_case' as const,
+            code: x.code,
+            epic: x.epic_code,
+            text: x.scenario,
+            tc: x,
+          })),
         ]);
       })
       .catch((e) => !isAbort(e) && setError(errorText(e, 'Could not load drafts')));
     return () => ac.abort();
-  }, [pid, refreshKey]);
+  }, [pid, refreshKey, reload]);
 
   // Publications: load now, then keep polling while any is queued or running.
   useEffect(() => {
@@ -129,6 +231,21 @@ export default function DraftsPanel({ pid, refreshKey = 0, onChanged }: { pid: n
     return [...m.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [drafts]);
 
+  // What a publish of each epic would do with its drafts (ready, new story, or blocked and why).
+  const epicKey = byEpic.map(([e]) => e).join(',');
+  useEffect(() => {
+    if (!epicKey) return;
+    const ac = new AbortController();
+    for (const epic of epicKey.split(',')) {
+      getPublishPreview(pid, epic, ac.signal)
+        .then((p) => setPreviews((m) => ({ ...m, [epic]: p })))
+        .catch(() => {
+          /* an older server has no preview; the panel works without it */
+        });
+    }
+    return () => ac.abort();
+  }, [pid, epicKey, pollKey, reload]);
+
   // The newest publication of each epic decides the badge of that epic's drafts that are not mapped yet.
   const pubOf = useCallback(
     (d: Draft): Publication | undefined => {
@@ -144,11 +261,16 @@ export default function DraftsPanel({ pid, refreshKey = 0, onChanged }: { pid: n
     inflight.current.add(epic);
     setPublishing((s) => new Set(s).add(epic));
     setRowError((r) => ({ ...r, [epic]: '' }));
+    setRowBlockers((r) => ({ ...r, [epic]: [] }));
     try {
       await publishDrafts(pid, epic);
       setPollKey((n) => n + 1);
     } catch (e) {
-      setRowError((r) => ({ ...r, [epic]: errorText(e, 'Could not start publishing') }));
+      setRowError((r) => ({
+        ...r,
+        [epic]: errorText(e, 'Could not start publishing'),
+      }));
+      setRowBlockers((r) => ({ ...r, [epic]: blockersOf(e) }));
     } finally {
       inflight.current.delete(epic);
       setPublishing((s) => {
@@ -165,16 +287,36 @@ export default function DraftsPanel({ pid, refreshKey = 0, onChanged }: { pid: n
 
   return (
     <section className="card p-3 min-w-0" aria-label="Local drafts and publishing">
-      <Disclosure summary={<>Local drafts{drafts ? ` (${drafts.length})` : ''}{pubs.some(isActivePublication) ? ' · publishing…' : ''}</>}>
+      <Disclosure
+        summary={
+          <>
+            Local drafts{drafts ? ` (${drafts.length})` : ''}
+            {pubs.some(isActivePublication) ? ' · publishing…' : ''}
+          </>
+        }
+      >
         <div className="space-y-4">
           {error && <ErrorNote>{error}</ErrorNote>}
           {byEpic.map(([epic, items]) => {
             const busy = publishing.has(epic) || pubs.some((p) => p.epic_code === epic && isActivePublication(p));
+            const pv = previews[epic];
+            const pvOf = new Map((pv?.drafts ?? []).map((x) => [x.type + ':' + x.code, x]));
+            const ready = pv?.publishable;
             return (
               <div key={epic} className="min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-medium text-gray-800 min-w-0 truncate" title={epic}>
-                    Epic <span className="font-mono">{epic}</span> <span className="text-gray-500">· {items.length} {items.length === 1 ? 'draft' : 'drafts'}</span>
+                    Epic <span className="font-mono">{epic}</span>{' '}
+                    <span className="text-gray-500">
+                      · {items.length} {items.length === 1 ? 'draft' : 'drafts'}
+                    </span>
+                    {pv && (
+                      <span className="text-gray-500">
+                        {' '}
+                        · {ready} ready
+                        {pv.auto_stories.length > 0 && ` · ${pv.auto_stories.length} new ${pv.auto_stories.length === 1 ? 'story' : 'stories'}`}
+                      </span>
+                    )}
                   </h3>
                   <SubmitButton
                     className="btn btn-secondary text-sm min-h-8"
@@ -187,23 +329,46 @@ export default function DraftsPanel({ pid, refreshKey = 0, onChanged }: { pid: n
                   </SubmitButton>
                 </div>
                 {rowError[epic] && (
-                  <p role="alert" className="mt-1 text-sm text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2 break-words">
+                  <div role="alert" className="mt-1 text-sm text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2 break-words">
                     {rowError[epic]}
+                    {(rowBlockers[epic] ?? []).length > 0 && (
+                      <ul className="mt-1 list-disc pl-5 text-xs">
+                        {rowBlockers[epic].map((b) => (
+                          <li key={b.type + b.code}>
+                            <span className="font-mono">{b.code}</span>: {b.msg}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                {pv && pv.auto_stories.length > 0 && (
+                  <p className="mt-1 text-xs text-gray-600">
+                    Test cases without a story are published under a new story per GAOS pull request
+                    {pv.auto_stories.length === 1 ? '' : 's'} (not mapped to a feature yet). You can also pick a story for a case below.
                   </p>
                 )}
                 <ul className="mt-1 divide-y divide-gray-100">
                   {items.map((d) => {
                     const p = pubOf(d);
+                    const dp = pvOf.get(d.type + ':' + d.code);
+                    const blocked = dp && !dp.publishable && !dp.locked;
                     return (
-                      <li key={d.code} className="flex items-center gap-2 py-1.5 min-w-0">
-                        <Link to={entityHref(pid, d.type, d.code)} className="shrink-0">
-                          <CodeLabel code={d.code} origin="local" removed={false} />
-                        </Link>
-                        <span className="text-sm text-gray-700 truncate min-w-0 flex-1" title={d.text}>
-                          {d.text.replace(/<br\s*\/?>/gi, ' ')}
-                        </span>
-                        {p && <PubBadge p={p} />}
-                      </li>
+                      <Fragment key={d.code}>
+                        <li className="flex items-center gap-2 py-1.5 min-w-0">
+                          <Link to={entityHref(pid, d.type, d.code)} className="shrink-0">
+                            <CodeLabel code={d.code} origin="local" removed={false} />
+                          </Link>
+                          <span className="text-sm text-gray-700 truncate min-w-0 flex-1" title={d.text}>
+                            {d.text.replace(/<br\s*\/?>/gi, ' ')}
+                          </span>
+                          {p ? <PubBadge p={p} /> : <PreviewChip p={dp} />}
+                          {d.type === 'test_case' && !p && (blocked || dp?.auto_story) && (
+                            <AssignStory pid={pid} d={d} onSaved={() => setReload((n) => n + 1)} />
+                          )}
+                        </li>
+                        {blocked && dp?.blocker && <li className="pb-1.5 -mt-1 pl-1 text-xs text-red-700 break-words">{dp.blocker}</li>}
+                      </Fragment>
                     );
                   })}
                 </ul>

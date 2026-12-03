@@ -948,5 +948,42 @@ export interface Publication {
 export const isActivePublication = (p: Publication) => p.state === 'queued' || p.state === 'running';
 export const listPublications = (pid: number, signal?: AbortSignal) =>
   api<{ publications?: Publication[] }>(`${kb(pid)}/publications`, { signal }).then((r) => r?.publications ?? []);
+export interface DraftPreview {
+  type: 'story' | 'test_case';
+  code: string;
+  story_code?: string;
+  /** The story draft a story-less case gets when the epic is published. */
+  auto_story?: string;
+  publishable: boolean;
+  blocker?: string;
+  locked?: boolean;
+}
+export interface AutoStory {
+  code: string;
+  text: string;
+  cases: string[];
+  exists: boolean;
+}
+export interface PublishPreview {
+  epic_code: string;
+  drafts: DraftPreview[];
+  auto_stories: AutoStory[];
+  publishable: number;
+}
+export const getPublishPreview = (pid: number, epic: string, signal?: AbortSignal) =>
+  api<PublishPreview>(`${kb(pid)}/publish/preview${qs({ epic })}`, { signal });
+
+export interface Blocker {
+  type: string;
+  code: string;
+  msg: string;
+}
+/** The per-draft reasons a 422 publish carries (`{error, blockers}`). */
+export function blockersOf(e: unknown): Blocker[] {
+  if (!(e instanceof ApiError)) return [];
+  const b = e.body?.blockers;
+  return Array.isArray(b) ? (b as Blocker[]) : [];
+}
+
 export const publishDrafts = (pid: number, epicCode: string) =>
   api<{ job_id: number | string }>(`${kb(pid)}/publish`, json('POST', { epic_code: epicCode }));

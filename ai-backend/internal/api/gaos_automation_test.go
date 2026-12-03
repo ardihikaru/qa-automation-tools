@@ -53,7 +53,10 @@ func TestGAOSAutomationMode(t *testing.T) {
 	if a, ok := gaosCaseAction("run"); !ok || a != "run" {
 		t.Errorf("run: %q %v", a, ok)
 	}
-	for _, m := range []string{"", "CREATE", "create-automation", "delete", "run "} {
+	if a, ok := gaosCaseAction("update"); !ok || a != "update-automation" {
+		t.Errorf("update: %q %v", a, ok)
+	}
+	for _, m := range []string{"", "CREATE", "create-automation", "update-automation", "UPDATE", "delete", "run "} {
 		if _, ok := gaosCaseAction(m); ok {
 			t.Errorf("mode %q was accepted", m)
 		}
@@ -401,5 +404,77 @@ func TestGAOSJobStatusCarriesThePullRequestAndThePage(t *testing.T) {
 	r.dashboardOrigin = "*"
 	if m := get("job-n"); m["job_url"] != nil {
 		t.Errorf("a wildcard origin gave a link: %v", m)
+	}
+}
+
+// The note of mode update: trimmed, 1..2000 runes, and nothing the secret screen would hide.
+func TestGAOSUpdateNote(t *testing.T) {
+	r := &Router{}
+	if note, why := r.gaosUpdateNote("  cover the new discharge field \n"); why != "" || note != "cover the new discharge field" {
+		t.Errorf("a good note: %q %q", note, why)
+	}
+	if _, why := r.gaosUpdateNote(strings.Repeat("é", gaosMaxUpdateNote)); why != "" {
+		t.Errorf("2000 runes refused: %q", why)
+	}
+	for _, bad := range []string{"", "   \n\t", strings.Repeat("a", gaosMaxUpdateNote+1),
+		"use Bearer abcdefgh12345678 to log in", "token ghp_abcdefghijklmnopqrstuvwxyz0123456789"} {
+		if _, why := r.gaosUpdateNote(bad); why == "" {
+			t.Errorf("note %q was accepted", caseauto.Clip(bad, 40))
+		}
+	}
+}
+
+// Mode update: a note is required, the case must have a spec, and the job is a case_create that
+// carries the note and the case's existing spec paths.
+func TestGAOSAutomationUpdate(t *testing.T) {
+	r, d := gaosAutomationFixture(t)
+	bearer := "Bearer " + inboundTok
+	addCase(t, d, "TC-AUTH-002", "AUTH", "automated", "", "P0", `["tests/api/graphql/auth/TC-AUTH-002.spec.ts"]`)
+
+	for _, body := range []string{
+		`{"product":"p-6","caseCode":"TC-AUTH-002","mode":"update"}`,
+		`{"product":"p-6","caseCode":"TC-AUTH-002","mode":"update","note":"   "}`,
+		`{"product":"p-6","caseCode":"TC-AUTH-002","mode":"update","note":"` + strings.Repeat("x", gaosMaxUpdateNote+1) + `"}`,
+		`{"product":"p-6","caseCode":"TC-AUTH-002","mode":"update","note":"log in with ghp_abcdefghijklmnopqrstuvwxyz0123456789"}`,
+	} {
+		w := inboundCall(r, "POST", "/api/v1/gaos/automation", bearer, body)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("body %s: got %d, want 422 (%s)", caseauto.Clip(body, 100), w.Code, w.Body)
+		}
+	}
+	w := inboundCall(r, "POST", "/api/v1/gaos/automation", bearer, `{"product":"p-6","caseCode":"TC-AUTH-002","mode":"update"}`)
+	if !strings.Contains(w.Body.String(), "note is required for mode update") {
+		t.Errorf("the 422 does not say why: %s", w.Body)
+	}
+
+	// A case without a spec: 409 no_spec.
+	w = inboundCall(r, "POST", "/api/v1/gaos/automation", bearer, `{"product":"p-6","caseCode":"TC-AUTH-001","mode":"update","note":"cover the new field"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no automation spec to update") {
+		t.Errorf("update without a spec: got %d (%s), want 409", w.Code, w.Body)
+	}
+	res := r.enqueueCaseAction(context.Background(), d, caseEnqueueIn{PID: 1, Code: "TC-AUTH-001", Action: "update-automation", TriggeredBy: gaosTriggeredBy, Note: "x"})
+	if res.Err == nil || res.Err.Code != "no_spec" {
+		t.Errorf("enqueue update without a spec: %+v", res.Err)
+	}
+
+	// A case with a spec: 202, a create job whose payload carries the note and the spec paths.
+	w = inboundCall(r, "POST", "/api/v1/gaos/automation", bearer, `{"product":"p-6","caseCode":"TC-AUTH-002","mode":"update","note":"  cover the new discharge field  "}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("update: got %d, want 202 (%s)", w.Code, w.Body)
+	}
+	var created struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.JobID == "" {
+		t.Fatalf("update answered %s (%v)", w.Body, err)
+	}
+	var typ, note, paths, branch string
+	if err := d.QueryRow(context.Background(), `SELECT type, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.update_note')),
+		JSON_EXTRACT(payload, '$.spec_paths'), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branch')) FROM job_runs WHERE id = ?`, created.JobID).Scan(&typ, &note, &paths, &branch); err != nil {
+		t.Fatal(err)
+	}
+	if typ != "case_create" || note != "cover the new discharge field" || branch != repopool.AutoBranch("TC-AUTH-002") ||
+		!strings.Contains(paths, "tests/api/graphql/auth/TC-AUTH-002.spec.ts") {
+		t.Errorf("job %s: type %q note %q paths %s branch %q", created.JobID, typ, note, paths, branch)
 	}
 }

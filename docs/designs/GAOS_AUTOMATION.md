@@ -12,18 +12,18 @@ Guard (both routes): bearer `GAOS_INBOUND_TOKEN`, constant-time compare, `503` w
 
 ### `POST /api/v1/gaos/automation`
 
-Body `{"product":"p-6","caseCode":"TC-AUTH-001","mode":"create"|"run"}`.
+Body `{"product":"p-6","caseCode":"TC-AUTH-001","mode":"create"|"update"|"run","note":"..."}`. `note` is read only by `update`, where it is required.
 
 | Code | When |
 |---|---|
 | 202 `{job_id}` | a job was started |
 | 200 `{job_id}` | the same work is already active: the same case, or for `caseCode` `*` the same product; the active job's id is returned |
 | 404 | unknown or unflagged product (`gaos_integrated` + `gaos_product_id`); unknown or removed case |
-| 409 | `create` and the case has a spec; `run` and it has none; no automation repo; `*` and no automated case |
-| 422 | bad JSON, missing `caseCode`, `mode` not `create` or `run`, or `*` with `create` |
-| 503 | executor, repo pool or `REPO_POOL_HOST_DIR` missing, AI missing for `create`, draining |
+| 409 | `create` and the case has a spec; `run` or `update` and it has none (`no_spec`); no automation repo; `*` and no automated case |
+| 422 | bad JSON, missing `caseCode`, `mode` not `create`, `update` or `run`, `*` with `create` or `update`; `update` without a `note` of 1 to 2,000 characters (trimmed), or with a `note` the secret screen (`caseauto.Redactor`) would change |
+| 503 | executor, repo pool or `REPO_POOL_HOST_DIR` missing, AI missing for `create` or `update`, draining |
 
-`create` and `run` of one case go through `enqueueCaseAction` and the `caseauto` machine. `run` with `*` starts one job of type `gaos_run_all` that runs every live case with a spec, one `case_run` after the other, through the same path, against staging.
+`create`, `update` and `run` of one case go through `enqueueCaseAction` and the `caseauto` machine. `update` (action `update-automation`, listed by `GET /api/v1/gaos/capabilities` as `"update"`) is a `case_create` job whose payload also carries `update_note` and the case's existing `spec_paths`: the machine reads the first spec from the worktree, puts it and the note into the first prompt ("This case already has a spec at <path>. Update it ..."), and accepts a reply only at that same path; generation, run, repair, approval, push and pull request are those of `create`, and the commit reads `test(<code>): update ...`. `run` with `*` starts one job of type `gaos_run_all` that runs every live case with a spec, one `case_run` after the other, through the same path, against staging.
 
 ### `POST /api/v1/gaos/jobs/{id}/cancel`
 

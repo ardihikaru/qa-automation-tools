@@ -2,7 +2,7 @@ package api
 
 // GAOS_AUTOMATION.md: the two routes GAOS calls to start a case automation and to watch the job.
 //
-//	POST /api/v1/gaos/automation   {product, caseCode, mode}  -> 202 {job_id}
+//	POST /api/v1/gaos/automation   {product, caseCode, mode, note?}  -> 202 {job_id}
 //	GET  /api/v1/gaos/jobs/{id}                              -> the job's state
 //
 // Same guard as the other GAOS routes (serveGAOSInbound: bearer GAOS_INBOUND_TOKEN, fail-closed).
@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
@@ -75,6 +76,24 @@ type gaosAutomationBody struct {
 	// pinned auto-merge of the approved spec. Both optional; absent = today's behaviour.
 	Kind      string `json:"kind"`
 	AutoMerge *bool  `json:"auto_merge"`
+	// Note is what mode update must change in the case's existing spec (required there).
+	Note string `json:"note"`
+}
+
+// gaosMaxUpdateNote bounds the note of mode update, in runes.
+const gaosMaxUpdateNote = 2000
+
+// gaosUpdateNote checks the note of mode update: trimmed, 1..2000 runes, and not carrying
+// anything the secret screen would hide (it goes into an LLM prompt). "" = refused, with why.
+func (r *Router) gaosUpdateNote(raw string) (string, string) {
+	note := strings.TrimSpace(raw)
+	if note == "" || utf8.RuneCountInString(note) > gaosMaxUpdateNote || !utf8.ValidString(note) {
+		return "", "note is required for mode update (at most 2000 characters)"
+	}
+	if r.caseAuto.redact.Redact(note) != note {
+		return "", "note looks like it carries a credential"
+	}
+	return note, ""
 }
 
 // The repository kinds (GAOS_RELEASE_B.md §3.2).
@@ -109,6 +128,8 @@ func gaosCaseAction(mode string) (string, bool) {
 		return "create-automation", true
 	case "run":
 		return "run", true
+	case "update":
+		return "update-automation", true
 	}
 	return "", false
 }
@@ -124,8 +145,16 @@ func (r *Router) gaosAutomation(w http.ResponseWriter, req *http.Request) {
 	}
 	action, ok := gaosCaseAction(body.Mode)
 	if !ok {
-		writeJSONError(w, http.StatusUnprocessableEntity, "mode must be create or run")
+		writeJSONError(w, http.StatusUnprocessableEntity, "mode must be create, update or run")
 		return
+	}
+	note := ""
+	if body.Mode == "update" {
+		var why string
+		if note, why = r.gaosUpdateNote(body.Note); why != "" {
+			writeJSONError(w, http.StatusUnprocessableEntity, why)
+			return
+		}
 	}
 	if body.Kind != "" && body.Kind != gaosKindBE && body.Kind != gaosKindFullstack {
 		writeJSONError(w, http.StatusUnprocessableEntity, "kind must be be or fullstack")
@@ -170,8 +199,8 @@ func (r *Router) gaosAutomation(w http.ResponseWriter, req *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "unknown case")
 		return
 	}
-	in := caseEnqueueIn{PID: pid, Code: body.CaseCode, Action: action, TriggeredBy: gaosTriggeredBy, Kind: body.Kind}
-	if body.Mode == "create" {
+	in := caseEnqueueIn{PID: pid, Code: body.CaseCode, Action: action, TriggeredBy: gaosTriggeredBy, Kind: body.Kind, Note: note}
+	if body.Mode == "create" || body.Mode == "update" {
 		if body.Kind != "" {
 			level, err := caseLevel(ctx, d, pid, body.CaseCode)
 			if err != nil {
