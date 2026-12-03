@@ -8,6 +8,8 @@ export interface CaseRunParams {
   spec_paths: string[];
   env_file: string;
   repair?: number;
+  /** The product's runner env sent by the backend; when present the env file is not read. Never returned by GET /v1/runs. */
+  env?: Record<string, string>;
 }
 
 export type RunEventLevel = 'info' | 'warn' | 'error';

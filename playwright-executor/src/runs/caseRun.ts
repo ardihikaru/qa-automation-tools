@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { productFor } from '../brainTownReporter';
 import { CaseError, checkEnvHosts, loadEnvFile, resolveRepoDir, resolveSpecs, within } from '../caseFs';
+import { runEnvSecretSources } from '../runEnv';
 import { ExecutorConfig } from '../config';
 import { EmitEvent } from '../queue';
 import { redact, redactLine, secretValues } from '../redact';
@@ -210,7 +211,9 @@ export async function caseRun(
     // Re-check at run time: the tree may have changed since POST.
     repo = resolveRepoDir(params.repo_dir, cfg.repoPool);
     resolveSpecs(repo, params.spec_paths);
-    envVars = loadEnvFile(cfg.envDir, params.env_file);
+    // CONFIGURATION_AND_SECRETS.md 7.2: the env sent with the run replaces the file; the host
+    // allow-list applies to it exactly as to a file.
+    envVars = params.env ? { ...params.env } : loadEnvFile(cfg.envDir, params.env_file);
     checkEnvHosts(envVars, cfg.allowedHosts);
   } catch (e) {
     if (e instanceof CaseError) emit('error', 'validate', e.message);
@@ -218,8 +221,9 @@ export async function caseRun(
   }
   const btCfg = cfg.brainTownFor?.(ctx.instance ?? '');
   const bt = btCfg && btCfg.reporter ? btCfg : undefined;
-  const secrets = secretValues(envVars).concat(bt && bt.token.length >= 4 ? [bt.token] : []);
-  emit('info', 'validate', `case ${params.case_code}${params.repair !== undefined ? ` (repair attempt ${params.repair})` : ''}: ${params.spec_paths.length} spec(s), env ${params.env_file}`);
+  const secrets = secretValues(params.env ? runEnvSecretSources(envVars) : envVars).concat(bt && bt.token.length >= 4 ? [bt.token] : []);
+  const envSource = params.env ? `the app's runner env (${Object.keys(envVars).length} variables)` : params.env_file;
+  emit('info', 'validate', `case ${params.case_code}${params.repair !== undefined ? ` (repair attempt ${params.repair})` : ''}: ${params.spec_paths.length} spec(s), env ${envSource}`);
 
   // npm ci only when the lockfile changed since the last install.
   const lock = path.join(repo, 'package-lock.json');

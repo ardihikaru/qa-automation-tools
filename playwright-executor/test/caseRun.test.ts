@@ -13,6 +13,7 @@ import { redact, redactLine } from '../src/redact';
 import { caseRun, CaseRunDeps, projectsFor, runKey } from '../src/runs/caseRun';
 import { CaseRunParams, RunRecord } from '../src/types';
 import { parseRunRequest } from '../src/validate';
+import { publicRun } from '../src/server';
 
 interface Fx {
   root: string;
@@ -403,4 +404,73 @@ test('caseRun: each instance reports to its own Brain Town and masks only its ow
   const none = await run('other');
   assert.equal(none.env.BRAIN_TOWN_URL, undefined);
   assert.ok(!none.args.some((a) => a.includes('brain-town-reporter')));
+});
+
+// ---- CONFIGURATION_AND_SECRETS.md 7.2: params.env ----
+
+const fakePass = ['fake', 'pass', 'value', '42'].join('-');
+const fakePem = ['-----BEGIN FAKE-----', 'fakeLineOneOfTheKey', '-----END FAKE-----'].join('\n');
+
+test('case_run env param: validated, file optional, reserved and oversized refused', () => {
+  const fx = fixture();
+  const g = good(fx);
+  const env = { BASE_URL: 'https://staging.example.test', ADMIN_PASSWORD: fakePass };
+  const ok = parse(fx, { ...g, env_file: 'automation-7.env', env });
+  assert.ok(ok.ok, 'with env the env file need not exist');
+  assert.deepEqual(ok.ok && ok.value.params.env, env);
+  assert.equal(parse(fx, { ...g, env_file: 'automation-7.env' }).ok, false, 'without env the file must exist');
+  const bad: Array<[string, unknown]> = [
+    ['array', ['x']],
+    ['number value', { A: 1 }],
+    ['bad name', { '1A': 'x' }],
+    ['proto name', { __proto__x: 'x' }],
+    ['reserved', { PATH: '/x' }],
+    ['brain town', { BRAIN_TOWN_TOKEN: 'x' }],
+    ['tab', { A: 'a\tb' }],
+    ['too long', { A: 'v'.repeat(4097) }],
+    ['too many', Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`V${i}`, 'x']))],
+    ['total', Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`V${i}`, 'v'.repeat(4096)]))],
+  ];
+  for (const [name, e] of bad) {
+    const r = parse(fx, { ...g, env: e });
+    assert.equal(r.ok, false, name);
+    assert.ok(!r.ok && !r.error.includes('vvvv'), `${name}: message must not quote a value`);
+  }
+  assert.equal(parse(fx, { ...g, env: { PEM: fakePem, BASE_URL: 'https://staging.example.test' } }).ok, true, 'a line break is allowed');
+});
+
+test('caseRun with env: the file is not read, hosts are checked, values are masked', async () => {
+  const fx = fixture('BASE_URL=https://staging.example.test\nFILE_ONLY=from-file\n');
+  const calls: Call[] = [];
+  const events: Array<[string, string, string]> = [];
+  const deps = fakeDeps(fx, (call, c) => {
+    if (call.cmd !== 'npx') return 0;
+    c.out.write(`login with ${fakePass} and fakeLineOneOfTheKey\n`);
+    return 0;
+  }, calls);
+  const p = { ...params(fx), env_file: 'automation-7.env', env: { BASE_URL: 'https://staging.example.test', ADMIN_PASSWORD: fakePass, PEM: fakePem } };
+  const res = await caseRun({ cfg: fx.cfg, signal: new AbortController().signal, runId: 'run-env', emit: (l, s, m) => events.push([l, s, m]) }, p, deps);
+  const pw = calls.find((c) => c.cmd === 'npx' && c.args[1] === 'test')!;
+  assert.equal(pw.opts.env.ADMIN_PASSWORD, fakePass);
+  assert.equal(pw.opts.env.FILE_ONLY, undefined, 'the env file is not read when env is given');
+  assert.equal(pw.opts.env.TEST_ENV, 'staging');
+  const all = JSON.stringify(events) + String(res.tail);
+  assert.ok(!all.includes(fakePass) && !all.includes('fakeLineOneOfTheKey'), 'env values are redacted');
+  assert.ok(events.some((e) => e[2].includes("the app's runner env (3 variables)")));
+
+  const bad = { ...p, env: { BASE_URL: 'https://prod.example.test' } };
+  await assert.rejects(caseRun({ cfg: fx.cfg, signal: new AbortController().signal, runId: 'r2', emit: () => undefined }, bad, deps), /allow-list/);
+  await assert.rejects(caseRun({ cfg: fx.cfg, signal: new AbortController().signal, runId: 'r3', emit: () => undefined }, { ...p, env: { A: 'x' } }, deps), /no http/);
+});
+
+test('GET view of a run never carries the env values', () => {
+  const fx = fixture();
+  const run: RunRecord = {
+    id: 'run-1', job_id: 'j', type: 'case_run', status: 'queued', events: [], created_at: '',
+    params: { ...params(fx), env: { ADMIN_PASSWORD: fakePass } },
+  };
+  const view = publicRun(run);
+  assert.ok(!JSON.stringify(view).includes(fakePass));
+  assert.equal(view.params.env, undefined);
+  assert.equal(run.params.env?.ADMIN_PASSWORD, fakePass, 'the queued record keeps it for the run');
 });

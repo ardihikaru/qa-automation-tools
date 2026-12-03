@@ -50,6 +50,13 @@ function makeHandler(cfg: ExecutorConfig) {
   return (run: RunRecord, signal: AbortSignal, emit: EmitEvent) => caseRun({ cfg, signal, runId: run.id, emit, instance: run.instance ?? '' }, run.params);
 }
 
+/** The run as GET /v1/runs/:id returns it: never the runner env values (CONFIGURATION_AND_SECRETS.md 7.2). */
+export function publicRun(run: RunRecord): RunRecord {
+  if (!run.params.env) return run;
+  const { env, ...params } = run.params;
+  return { ...run, params: { ...params } as CaseRunParams };
+}
+
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   const data = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) });
@@ -127,7 +134,7 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
           since = Number(sinceRaw);
         }
         const run = queue.get(m[1], since);
-        return run ? send(res, 200, run) : send(res, 404, { error: 'run not found' });
+        return run ? send(res, 200, publicRun(run)) : send(res, 404, { error: 'run not found' });
       }
       return send(res, 404, { error: 'not found' });
     } catch (err) {

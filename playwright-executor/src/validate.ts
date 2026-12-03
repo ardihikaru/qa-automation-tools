@@ -8,6 +8,7 @@ import {
   resolveRepoDir,
   resolveSpecs,
 } from './caseFs';
+import { parseRunEnv } from './runEnv';
 import { CaseRunParams, RUN_TYPES, RunType } from './types';
 
 export interface RunRequest {
@@ -22,7 +23,7 @@ export interface CaseEnv {
   envDir: string;
 }
 
-const CASE_KEYS = ['repo_dir', 'case_code', 'spec_paths', 'env_file', 'repair'];
+const CASE_KEYS = ['repo_dir', 'case_code', 'spec_paths', 'env_file', 'repair', 'env'];
 
 /** Strict case_run validation: unknown keys are rejected, paths are realpath-confined. */
 export function parseCaseParams(p: Record<string, unknown>, env: CaseEnv): { ok: true; value: CaseRunParams } | { ok: false; error: string } {
@@ -36,7 +37,9 @@ export function parseCaseParams(p: Record<string, unknown>, env: CaseEnv): { ok:
     }
     const specs = p.spec_paths.map(checkSpecShape);
     if (new Set(specs).size !== specs.length) throw new CaseError('params.spec_paths has duplicates');
-    if (typeof p.env_file !== 'string' || !ENV_FILE_RE.test(p.env_file) || !listEnvFiles(env.envDir).includes(p.env_file)) {
+    // With params.env the file is not read, so it need not exist (its name still maps the product).
+    const runEnv = p.env !== undefined ? parseRunEnv(p.env) : undefined;
+    if (typeof p.env_file !== 'string' || !ENV_FILE_RE.test(p.env_file) || (!runEnv && !listEnvFiles(env.envDir).includes(p.env_file))) {
       throw new CaseError('params.env_file must be the name of an env file in EXECUTOR_ENV_DIR');
     }
     let repair: number | undefined;
@@ -48,7 +51,10 @@ export function parseCaseParams(p: Record<string, unknown>, env: CaseEnv): { ok:
     }
     const repo = resolveRepoDir(p.repo_dir, env.repoPool);
     resolveSpecs(repo, specs);
-    return { ok: true, value: { repo_dir: p.repo_dir, case_code: p.case_code, spec_paths: specs, env_file: p.env_file, ...(repair !== undefined ? { repair } : {}) } };
+    return {
+      ok: true,
+      value: { repo_dir: p.repo_dir, case_code: p.case_code, spec_paths: specs, env_file: p.env_file, ...(repair !== undefined ? { repair } : {}), ...(runEnv ? { env: runEnv } : {}) },
+    };
   } catch (e) {
     if (e instanceof CaseError) return { ok: false, error: e.message };
     throw e;
