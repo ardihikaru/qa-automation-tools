@@ -104,14 +104,14 @@ test.describe('Configuration: Integrations & secrets', () => {
     test.skip(before.source !== 'unset', 'RESULTS_INGEST_TOKEN is in use on this instance; not touching it');
 
     await page.getByRole('button', { name: 'Set Results ingest token' }).click();
-    const field = page.getByLabel('New value for Results ingest token');
+    const field = page.getByRole('textbox', { name: 'New value for Results ingest token' });
     await expect(field).toHaveAttribute('type', 'password');
     await field.fill(FAKE_SECRET);
     const saved = page.waitForResponse((r) => r.url().endsWith('/api/config/RESULTS_INGEST_TOKEN') && r.request().method() === 'PUT');
     await field.press('Enter');
     expect((await saved).status()).toBe(200);
     try {
-      await expect(page.getByLabel('New value for Results ingest token')).toBeHidden();
+      await expect(page.getByRole('textbox', { name: 'New value for Results ingest token' })).toBeHidden();
       await page.reload();
       await expect(page.getByRole('button', { name: 'Replace Results ingest token' })).toBeVisible();
       expect(await page.content()).not.toContain(FAKE_SECRET);

@@ -27,6 +27,11 @@ export default defineConfig(({ mode }) => {
           target: apiUrl,
           changeOrigin: true,
         },
+        // The restart dialog polls /health (production nginx proxies it too).
+        '/health': {
+          target: apiUrl,
+          changeOrigin: true,
+        },
       },
     },
     build: {

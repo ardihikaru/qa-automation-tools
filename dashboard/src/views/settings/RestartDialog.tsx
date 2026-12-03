@@ -22,17 +22,20 @@ interface Props {
   onBackOnline: () => void;
 }
 
+// GET /api/config answers 200 only with a database (503 otherwise), so a new boot_id there means
+// the new process is up with its database. /health is checked too when it answers JSON (it does
+// behind the production nginx; a dev server without that proxy serves the SPA instead).
 async function probe(oldBoot: string): Promise<'down' | 'same' | 'new'> {
   try {
     const h = await fetch('/health', { credentials: 'include', cache: 'no-store' });
     if (!h.ok) return 'down';
-    const health = (await h.json().catch(() => ({}))) as { database?: string };
+    const health = (await h.json().catch(() => null)) as { database?: string } | null;
+    if (health && health.database !== undefined && health.database !== 'connected') return 'down';
     const c = await fetch('/api/config', { credentials: 'include', cache: 'no-store' });
     if (!c.ok) return 'down';
     const cfg = (await c.json().catch(() => ({}))) as { boot_id?: string };
     if (!cfg.boot_id) return 'down';
-    if (cfg.boot_id === oldBoot) return 'same';
-    return health.database === 'connected' ? 'new' : 'down';
+    return cfg.boot_id === oldBoot ? 'same' : 'new';
   } catch {
     return 'down';
   }
