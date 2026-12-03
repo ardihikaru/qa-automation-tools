@@ -81,6 +81,7 @@ Events: `RunRecord.events: {n, at, level, step, message}[]` (ring of 500). `GET 
 
 * `POST /api/products/{id}/knowledge/test-cases/{code}/run` → 202 `{job_id}`; 409 if the case has no `spec_paths` or a job for the case is active; 403 unless the user may verify (same as `canVerify`).
 * `POST /api/products/{id}/knowledge/test-cases/{code}/create-automation` → 202 `{job_id}`; 409 if the case already has a spec, the product has no `automation` repo, or a job is active.
+* Amendment ([MONOREPO_AND_GIT_HOSTS.md](MONOREPO_AND_GIT_HOSTS.md)): both routes answer 409 `not_runnable` for a `MOB` case (listed only, the executor has no device), and create-automation answers 409 `not_github` when the automation repo is on a self-hosted git host (pull requests need `gh`; run still works). `repo_dir` is the clone joined with the repo's `sub_dir` (the automation project of a monorepo); spec paths stay relative to it.
 * `GET /api/jobs/{id}/events?since=<seq>` → `{events:[…], status, phase, approval?, pr_url?}`.
 * `GET /api/products/{id}/knowledge/test-cases/{code}/jobs` → last 10 jobs for the case.
 * `POST /api/jobs/{id}/approval` body `{decision: approve|reject|changes, text?}` → answers the open approval (dashboard door).

@@ -251,7 +251,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                       </span>
                     </td>
                     <td className="px-3 py-1.5">
-                      <CaseAutomation pid={pid} code={c.code} specPaths={c.spec_paths} hasRepo={hasRepo} canWrite={canWrite} removed={removed} compact />
+                      <CaseAutomation pid={pid} code={c.code} specPaths={c.spec_paths} hasRepo={hasRepo} canWrite={canWrite} removed={removed} level={c.level} compact />
                     </td>
                     <td className="px-3 py-2">
                       <span className="inline-flex items-center gap-1">

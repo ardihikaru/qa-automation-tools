@@ -48,10 +48,15 @@ interface Props {
   /** Table row: icon buttons, and the job history is not preloaded (one request per row). */
   compact?: boolean;
   removed?: boolean;
+  /** The case's level: MOB (mobile) cases are listed only, never run or automated here. */
+  level?: string;
 }
 
+/** Levels the executor cannot run (no device): no Run / Create automation buttons. */
+export const LIST_ONLY_LEVELS = ['MOB'];
+
 /** Run / Create automation buttons plus the status chip of the case's last job. */
-export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite, compact, removed }: Props) {
+export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite, compact, removed, level }: Props) {
   const toast = useToast();
   const [last, setLast] = useState<CaseJob | null>(null);
   const [busy, setBusy] = useState<'run' | 'create' | null>(null);
@@ -99,13 +104,19 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
   };
 
   const jobActive = activeId !== null;
-  const canRun = canWrite && hasSpec && !removed;
-  const canCreate = canWrite && !hasSpec && hasRepo && !removed;
+  const listOnly = !!level && LIST_ONLY_LEVELS.includes(level);
+  const canRun = canWrite && hasSpec && !removed && !listOnly;
+  const canCreate = canWrite && !hasSpec && hasRepo && !removed && !listOnly;
   const reason = jobActive ? 'A job for this case is still active' : undefined;
   const size = compact ? 'h-7 px-2 text-xs' : 'h-8 px-3 text-sm';
 
   return (
     <span className={`inline-flex flex-wrap items-center gap-1.5 ${compact ? '' : 'gap-2'}`}>
+      {listOnly && !compact && (
+        <span className="badge bg-gray-100 text-gray-700" title="Mobile cases are listed only: the executor has no device">
+          Mobile · listed only
+        </span>
+      )}
       {canRun && (
         <SubmitButton
           loading={busy === 'run'}

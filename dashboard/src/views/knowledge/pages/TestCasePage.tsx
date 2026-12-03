@@ -46,7 +46,7 @@ export default function TestCasePage({ ctx, e }: { ctx: PageCtx; e: TestCaseDeta
 
       <section aria-labelledby="kb-attrs" className="space-y-3">
         <SectionHead id="kb-attrs" title="Automation" />
-        <CaseAutomation pid={pid} code={e.code} specPaths={e.spec_paths} hasRepo={!!summary?.repo} canWrite={ctx.canWrite} removed={!!e.removed_at} />
+        <CaseAutomation pid={pid} code={e.code} specPaths={e.spec_paths} hasRepo={!!summary?.repo} canWrite={ctx.canWrite} removed={!!e.removed_at} level={e.level} />
         <Fields
           rows={[
             ['Status', <StatusLabel status={e.status} />],
