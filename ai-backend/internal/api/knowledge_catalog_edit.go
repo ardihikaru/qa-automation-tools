@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,6 +109,10 @@ func (r *Router) startCatalogEdit(w http.ResponseWriter, req *http.Request, pid 
 	}
 	if repo == nil {
 		writeJSONError(w, http.StatusConflict, "the product has no automation repo")
+		return
+	}
+	if !repopool.IsGitHub(repo.RepoURL) {
+		writeJSONError(w, http.StatusConflict, errPRNeedsGitHub)
 		return
 	}
 	if err := catalogEditGuard(ctx, r, repo.ID); err != nil {
@@ -307,7 +312,12 @@ func (r *Router) runCatalogEdit(id string, payload map[string]interface{}) {
 	}
 	wtLive = true
 
-	files, err := readDocsTree(wt)
+	// The catalogue lives in the automation project (sub_dir of a monorepo); git paths are repo-relative.
+	proj := wt
+	if repo.SubDir != "" {
+		proj = filepath.Join(wt, filepath.FromSlash(repo.SubDir))
+	}
+	files, err := readDocsTree(proj)
 	if err != nil {
 		fail(fmt.Errorf("reading the catalogue failed: %w", err), caseauto.StepWrite)
 		return
@@ -324,7 +334,7 @@ func (r *Router) runCatalogEdit(id string, payload map[string]interface{}) {
 		fail(fmt.Errorf("the edit was refused: %w", err), caseauto.StepWrite)
 		return
 	}
-	if err := writeCatalogFile(wt, res.File, res.Content); err != nil {
+	if err := writeCatalogFile(proj, res.File, res.Content); err != nil {
 		fail(fmt.Errorf("writing %s failed: %w", res.File, err), caseauto.StepWrite)
 		return
 	}
@@ -339,7 +349,7 @@ func (r *Router) runCatalogEdit(id string, payload map[string]interface{}) {
 		title = fmt.Sprintf("docs(catalog): rename sub-module to %s", clipTitle(res.After["name"]))
 	}
 	ev("info", caseauto.StepPush, "committing and pushing "+branch)
-	if err := git.Commit(ctx, wt, title, []string{res.File}); err != nil {
+	if err := git.Commit(ctx, wt, title, []string{(&poolRepo{repo: repo}).repoPath(res.File)}); err != nil {
 		fail(fmt.Errorf("commit failed: %w", err), caseauto.StepPush)
 		return
 	}
