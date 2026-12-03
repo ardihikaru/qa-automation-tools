@@ -787,3 +787,54 @@ func TestSpecTitle(t *testing.T) {
 		t.Fatal("no test means empty")
 	}
 }
+
+// An update rewrites the case's existing spec in place: the first prompt carries the note and the
+// current file, only the same path is accepted (any runnable folder, whatever the kind), and the
+// rest of the machine is the create path.
+func TestUpdateRewritesTheExistingSpec(t *testing.T) {
+	const gqlPath = "tests/api/graphql/patreg/TC-PATREG-020.spec.ts"
+	updated := goodSpec("  // covers the discharge field\n")
+	r := newRig([]string{reply(specPath, updated), reply(gqlPath, updated)}, []RunResult{pass})
+	r.repo.files[gqlPath] = goodSpec("  // the old body\n")
+	r.ap.onGet = approveAfter(2, ApprovalApproved, "dashboard", "")
+	job := testJob()
+	job.Kind = "be"
+	job.SpecPath = gqlPath
+	job.UpdateNote = "cover the new discharge field"
+	out, err := r.m.Run(context.Background(), job)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, r.ev.all())
+	}
+	if out.SpecPath != gqlPath || r.repo.files[gqlPath] != updated {
+		t.Fatalf("out %+v, file %q", out, r.repo.files[gqlPath])
+	}
+	first := r.llm.calls[0][0].Content
+	for _, want := range []string{"This case already has a spec at " + gqlPath, "return the whole updated file at the same path",
+		"cover the new discharge field", "the old body"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the first prompt lacks %q", want)
+		}
+	}
+	// The reply at the create path was refused before anything was written or run.
+	if len(r.llm.calls) != 2 || len(r.ex.reqs) != 1 || r.ex.reqs[0].SpecPath != gqlPath {
+		t.Errorf("llm calls %d, runs %+v", len(r.llm.calls), r.ex.reqs)
+	}
+	if !strings.Contains(r.ev.all(), "the path must be the existing spec "+gqlPath) {
+		t.Errorf("no refusal for the other path:\n%s", r.ev.all())
+	}
+	if len(r.repo.committed) != 1 || !strings.HasPrefix(r.repo.committed[0], "test(TC-PATREG-020): update ") || !strings.HasSuffix(r.repo.committed[0], "|"+gqlPath) {
+		t.Errorf("committed %v", r.repo.committed)
+	}
+}
+
+func TestUpdateWithoutTheSpecFails(t *testing.T) {
+	for name, p := range map[string]string{"missing file": "tests/web/patreg/TC-PATREG-020.spec.ts",
+		"other case": "tests/web/patreg/TC-PATREG-001.spec.ts", "outside tests": "src/TC-PATREG-020.spec.ts"} {
+		r := newRig(nil, nil)
+		job := testJob()
+		job.SpecPath, job.UpdateNote = p, "x"
+		if _, err := r.m.Run(context.Background(), job); err == nil || !strings.Contains(err.Error(), "cannot update") || len(r.llm.calls) != 0 {
+			t.Errorf("%s: err=%v, llm calls %d", name, err, len(r.llm.calls))
+		}
+	}
+}
