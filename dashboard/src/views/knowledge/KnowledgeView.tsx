@@ -223,6 +223,14 @@ export default function KnowledgeView() {
     open({ type: e.type, code: e.code });
   }
 
+  // A merged catalog edit (CATALOG_EDITING.md): reload the tabs, the open panel and the counts.
+  const catalogChanged = useCallback(() => {
+    setRefreshKey((n) => n + 1);
+    setPanelKey((n) => n + 1);
+    setFeatures(null);
+    void getSummary(pid).then(setSummary).catch(() => undefined);
+  }, [pid]);
+
   const featureOptions = useMemo(() => features ?? [], [features]);
   const selectedCode = target?.code ?? null;
 
@@ -359,9 +367,28 @@ export default function KnowledgeView() {
             {TABS.map((t) =>
               visited.has(t.id) ? (
                 <div key={t.id} role="tabpanel" id={`kb-panel-${t.id}`} aria-labelledby={`kb-tab-${t.id}`} hidden={t.id !== tab} className="kb-tab-enter">
-                  {t.id === 'modules' && <ModulesTab pid={pid} paging={pagingFor('modules')} refreshKey={refreshKey} selected={target?.type === 'feature' ? selectedCode : null} onOpen={open} />}
+                  {t.id === 'modules' && (
+                    <ModulesTab
+                      pid={pid}
+                      paging={pagingFor('modules')}
+                      refreshKey={refreshKey}
+                      selected={target?.type === 'feature' ? selectedCode : null}
+                      onOpen={open}
+                      canWrite={canWrite}
+                      onChanged={catalogChanged}
+                    />
+                  )}
                   {t.id === 'features' && (
-                    <FeaturesTab pid={pid} paging={pagingFor('features')} releases={summary.enums.release ?? []} refreshKey={refreshKey} selected={target?.type === 'feature' ? selectedCode : null} onOpen={open} />
+                    <FeaturesTab
+                      pid={pid}
+                      paging={pagingFor('features')}
+                      releases={summary.enums.release ?? []}
+                      refreshKey={refreshKey}
+                      selected={target?.type === 'feature' ? selectedCode : null}
+                      onOpen={open}
+                      canWrite={canWrite}
+                      onChanged={catalogChanged}
+                    />
                   )}
                   {t.id === 'epics' && <EpicsTab pid={pid} paging={pagingFor('epics')} refreshKey={refreshKey} />}
                   {t.id === 'stories' && (

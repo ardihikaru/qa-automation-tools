@@ -76,7 +76,7 @@ func writeKnowledgeError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusBadGateway, "the draft text could not be converted to English; nothing was saved. Try again, or write it in English")
 	case knowledge.IsGateError(err):
 		writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
-	case errors.Is(err, knowledge.ErrPublishActive), errors.Is(err, knowledge.ErrSyncRunning):
+	case errors.Is(err, knowledge.ErrPublishActive), errors.Is(err, knowledge.ErrSyncRunning), errors.Is(err, knowledge.ErrEditActive):
 		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, knowledge.ErrUnavailable):
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
@@ -162,6 +162,16 @@ func (r *Router) handleKnowledge(w http.ResponseWriter, req *http.Request, pid i
 
 	case (seg == "publish" || seg == "publications") && len(rest) == 1:
 		r.handlePublish(w, req, pid, seg, canWrite)
+	case seg == "catalog" && len(rest) >= 2 && rest[1] == "edits" && len(rest) <= 3:
+		r.handleCatalogEdits(w, req, pid, rest[2:], canWrite)
+	case (seg == "modules" || seg == "submodules" || seg == "features") && len(rest) == 3 && rest[2] == "history":
+		if method != http.MethodGet {
+			bad()
+			return
+		}
+		limit, _ := strconv.Atoi(req.URL.Query().Get("limit"))
+		h, err := s.EntityHistory(ctx, pid, map[string]string{"modules": knowledge.TypeModule, "submodules": knowledge.TypeSubmodule, "features": knowledge.TypeFeature}[seg], rest[1], limit)
+		respond(w, map[string]any{"history": h}, err)
 	case seg == "publish" && len(rest) == 2 && rest[1] == "preview":
 		r.handlePublish(w, req, pid, "publish/preview", canWrite)
 

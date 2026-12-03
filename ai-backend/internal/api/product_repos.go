@@ -29,6 +29,9 @@ const (
 	// RepoOpAutoMerge turns on the pinned auto-merge of an approved spec (GAOS_RELEASE_B.md §4):
 	// a stronger write than opening a pull request, allowed on an automation repository only.
 	RepoOpAutoMerge RepoOp = "auto_merge"
+	// RepoOpMerge merges a pull request the QA tool opened itself (a catalog edit, CATALOG_EDITING.md),
+	// at once: allowed on an automation repository only, like RepoOpAutoMerge.
+	RepoOpMerge RepoOp = "merge"
 )
 
 var (
@@ -42,7 +45,7 @@ var (
 // writeAllowed is the pure core of repoWriteAllowed: an unknown op is denied; the automation repo
 // is allowed; any other repo (main included) is allowed only while the product flag is on.
 func writeAllowed(isAutomation, flag bool, op RepoOp) error {
-	if op == RepoOpAutoMerge {
+	if op == RepoOpAutoMerge || op == RepoOpMerge {
 		if isAutomation {
 			return nil
 		}

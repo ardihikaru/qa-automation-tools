@@ -160,6 +160,8 @@ export interface Feature extends EntityBase {
   dev_period?: string;
   evidence: string;
   notes: string;
+  /** When the catalogue row last changed (UTC); null or absent on older servers. */
+  updated_at?: string | null;
 }
 export interface Epic extends EntityBase {
   title: string;
@@ -379,6 +381,8 @@ export interface TreeFeature {
   coverage_pct: number;
   has_annotation: boolean;
   i18n?: I18n;
+  /** When the catalogue row last changed (UTC); null or absent on older servers. */
+  updated_at?: string | null;
 }
 interface TreeNode {
   code: string;
@@ -987,3 +991,86 @@ export function blockersOf(e: unknown): Blocker[] {
 
 export const publishDrafts = (pid: number, epicCode: string) =>
   api<{ job_id: number | string }>(`${kb(pid)}/publish`, json('POST', { epic_code: epicCode }));
+
+// ---- catalog editing (docs/designs/CATALOG_EDITING.md) ----
+
+/** Release statuses of a feature row (also `summary.enums.release`). */
+export const RELEASE_STATUSES = ['PROD', 'DEV-DONE', 'IN-PROGRESS', 'NOT-STARTED', 'UNKNOWN'];
+
+export type CatalogEditKind = 'module_create' | 'module_update' | 'submodule_create' | 'submodule_update' | 'feature_create' | 'feature_update' | 'feature_status';
+export type CatalogEditState = 'queued' | 'running' | 'merged' | 'failed';
+export type CatalogEntityType = 'module' | 'submodule' | 'feature';
+
+/** The feature cells of a create or update; the server sets the status dates (WIB). */
+export interface CatalogFeatureInput {
+  submodule?: string;
+  name?: string;
+  repo_entry?: string;
+  status: string;
+  status_as_of?: string;
+  prod_since?: string;
+  dev_period?: string;
+  evidence?: string;
+  notes?: string;
+}
+export interface CatalogEditInput {
+  kind: CatalogEditKind;
+  part_code?: string;
+  module_code?: string;
+  code?: string;
+  name?: string;
+  feature?: CatalogFeatureInput;
+  lang?: 'en' | 'id';
+}
+export interface CatalogEdit {
+  id: number;
+  kind: CatalogEditKind;
+  entity_type: CatalogEntityType;
+  entity_code: string;
+  old_code: string;
+  state: CatalogEditState;
+  error: string;
+  lang: string;
+  before: Record<string, string> | null;
+  after: Record<string, string> | null;
+  original: Record<string, string> | null;
+  branch: string;
+  pr_url: string;
+  merge_sha: string;
+  job_id: number | string | null;
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+  finished_at: string | null;
+}
+export interface HistoryEntry {
+  source: 'edit' | 'sync';
+  at: string;
+  kind?: CatalogEditKind;
+  state?: CatalogEditState;
+  by?: string;
+  before?: Record<string, string> | null;
+  after?: Record<string, string> | null;
+  pr_url?: string;
+  merge_sha?: string;
+  commit_sha?: string;
+  sync_id?: number;
+  status?: string;
+  prev_status?: string;
+  error?: string;
+}
+
+export const createCatalogEdit = (pid: number, body: CatalogEditInput) =>
+  api<{ edit_id: number; job_id: number | string }>(`${kb(pid)}/catalog/edits`, json('POST', body));
+export const listCatalogEdits = (pid: number, f: { entity_type?: CatalogEntityType; code?: string; limit?: number } = {}, signal?: AbortSignal) =>
+  api<{ edits?: CatalogEdit[] }>(`${kb(pid)}/catalog/edits${qs({ ...f })}`, { signal }).then((r) => r?.edits ?? []);
+export const getCatalogEdit = (pid: number, id: number | string, signal?: AbortSignal) => api<CatalogEdit>(`${kb(pid)}/catalog/edits/${enc(String(id))}`, { signal });
+export const getEntityHistory = (pid: number, type: CatalogEntityType, code: string, signal?: AbortSignal) =>
+  api<{ history?: HistoryEntry[] }>(`${kb(pid)}/${TYPE_PATH[type]}/${enc(code)}/history`, { signal }).then((r) => r?.history ?? []);
+
+/**
+ * An entity in the user's language but NOT localized: the English fields stay, `i18n.fields`
+ * carries the translations. The edit forms need both to prefill in either language.
+ */
+export const getEntityRaw = <T extends EntityDetail = EntityDetail>(pid: number, type: EntityType, code: string, signal?: AbortSignal) =>
+  api<T>(`${kb(pid)}/${TYPE_PATH[type]}/${enc(code)}?lang=id`, { signal });

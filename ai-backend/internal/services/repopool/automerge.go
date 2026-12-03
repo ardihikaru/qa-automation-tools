@@ -186,3 +186,23 @@ func (p *Pool) ghAPI(ctx context.Context, wt, path, jq string, paginate bool) (s
 	}
 	return run(ctx, wt, []string{wt}, 30*time.Second, "gh", append(args, path, "--jq", jq)...)
 }
+
+// MergePR squash-merges a pull request the QA tool opened itself, at once, and deletes its remote
+// branch (`gh pr merge --squash --delete-branch --match-head-commit <sha>`): GitHub refuses when the
+// head is no longer sha. It runs in the clone at rootDir, whose checkout is the default branch, after
+// the job removed its worktree (and the local branch), so gh has no local branch to switch from.
+// WRITE-CLASS: the caller must have passed repoWriteAllowed(RepoOpMerge).
+func (p *Pool) MergePR(ctx context.Context, rootDir, prURL, sha string) error {
+	if !prURLExactRe.MatchString(prURL) {
+		return inputErr("not a pull request URL")
+	}
+	if !shaHexRe.MatchString(sha) {
+		return inputErr("invalid commit")
+	}
+	abs, err := p.ResolveDir(rootDir)
+	if err != nil {
+		return err
+	}
+	_, err = run(ctx, abs, []string{abs}, 90*time.Second, "gh", "pr", "merge", prURL, "--squash", "--delete-branch", "--match-head-commit", sha)
+	return err
+}
