@@ -1210,6 +1210,33 @@ ALTER TABLE kb_syncs ADD COLUMN sub_dir VARCHAR(200) NOT NULL DEFAULT '' AFTER b
   INDEX idx_kb_catalog_edits_job (job_id),
   CONSTRAINT fk_kb_catalog_edits_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// CONFIGURATION_AND_SECRETS.md: editable settings, AES-256-GCM sealed under QATOOL_CONFIG_KEY
+	// (AAD = scope|k). scope is 'server' or 'product:<id>'. No column ever holds a plaintext value.
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'config_values'
+CREATE TABLE IF NOT EXISTS config_values (
+  scope VARCHAR(40) NOT NULL,
+  k VARCHAR(80) NOT NULL,
+  nonce VARBINARY(12) NOT NULL,
+  ciphertext MEDIUMBLOB NOT NULL,
+  key_id VARCHAR(16) NOT NULL,
+  updated_by VARCHAR(64) NULL,
+  updated_by_name VARCHAR(100) NOT NULL DEFAULT '',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (scope, k)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// CONFIGURATION_AND_SECRETS.md: append-only audit of configuration changes and restarts. No value column.
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'config_audit'
+CREATE TABLE IF NOT EXISTS config_audit (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  actor_id VARCHAR(64) NOT NULL,
+  actor_name VARCHAR(100) NOT NULL DEFAULT '',
+  scope VARCHAR(40) NOT NULL,
+  k VARCHAR(80) NOT NULL DEFAULT '',
+  action ENUM('set','clear','restart','import') NOT NULL,
+  ip VARCHAR(64) NOT NULL DEFAULT '',
+  INDEX idx_config_audit_scope (scope, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

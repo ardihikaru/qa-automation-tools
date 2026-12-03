@@ -21,7 +21,7 @@ The result is cached in a package-level singleton. Consumers include
   first call.
 - `config.go:Config.GetDatabaseURL() string` - MySQL DSN for go-sql-driver/mysql.
 - `config.go:Config.GetBackendAddress() string` - `host:port` for the HTTP server.
-- `config.go:ClearCache()` - resets the singleton (for tests).
+- `config.go:ClearCache()` - resets the singleton. Besides tests, `cmd/server` calls it once after the configuration overlay (`services/configstore.Boot`, CONFIGURATION_AND_SECRETS.md) has set the values saved in the dashboard over the env, then calls `LoadConfig` again. `godotenv.Load` never overrides a variable that is already set, so the overlay wins over `.env`.
 - Environment variables read in `config.go:LoadConfig` (default shown only when
   it is not a secret):
 
