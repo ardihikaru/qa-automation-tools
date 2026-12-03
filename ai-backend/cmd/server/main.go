@@ -197,6 +197,9 @@ func main() {
 			log.Printf("   Knowledge translation: enabled=%v model=%q", tr.Enabled(), tr.Model())
 		}
 		syncer.FailOrphanedSyncs(context.Background())
+		if err := syncer.FailOrphanedCatalogEdits(context.Background()); err != nil { // CATALOG_EDITING.md: catalog_edit jobs are not resumed
+			log.Printf("knowledge: failing orphaned catalog edits: %v", err)
+		}
 		syncer.StartScheduler(context.Background(), time.Duration(cfg.Backend.Products.KnowledgeSyncIntervalMinutes)*time.Minute)
 	}
 	router.ResumeCaseApprovals(context.Background())  // an open approval survives a restart (CASE_AUTOMATION.md)

@@ -1,4 +1,6 @@
+import { FolderPlus, Pencil, Plus } from 'lucide-react';
 import { ModuleDetail, devPeriodRollup, periodText } from '../api';
+import { EditAction, HistoryAction } from '../CatalogActions';
 import { ReleaseChip } from '../ui';
 import { CaseGridSection } from './CaseGrid';
 import EntityShell from './EntityShell';
@@ -14,6 +16,8 @@ export default function ModulePage({ ctx, e, index }: { ctx: PageCtx; e: ModuleD
   const subName = Object.fromEntries(subs.map((s) => [s.code, s.name]));
   const features = e.features ?? [];
   const noSub = features.filter((f) => !f.submodule_code).length;
+  const edit = ctx.canWrite && e.origin !== 'local' && !e.removed_at;
+  const icon = 'w-4 h-4';
   return (
     <EntityShell
       ctx={ctx}
@@ -21,6 +25,17 @@ export default function ModulePage({ ctx, e, index }: { ctx: PageCtx; e: ModuleD
       title={e.name || e.code}
       crumbs={[...crumbTo(pid, 'part', e.part_code, part?.name ?? index?.parts[e.part_code]), ...crumbTo(pid, 'module', e.code, e.name)]}
       coverage={e.coverage ?? null}
+      repoEditable={edit}
+      meta={
+        edit && (
+          <span className="inline-flex flex-wrap gap-2">
+            <EditAction pid={pid} target={{ kind: 'module_update', code: e.code }} label={`Rename module ${e.code}`} text="Rename" icon={<Pencil className={icon} aria-hidden="true" />} onDone={ctx.onChanged} />
+            <EditAction pid={pid} target={{ kind: 'submodule_create', moduleCode: e.code }} label={`New sub-module in ${e.code}`} text="New sub-module" icon={<FolderPlus className={icon} aria-hidden="true" />} onDone={ctx.onChanged} />
+            <EditAction pid={pid} target={{ kind: 'feature_create', moduleCode: e.code }} label={`New feature in ${e.code}`} text="New feature" icon={<Plus className={icon} aria-hidden="true" />} onDone={ctx.onChanged} />
+            <HistoryAction pid={pid} type="module" code={e.code} text="History" />
+          </span>
+        )
+      }
       details={[
         ['Part', part ? `${part.code} ${part.name}` : e.part_code],
         ['Sub-modules', <span className="tabular-nums">{subs.length}</span>],

@@ -307,6 +307,9 @@ func (s *Syncer) Features(ctx context.Context, pid int, f Filter) (Item, error) 
 		return nil, err
 	}
 	attachCoverage(items, cov)
+	if err := s.attachUpdatedAt(ctx, pid, items); err != nil {
+		return nil, err
+	}
 	if items, err = filterCoverage(items, f.Coverage); err != nil {
 		return nil, err
 	}

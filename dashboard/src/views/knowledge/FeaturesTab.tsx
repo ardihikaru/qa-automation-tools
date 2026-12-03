@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Search } from 'lucide-react';
+import { Pencil, Search } from 'lucide-react';
 import { FeatureItem, ModuleItem, Page, listFeatures, listModules } from './api';
 import { useDebounced, useLoad } from './hooks';
 import { Empty, MachineMark, ErrorNote, Pagination, SkeletonRows, PeekButton, ReleaseChip } from './ui';
@@ -7,6 +7,7 @@ import { inputCls, selectCls } from './styles';
 import { Target } from './EntityPanel';
 import { CoverageRow } from './pages/kit';
 import { Paging, useClampPage, useResetOnChange } from './paging';
+import { EditAction, FeatureDates, HistoryAction, RowActions, StatusMenu } from './CatalogActions';
 
 const COVERAGE_OPTIONS: { value: string; label: string }[] = [
   { value: '', label: 'Any coverage' },
@@ -24,9 +25,13 @@ interface Props {
   refreshKey: number;
   selected: string | null;
   onOpen: (t: Target) => void;
+  /** Writers get the status menu and the edit buttons (CATALOG_EDITING.md). */
+  canWrite?: boolean;
+  /** A catalog edit was merged: reload what shows the catalogue. */
+  onChanged?: () => void;
 }
 
-export default function FeaturesTab({ pid, paging, releases, refreshKey, selected, onOpen }: Props) {
+export default function FeaturesTab({ pid, paging, releases, refreshKey, selected, onOpen, canWrite = false, onChanged }: Props) {
   const [query, setQuery] = useState('');
   const [module, setModule] = useState('');
   const [release, setRelease] = useState('');
@@ -85,32 +90,48 @@ export default function FeaturesTab({ pid, paging, releases, refreshKey, selecte
 
       {data && data.items.length > 0 && (
         <ul className={`rounded-lg border border-gray-200 bg-white divide-y divide-gray-100 ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
-          {data.items.map((f) => (
-            <li key={f.code} className={`flex items-center gap-1 pr-1 ${selected === f.code ? 'bg-primary-50' : ''}`}>
-              <div className="flex-1 min-w-0">
-                <CoverageRow
-                  pid={pid}
-                  type="feature"
-                  code={f.code}
-                  name={f.name}
-                  origin={f.origin}
-                  removed={!!f.removed_at}
-                  coverage={f.coverage}
-                  noted={!!f.annotation}
-                  extra={
-                    <span className="flex items-center gap-3">
-                      <MachineMark i18n={f.i18n} />
-                      <span className="hidden lg:inline font-mono text-xs text-gray-500" title="Module">
-                        {f.module_code}
+          {data.items.map((f) => {
+            // The status menu is a button, so for writers it sits next to the row link, not inside it.
+            const edit = canWrite && !f.removed_at;
+            return (
+              <li key={f.code} className={`kb-hover flex items-center gap-1 pr-1 ${selected === f.code ? 'bg-primary-50' : ''}`}>
+                <div className="flex-1 min-w-0">
+                  <CoverageRow
+                    pid={pid}
+                    type="feature"
+                    code={f.code}
+                    name={f.name}
+                    origin={f.origin}
+                    removed={!!f.removed_at}
+                    coverage={f.coverage}
+                    noted={!!f.annotation}
+                    extra={
+                      <span className="flex items-center gap-3">
+                        <MachineMark i18n={f.i18n} />
+                        <span className="hidden lg:inline font-mono text-xs text-gray-500" title="Module">
+                          {f.module_code}
+                        </span>
+                        {!edit && <ReleaseChip status={f.release_status} asOf={f.status_as_of} />}
                       </span>
-                      <ReleaseChip status={f.release_status} asOf={f.status_as_of} />
+                    }
+                  />
+                </div>
+                <FeatureDates asOf={f.status_as_of} updatedAt={f.updated_at} stacked className="hidden xl:flex w-44 shrink-0" />
+                {edit && (
+                  <>
+                    <span className="shrink-0">
+                      <StatusMenu pid={pid} code={f.code} status={f.release_status} asOf={f.status_as_of} canWrite onDone={onChanged} />
                     </span>
-                  }
-                />
-              </div>
-              <PeekButton label={`Quick peek at feature ${f.code}`} active={selected === f.code} onClick={() => onOpen({ type: 'feature', code: f.code })} />
-            </li>
-          ))}
+                    <RowActions>
+                      <EditAction pid={pid} target={{ kind: 'feature_update', code: f.code }} label={`Edit feature ${f.code}`} icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={onChanged} />
+                      <HistoryAction pid={pid} type="feature" code={f.code} />
+                    </RowActions>
+                  </>
+                )}
+                <PeekButton label={`Quick peek at feature ${f.code}`} active={selected === f.code} onClick={() => onOpen({ type: 'feature', code: f.code })} />
+              </li>
+            );
+          })}
         </ul>
       )}
       {data && data.total > 0 && <Pagination page={page} pageSize={size} total={data.total} onPage={paging.setPage} onPageSize={paging.setSize} noun="Features" disabled={loading} />}

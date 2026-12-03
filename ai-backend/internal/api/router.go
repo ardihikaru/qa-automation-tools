@@ -264,6 +264,10 @@ func (r *Router) enqueueJobID(id, jobType string, payload map[string]interface{}
 		go r.runDraftsPublish(job.ID, payload)
 		return job, nil
 	}
+	if jobType == JobTypeCatalogEdit {
+		go r.runCatalogEdit(job.ID, payload)
+		return job, nil
+	}
 	if jobType == learnloop.JobType {
 		go r.runPolicyPropose(job.ID, payload, nil)
 		return job, nil

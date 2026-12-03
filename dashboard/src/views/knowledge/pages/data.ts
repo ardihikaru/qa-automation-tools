@@ -10,6 +10,8 @@ export interface PageCtx {
   productName: string | null;
   canWrite: boolean;
   onAnnotation: (a: Annotation | null) => void;
+  /** Reloads the entity in place (after a merged catalog edit), without the loading skeleton. */
+  onChanged: () => void;
 }
 
 /** Top bar crumbs from page crumbs: the "Products" root, then every crumb that links somewhere. */

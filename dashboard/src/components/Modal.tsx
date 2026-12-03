@@ -4,6 +4,8 @@ interface ModalProps {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** Panel width class; default `max-w-lg`. */
+  widthClass?: string;
 }
 
 // Shared centred dialog: Escape and a click on the backdrop call onClose, and
@@ -14,7 +16,7 @@ interface ModalProps {
 // Enter motion is the `.modal-enter` class in index.css (opacity + scale from
 // 0.97, ease-out, 160ms; fade only under prefers-reduced-motion). Modals stay
 // centred rather than scaling from a trigger.
-export default function Modal({ title, onClose, children }: ModalProps) {
+export default function Modal({ title, onClose, children, widthClass = 'max-w-lg' }: ModalProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
@@ -29,7 +31,7 @@ export default function Modal({ title, onClose, children }: ModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="modal-enter bg-white rounded-xl shadow-xl w-full max-w-lg p-6 max-h-[90vh] overflow-y-auto"
+        className={`modal-enter bg-white rounded-xl shadow-xl w-full ${widthClass} p-6 max-h-[90vh] overflow-y-auto`}
       >
         <h3 className="text-lg font-semibold mb-4">{title}</h3>
         {children}

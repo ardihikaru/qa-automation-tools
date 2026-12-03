@@ -2,7 +2,9 @@ import { useMemo } from 'react';
 import { EvidenceList, SyncStamp } from '../EvidenceList';
 import { Link } from 'react-router-dom';
 import { FeatureDetail, TestCase, entityHref, periodText } from '../api';
+import { Pencil } from 'lucide-react';
 import { ReleaseChip } from '../ui';
+import { EditAction, FeatureDates, HistoryAction, StatusMenu } from '../CatalogActions';
 import { CaseGridSection } from './CaseGrid';
 import EntityShell from './EntityShell';
 import { CaseRows, CoverageRow, CoverageSection } from './kit';
@@ -22,6 +24,7 @@ export default function FeaturePage({ ctx, e, index }: { ctx: PageCtx; e: Featur
   const mod = e.module?.[0];
   const sub = e.submodule?.[0];
   const partCode = index?.modules[e.module_code]?.part ?? null;
+  const edit = ctx.canWrite && e.origin !== 'local' && !e.removed_at;
 
   return (
     <EntityShell
@@ -35,7 +38,19 @@ export default function FeaturePage({ ctx, e, index }: { ctx: PageCtx; e: Featur
         ...crumbTo(pid, 'feature', e.code, e.name),
       ]}
       coverage={e.coverage ?? null}
-      meta={<ReleaseChip status={e.release_status} asOf={e.status_as_of} />}
+      repoEditable={edit}
+      meta={
+        <>
+          <StatusMenu pid={pid} code={e.code} status={e.release_status} asOf={e.status_as_of} canWrite={edit} onDone={ctx.onChanged} />
+          <FeatureDates asOf={e.status_as_of} updatedAt={e.updated_at} />
+          {edit && (
+            <span className="inline-flex flex-wrap gap-2">
+              <EditAction pid={pid} target={{ kind: 'feature_update', code: e.code }} label={`Edit feature ${e.code}`} text="Edit" icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={ctx.onChanged} />
+              <HistoryAction pid={pid} type="feature" code={e.code} text="History" />
+            </span>
+          )}
+        </>
+      }
       details={[
         ['Release', e.release_status],
         ['Status as of', e.status_as_of],

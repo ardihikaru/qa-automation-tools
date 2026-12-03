@@ -1,4 +1,5 @@
 import { EvidenceItem, SyncRef } from './api';
+import { formatInZone, useSystemTimezone } from '../../lib/time';
 
 const KIND_CLASS: Record<string, string> = {
   GIT: 'bg-slate-100 text-slate-700 border-slate-200',
@@ -30,10 +31,11 @@ export function EvidenceList({ items, raw }: { items?: EvidenceItem[]; raw?: str
   );
 }
 
-/** "2026-11-26 (sync #77, catalogue d718d17)" for the sync that last changed a row. */
+/** "26 Nov 2026, 14:05 WIB (sync #77, catalogue d718d17)" for the sync that last changed a row. */
 export function SyncStamp({ s }: { s?: SyncRef | null }) {
+  const tz = useSystemTimezone();
   if (!s) return null;
-  const day = s.finished_at ? s.finished_at.slice(0, 10) : '';
+  const day = formatInZone(s.finished_at, tz, { seconds: false });
   return (
     <span className="tabular-nums">
       {day}
