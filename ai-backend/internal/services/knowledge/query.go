@@ -823,6 +823,10 @@ func (s *Syncer) Entity(ctx context.Context, pid int, et, code string) (Item, er
 		}
 		it["feature_codes"] = codes
 	}
+	// KNOWLEDGE_AUTHORING.md: description, flow and the extra case links of a story.
+	if err := s.attachAuthoring(ctx, pid, et, code, it); err != nil {
+		return nil, err
+	}
 	return it, nil
 }
 
@@ -1137,7 +1141,15 @@ func (s *Syncer) SaveDraft(ctx context.Context, pid int, et, pathCode, userID st
 		}
 		return nil, err
 	}
+	s.queueTranslation(pid) // KNOWLEDGE_AUTHORING.md: the other language follows at once
 	return s.Entity(ctx, pid, et, pathCode)
+}
+
+// queueTranslation starts a background EN->ID run for new or changed text (returns at once).
+func (s *Syncer) queueTranslation(pid int) {
+	if s.drafts != nil {
+		s.drafts.Trigger(pid)
+	}
 }
 
 // checkLocal returns ErrNotFound or an empty ConflictError (replaced by managedByRepo) for synced rows.
@@ -1178,6 +1190,13 @@ func (s *Syncer) DeleteDraft(ctx context.Context, pid int, et, code string) erro
 			if _, err := tx.ExecContext(ctx, `DELETE FROM kb_story_features WHERE product_id = ? AND story_code = ? AND origin = 'local'`, pid, code); err != nil {
 				return err
 			}
+		}
+		linkCol := "case_code"
+		if et == TypeStory {
+			linkCol = "story_code"
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_story_case_links WHERE product_id = ? AND `+linkCol+` = ?`, pid, code); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE product_id = ? AND code = ? AND origin = 'local'", tables[et].name), pid, code); err != nil {
 			return err

@@ -30,7 +30,8 @@ const (
 )
 
 // EditKinds lists every kind, for validation.
-var EditKinds = []string{EditModuleCreate, EditModuleUpdate, EditSubmoduleCreate, EditSubmoduleUpdate, EditFeatureCreate, EditFeatureUpdate, EditFeatureStatus}
+var EditKinds = []string{EditModuleCreate, EditModuleUpdate, EditSubmoduleCreate, EditSubmoduleUpdate, EditFeatureCreate, EditFeatureUpdate, EditFeatureStatus,
+	EditStoryUpdate, EditTestCaseUpdate}
 
 // ReleaseEmoji is the marker the catalogue writes before each release status token (its Legend).
 var ReleaseEmoji = map[string]string{"PROD": "🟢", "DEV-DONE": "🔵", "IN-PROGRESS": "🟡", "NOT-STARTED": "⚪", "UNKNOWN": "❔"}
@@ -77,6 +78,9 @@ type CatalogEdit struct {
 	// Feature: feature_create and feature_update (all fields), submodule_create (its first feature),
 	// feature_status (Status only).
 	Feature FeatureFields
+	// Story: story_update (Code is the story). Case: test_case_update (Code is the case).
+	Story *StoryFields
+	Case  *CaseFields
 	// Taken: codes used before (removed rows in the database) that a new code must skip.
 	Taken []string
 	// Now: the clock of the status rule (WIB dates).
@@ -441,6 +445,9 @@ func RenderCatalogEdit(files map[string][]byte, e CatalogEdit) (*CatalogEditResu
 	}
 	if e.Now.IsZero() {
 		e.Now = time.Now()
+	}
+	if e.Kind == EditStoryUpdate || e.Kind == EditTestCaseUpdate {
+		return renderTestCatalogEdit(files, e)
 	}
 	cat := testCatalog{}
 	before, probsBefore, err := cat.Parse(files)

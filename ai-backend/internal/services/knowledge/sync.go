@@ -42,7 +42,8 @@ type Syncer struct {
 	syncTimeout time.Duration
 	aiTimeout   time.Duration
 
-	drafts *Translator // SaveDraft's ID to EN conversion (SetDraftTranslator)
+	drafts   *Translator // SaveDraft's ID to EN conversion (SetDraftTranslator)
+	composer Chatter     // the AI story composer (SetComposer, KNOWLEDGE_AUTHORING.md)
 }
 
 // NewSyncer returns nil without a DB. A nil pool leaves ReadTree nil: syncs then fail with ErrUnavailable.

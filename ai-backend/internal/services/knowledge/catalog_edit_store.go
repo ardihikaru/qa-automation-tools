@@ -33,6 +33,8 @@ type CatalogEditRequest struct {
 	Code       string         `json:"code,omitempty"`
 	Name       string         `json:"name,omitempty"`
 	Feature    *FeatureFields `json:"feature,omitempty"`
+	Story      *StoryFields   `json:"story,omitempty"`
+	Case       *CaseFields    `json:"test_case,omitempty"`
 	Lang       string         `json:"lang,omitempty"`
 }
 
@@ -43,6 +45,10 @@ func (r *CatalogEditRequest) EntityType() string {
 		return TypeModule
 	case strings.HasPrefix(r.Kind, "submodule_"):
 		return TypeSubmodule
+	case r.Kind == EditStoryUpdate:
+		return TypeStory
+	case r.Kind == EditTestCaseUpdate:
+		return TypeTestCase
 	}
 	return TypeFeature
 }
@@ -53,6 +59,7 @@ func (r *CatalogEditRequest) Edit() CatalogEdit {
 	if r.Feature != nil {
 		e.Feature = *r.Feature
 	}
+	e.Story, e.Case = r.Story, r.Case
 	return e
 }
 
@@ -82,6 +89,26 @@ func (r *CatalogEditRequest) Validate() error {
 		err = need(CodeRe.MatchString(r.Code) && strings.Contains(r.Code, "~"), "code must be a sub-module code")
 	case EditFeatureUpdate, EditFeatureStatus:
 		err = need(featureRe.MatchString(r.Code), "code must be a feature code such as A01.02")
+	case EditStoryUpdate:
+		err = need(storyIDRe.MatchString(r.Code), "code must be a published story code such as US-ABC-01 (edit a draft with PUT)")
+		if err == nil {
+			err = need(r.Story != nil, "story is required")
+		}
+		if err == nil {
+			if e := r.Story.validate(); e != nil {
+				return badInput("%s", e.Error())
+			}
+		}
+	case EditTestCaseUpdate:
+		err = need(caseIDRe.MatchString(r.Code), "code must be a published test case code such as TC-ABC-001 (edit a draft with PUT)")
+		if err == nil {
+			err = need(r.Case != nil, "test_case is required")
+		}
+		if err == nil {
+			if e := r.Case.validate(); e != nil {
+				return badInput("%s", e.Error())
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -129,8 +156,17 @@ func (r *CatalogEditRequest) translatable() map[string]*string {
 			out["feature.submodule"] = &r.Feature.Submodule
 		}
 	}
+	if r.Story != nil && r.Story.Text != "" {
+		out["story.text"] = &r.Story.Text
+	}
+	if r.Case != nil && r.Case.Scenario != "" {
+		out["test_case.scenario"] = &r.Case.Scenario
+	}
 	return out
 }
+
+// multiline fields keep their line breaks (a story text or a scenario, written with <br>).
+var multiline = map[string]bool{"story.text": true, "test_case.scenario": true}
 
 // ConvertCatalogEdit rewrites the free text of a request typed in Indonesian to English (the draft
 // converter) and returns the typed text per field. lang en or empty: nothing is converted.
@@ -163,7 +199,11 @@ func (s *Syncer) ConvertCatalogEdit(ctx context.Context, pid int, r *CatalogEdit
 		if src == "en" {
 			continue
 		}
-		*p = strings.Join(strings.Fields(en), " ") // one line: the catalogue cell
+		if multiline[field] {
+			*p = strings.TrimSpace(en)
+		} else {
+			*p = strings.Join(strings.Fields(en), " ") // one line: the catalogue cell
+		}
 		orig[field] = typed
 	}
 	return orig, nil
@@ -256,7 +296,7 @@ func (s *Syncer) QueueCatalogEdit(ctx context.Context, pid int, jobID, userID st
 	}
 	code := ""
 	switch r.Kind {
-	case EditModuleUpdate, EditSubmoduleUpdate, EditFeatureUpdate, EditFeatureStatus:
+	case EditModuleUpdate, EditSubmoduleUpdate, EditFeatureUpdate, EditFeatureStatus, EditStoryUpdate, EditTestCaseUpdate:
 		code = r.Code
 	}
 	res, err := s.DB.Exec(ctx, `INSERT INTO kb_catalog_edits (product_id, kind, entity_type, entity_code, request, original, lang, job_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -417,8 +457,8 @@ type HistoryEntry struct {
 // EntityHistory merges the edits of a module, sub-module or feature with the release status changes
 // the syncs recorded for a feature, newest first.
 func (s *Syncer) EntityHistory(ctx context.Context, pid int, entityType, code string, limit int) ([]HistoryEntry, error) {
-	if entityType != TypeModule && entityType != TypeSubmodule && entityType != TypeFeature {
-		return nil, badInput("history is kept for modules, sub-modules and features")
+	if entityType != TypeModule && entityType != TypeSubmodule && entityType != TypeFeature && entityType != TypeStory && entityType != TypeTestCase {
+		return nil, badInput("history is kept for modules, sub-modules, features, stories and test cases")
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 100
@@ -542,10 +582,17 @@ func (s *Syncer) StoreEditOriginals(ctx context.Context, pid int, e *CatalogEdit
 	case EditSubmoduleCreate:
 		targets["name"] = target{TypeSubmodule, e.EntityCode, "name", e.After["submodule"]}
 	}
-	targets["feature.name"] = target{TypeFeature, featureCode, "name", e.After["name"]}
-	targets["feature.notes"] = target{TypeFeature, featureCode, "notes", e.After["notes"]}
-	if sub := e.After["submodule"]; sub != "" && e.Kind != EditSubmoduleCreate {
-		targets["feature.submodule"] = target{TypeSubmodule, submoduleCode(module, sub), "name", sub}
+	switch e.Kind {
+	case EditStoryUpdate:
+		targets["story.text"] = target{TypeStory, e.EntityCode, "text", e.After["text"]}
+	case EditTestCaseUpdate:
+		targets["test_case.scenario"] = target{TypeTestCase, e.EntityCode, "scenario", e.After["scenario"]}
+	default:
+		targets["feature.name"] = target{TypeFeature, featureCode, "name", e.After["name"]}
+		targets["feature.notes"] = target{TypeFeature, featureCode, "notes", e.After["notes"]}
+		if sub := e.After["submodule"]; sub != "" && e.Kind != EditSubmoduleCreate {
+			targets["feature.submodule"] = target{TypeSubmodule, submoduleCode(module, sub), "name", sub}
+		}
 	}
 	model := ""
 	if s.drafts != nil {

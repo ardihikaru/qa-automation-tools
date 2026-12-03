@@ -595,7 +595,27 @@ func (s *Syncer) rekey(ctx context.Context, tx *sql.Tx, pid int, et, from, to st
 	if err := exec(`UPDATE kb_translations SET code = ? WHERE product_id = ? AND entity_type = ? AND code = ?`, to, pid, et, from); err != nil {
 		return err
 	}
+	if et == TypeTestCase {
+		if err := exec(`UPDATE IGNORE kb_story_case_links SET case_code = ? WHERE product_id = ? AND case_code = ?`, to, pid, from); err != nil {
+			return err
+		}
+		if err := exec(`DELETE FROM kb_story_case_links WHERE product_id = ? AND case_code = ?`, pid, from); err != nil {
+			return err
+		}
+	}
 	if et == TypeStory {
+		// KNOWLEDGE_AUTHORING.md: the description, flow and extra case links follow the story.
+		if err := exec(`UPDATE kb_stories t JOIN kb_stories f ON f.product_id = t.product_id AND f.code = ?
+SET t.description = COALESCE(t.description, f.description), t.flow_mermaid = COALESCE(t.flow_mermaid, f.flow_mermaid)
+WHERE t.product_id = ? AND t.code = ?`, from, pid, to); err != nil {
+			return err
+		}
+		if err := exec(`UPDATE IGNORE kb_story_case_links SET story_code = ? WHERE product_id = ? AND story_code = ?`, to, pid, from); err != nil {
+			return err
+		}
+		if err := exec(`DELETE FROM kb_story_case_links WHERE product_id = ? AND story_code = ?`, pid, from); err != nil {
+			return err
+		}
 		if err := exec(`UPDATE kb_test_cases SET story_code = ? WHERE product_id = ? AND story_code = ? AND origin = 'local'`, to, pid, from); err != nil {
 			return err
 		}
