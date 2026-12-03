@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { RefreshCw, ShieldCheck, ShieldAlert } from 'lucide-react';
 import SubmitButton from '../components/SubmitButton';
 import { useAuth } from '../auth/AuthContext';
 import { DEFAULT_TIMEZONE, formatInZone, setSystemTimezone } from '../lib/time';
+import { useUnsavedChangesGuard } from '../lib/useUnsavedChangesGuard';
+import IntegrationsTab from './settings/IntegrationsTab';
+import HistoryTab from './settings/HistoryTab';
+import { canSeeConfig } from './settings/api';
 
 interface SettingsResponse {
   ai: {
@@ -111,7 +116,72 @@ function TimezoneCard({ zone, canEdit }: { zone: string; canEdit: boolean }) {
   );
 }
 
+type TabId = 'overview' | 'integrations' | 'history';
+const ALL_TABS: { id: TabId; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'integrations', label: 'Integrations & secrets' },
+  { id: 'history', label: 'History' },
+];
+
+// Configuration page (CONFIGURATION_AND_SECRETS.md 8.1): Overview for everyone; Integrations &
+// secrets and History for Admin and DevOps (the server checks too). The tab lives in ?tab=.
 export default function SettingsView() {
+  const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const tabs = canSeeConfig(user) ? ALL_TABS : ALL_TABS.slice(0, 1);
+  const tab = (tabs.find((t) => t.id === params.get('tab'))?.id ?? 'overview') as TabId;
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [dirty, setDirty] = useState(false);
+  const confirmLeave = useUnsavedChangesGuard(dirty);
+
+  const setTab = (id: TabId) => {
+    if (id === tab || !confirmLeave()) return;
+    setDirty(false);
+    setParams(id === 'overview' ? {} : { tab: id });
+  };
+  const onTabKey = (e: KeyboardEvent) => {
+    const i = tabs.findIndex((t) => t.id === tab);
+    const j = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i - 1 + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+    if (j < 0) return;
+    e.preventDefault();
+    setTab(tabs[j].id);
+    tabRefs.current[tabs[j].id]?.focus();
+  };
+
+  return (
+    <div className="space-y-4 min-w-0">
+      {tabs.length > 1 && (
+        <div role="tablist" aria-label="Configuration sections" className="flex gap-1 border-b border-gray-200 overflow-x-auto" onKeyDown={onTabKey}>
+          {tabs.map((t) => {
+            const active = t.id === tab;
+            return (
+              <button
+                key={t.id}
+                ref={(el) => (tabRefs.current[t.id] = el)}
+                type="button"
+                role="tab"
+                id={`settings-tab-${t.id}`}
+                aria-selected={active}
+                aria-controls={`settings-panel-${t.id}`}
+                tabIndex={active ? 0 : -1}
+                onClick={() => setTab(t.id)}
+                className={`relative px-4 py-2 min-h-10 text-sm font-medium whitespace-nowrap ${active ? 'text-primary-700' : 'text-gray-600 hover:text-gray-900'}`}
+              >
+                {t.label}
+                <span aria-hidden="true" className={`absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-primary-600 ${active ? 'opacity-100' : 'opacity-0'}`} />
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div role={tabs.length > 1 ? 'tabpanel' : undefined} id={`settings-panel-${tab}`} aria-labelledby={tabs.length > 1 ? `settings-tab-${tab}` : undefined} className="min-w-0">
+        {tab === 'integrations' ? <IntegrationsTab onDirtyChange={setDirty} /> : tab === 'history' ? <HistoryTab /> : <OverviewTab />}
+      </div>
+    </div>
+  );
+}
+
+function OverviewTab() {
   const { user } = useAuth();
   const canEditZone = ['Admin', 'DevOps'].includes(user?.role ?? '');
   const [data, setData] = useState<SettingsResponse | null>(null);
@@ -140,7 +210,9 @@ export default function SettingsView() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <div>
-          <p className="text-sm text-gray-500">Read-only. Secrets are never shown.</p>
+          <p className="text-sm text-gray-500">
+            What the server runs with now. Secrets are never shown.{canSeeConfig(user) ? ' Change settings in Integrations & secrets.' : ''}
+          </p>
         </div>
         <SubmitButton
           onClick={load}
