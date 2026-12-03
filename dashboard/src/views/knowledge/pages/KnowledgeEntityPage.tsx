@@ -50,6 +50,7 @@ export default function KnowledgeEntityPage() {
   const [entity, setEntity] = useState<EntityDetail | null>(null);
   const [error, setError] = useState<{ msg: string; status?: number } | null>(null);
   const [retry, setRetry] = useState(0);
+  const [refresh, setRefresh] = useState(0);
 
   // Each page is a fresh route mount (PageTransition keys on the path); start at the top.
   // Block body: newer browsers return a Promise from scrollTo, which must not become the cleanup.
@@ -80,12 +81,24 @@ export default function KnowledgeEntityPage() {
     return () => ac.abort();
   }, [pid, type, code, valid, retry]);
 
+  // A merged catalog edit: fetch again but keep the page on screen while it loads.
+  useEffect(() => {
+    if (!refresh || !valid || !type) return;
+    const ac = new AbortController();
+    getEntity(pid, type, code, ac.signal)
+      .then((e) => !ac.signal.aborted && setEntity(e))
+      .catch(() => undefined);
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh]);
+
   const ctx: PageCtx = useMemo(
     () => ({
       pid,
       productName: product?.name ?? null,
       canWrite,
       onAnnotation: (a: Annotation | null) => setEntity((cur) => (cur ? ({ ...cur, annotation: a } as EntityDetail) : cur)),
+      onChanged: () => setRefresh((n) => n + 1),
     }),
     [pid, product?.name, canWrite],
   );

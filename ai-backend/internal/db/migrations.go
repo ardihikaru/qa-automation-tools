@@ -1180,6 +1180,36 @@ ALTER TABLE product_repos ADD COLUMN sub_dir VARCHAR(200) NOT NULL DEFAULT '' AF
 	// The sub_dir a knowledge sync read, so a changed sub_dir is never an "unchanged commit".
 	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'kb_syncs' AND column_name = 'sub_dir'
 ALTER TABLE kb_syncs ADD COLUMN sub_dir VARCHAR(200) NOT NULL DEFAULT '' AFTER branch;`,
+
+	// CATALOG_EDITING.md: one row per module, sub-module or feature change made from the QA tool and
+	// written to the automation repo as a pull request that the tool merges. The history of an entity.
+	`CREATE TABLE IF NOT EXISTS kb_catalog_edits (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  product_id INT NOT NULL,
+  kind VARCHAR(32) NOT NULL,
+  entity_type ENUM('module','submodule','feature') NOT NULL,
+  entity_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  old_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  request JSON NOT NULL,
+  original JSON NULL,
+  lang VARCHAR(8) NOT NULL DEFAULT '',
+  before_json JSON NULL,
+  after_json JSON NULL,
+  state ENUM('queued','running','merged','failed') NOT NULL DEFAULT 'queued',
+  error VARCHAR(1000) NOT NULL DEFAULT '',
+  branch VARCHAR(200) NOT NULL DEFAULT '',
+  pr_url VARCHAR(300) NOT NULL DEFAULT '',
+  merge_sha VARCHAR(64) NOT NULL DEFAULT '',
+  job_id VARCHAR(191) NOT NULL DEFAULT '',
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at DATETIME NULL,
+  INDEX idx_kb_catalog_edits_entity (product_id, entity_type, entity_code, created_at),
+  INDEX idx_kb_catalog_edits_old (product_id, entity_type, old_code),
+  INDEX idx_kb_catalog_edits_state (product_id, state),
+  INDEX idx_kb_catalog_edits_job (job_id),
+  CONSTRAINT fk_kb_catalog_edits_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

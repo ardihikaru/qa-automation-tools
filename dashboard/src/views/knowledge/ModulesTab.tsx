@@ -1,13 +1,14 @@
 import { ReactNode, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Search, StickyNote } from 'lucide-react';
+import { ChevronRight, FolderPlus, Pencil, Plus, Search, StickyNote } from 'lucide-react';
 import { Coverage, Tree, TreeFeature, TreeModule, TreePart, TreeSubmodule, entityHref, getCoverage, getTree, listModules } from './api';
 import { useDebounced, useLoad } from './hooks';
-import { CodeLabel, MachineMark, Empty, ErrorNote, HideUntestedToggle, Pagination, PeekButton, ReleaseChip, RemovedBadge, SkeletonRows, UntestedRunButton } from './ui';
+import { CodeLabel, MachineMark, Empty, ErrorNote, HideUntestedToggle, Pagination, PeekButton, RemovedBadge, SkeletonRows, UntestedRunButton } from './ui';
 import { Paging, UNTESTED_RUN, testedFirst, useClampPage, useResetOnChange } from './paging';
 import { inputCls } from './styles';
 import { Target } from './EntityPanel';
 import { CoverageCount, StatusBar } from './pages/kit';
+import { EditAction, FeatureDates, HistoryAction, RowActions, StatusMenu } from './CatalogActions';
 
 interface Props {
   pid: number;
@@ -15,6 +16,10 @@ interface Props {
   refreshKey: number;
   selected: string | null;
   onOpen: (t: Target) => void;
+  /** Writers get the catalog edit controls (CATALOG_EDITING.md). */
+  canWrite?: boolean;
+  /** A catalog edit was merged: reload what shows the catalogue. */
+  onChanged?: () => void;
 }
 
 type CovMap = Record<string, Coverage>;
@@ -66,32 +71,63 @@ function Cov({ c }: { c: Coverage | undefined }) {
   );
 }
 
-function FeatureRow({ pid, f, cov, selected, onOpen }: { pid: number; f: TreeFeature; cov: Coverage | undefined; selected: boolean; onOpen: (t: Target) => void }) {
+const ICON = 'w-4 h-4';
+
+// The row is one stretched link (its ::after covers the row), so the status menu and the edit
+// buttons can sit inside the grid without nesting a button in a link.
+function FeatureRow({
+  pid,
+  f,
+  cov,
+  selected,
+  onOpen,
+  canWrite,
+  onChanged,
+}: {
+  pid: number;
+  f: TreeFeature;
+  cov: Coverage | undefined;
+  selected: boolean;
+  onOpen: (t: Target) => void;
+  canWrite: boolean;
+  onChanged?: () => void;
+}) {
   const removed = !!f.removed_at;
   return (
-    <li className={`flex items-center gap-1 rounded-md ${selected ? 'bg-primary-50' : ''}`}>
-      <Link
-        to={entityHref(pid, 'feature', f.code)}
-        className="kb-row flex-1 min-w-0 grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1fr)_7.5rem_4.5rem_auto] items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 min-h-8"
-      >
+    <li className={`kb-row kb-hover relative flex items-center gap-1 rounded-md ${selected ? 'bg-primary-50' : ''}`}>
+      <div className="flex-1 min-w-0 grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1fr)_8.5rem_4.5rem_auto] xl:grid-cols-[minmax(0,1fr)_8.5rem_11rem_4.5rem_auto] items-center gap-x-3 gap-y-1 px-2 py-1.5 min-h-8">
         <span className="flex items-center gap-2 min-w-0">
-          <CodeLabel code={f.code} origin={f.origin} removed={removed} />
-          <span className={`truncate text-sm ${removed ? 'line-through text-gray-400' : 'text-gray-800'}`} title={f.name}>
-            {f.name}
-          </span>
+          <Link
+            to={entityHref(pid, 'feature', f.code)}
+            className="flex items-center gap-2 min-w-0 rounded-md focus-visible:outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-primary-600"
+          >
+            <CodeLabel code={f.code} origin={f.origin} removed={removed} />
+            <span className={`truncate text-sm ${removed ? 'line-through text-gray-400' : 'text-gray-800'}`} title={f.name}>
+              {f.name}
+            </span>
+          </Link>
           <MachineMark i18n={f.i18n} />
           {f.has_annotation && <StickyNote className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-label="has a note" />}
           {removed && <RemovedBadge />}
         </span>
         <span className="md:justify-self-start">
-          <ReleaseChip status={f.release_status} asOf={f.status_as_of} />
+          <StatusMenu pid={pid} code={f.code} status={f.release_status} asOf={f.status_as_of} canWrite={canWrite && !removed} onDone={onChanged} />
         </span>
+        <FeatureDates asOf={f.status_as_of} updatedAt={f.updated_at} stacked className="hidden xl:flex" />
         <span className="hidden md:block text-xs tabular-nums text-gray-600" title="User stories">
           {f.stories} {f.stories === 1 ? 'story' : 'stories'}
         </span>
         <Cov c={cov} />
-      </Link>
-      <PeekButton label={`Quick peek at feature ${f.code}`} active={selected} onClick={() => onOpen({ type: 'feature', code: f.code })} />
+      </div>
+      {canWrite && !removed && (
+        <RowActions>
+          <EditAction pid={pid} target={{ kind: 'feature_update', code: f.code }} label={`Edit feature ${f.code}`} icon={<Pencil className={ICON} aria-hidden="true" />} onDone={onChanged} />
+          <HistoryAction pid={pid} type="feature" code={f.code} />
+        </RowActions>
+      )}
+      <span className="relative z-[1]">
+        <PeekButton label={`Quick peek at feature ${f.code}`} active={selected} onClick={() => onOpen({ type: 'feature', code: f.code })} />
+      </span>
     </li>
   );
 }
@@ -117,7 +153,7 @@ function FeatureList({ features, fold, open, onUnfold, row }: { features: TreeFe
   );
 }
 
-export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen }: Props) {
+export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen, canWrite = false, onChanged }: Props) {
   const [includeRemoved, setIncludeRemoved] = useState(false);
   const [hideUntested, setHideUntested] = useState(false);
   const [query, setQuery] = useState('');
@@ -224,7 +260,10 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen }
   const pageModules = paged.flatMap((g) => g.modules.map((m) => m.code));
   const c = cov.data;
   const fold = !q;
-  const featureRow = (f: TreeFeature) => <FeatureRow key={f.code} pid={pid} f={f} cov={c?.features[f.code]} selected={selected === f.code} onOpen={onOpen} />;
+  const featureRow = (f: TreeFeature) => (
+    <FeatureRow key={f.code} pid={pid} f={f} cov={c?.features[f.code]} selected={selected === f.code} onOpen={onOpen} canWrite={canWrite} onChanged={onChanged} />
+  );
+  const partOptions = (data?.parts ?? []).filter((p) => !p.removed_at).map((p) => ({ code: p.code, name: p.name }));
   const hiddenLabel = `${[hiddenModules > 0 && `${hiddenModules.toLocaleString()} modules`, hiddenFeatures > 0 && `${hiddenFeatures.toLocaleString()} features`].filter(Boolean).join(' and ')} untested hidden`;
 
   return (
@@ -239,7 +278,10 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen }
           <input type="checkbox" checked={includeRemoved} onChange={(e) => setIncludeRemoved(e.target.checked)} />
           Include removed
         </label>
-        <span className="flex gap-2 ml-auto">
+        <span className="flex flex-wrap gap-2 ml-auto">
+          {canWrite && data && (
+            <EditAction pid={pid} target={{ kind: 'module_create', parts: partOptions }} label="New module" text="New module" icon={<Plus className={ICON} aria-hidden="true" />} onDone={onChanged} />
+          )}
           <button type="button" className="btn btn-secondary text-xs px-2 py-1 min-h-8" onClick={() => setOpenModules(new Set([...openModules, ...pageModules]))} disabled={!data}>
             Expand all
           </button>
@@ -293,7 +335,7 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen }
                       const modOpen = !!q || openModules.has(m.code);
                       return (
                         <li key={m.code} className="border-t border-gray-100 first:border-t-0">
-                          <div className="flex items-center gap-1">
+                          <div className="kb-hover flex items-center gap-1">
                             <Toggle open={modOpen} label={`module ${m.code}`} onClick={() => toggle(openModules, setOpenModules, m.code)} />
                             <Link to={entityHref(pid, 'module', m.code)} className="kb-row flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 min-h-8 rounded-md">
                               <CodeLabel code={m.code} origin={m.origin} removed={!!m.removed_at} />
@@ -307,6 +349,14 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen }
                               </span>
                             </Link>
                             <Cov c={c?.modules[m.code]} />
+                            {canWrite && !m.removed_at && (
+                              <RowActions className="hidden md:flex">
+                                <EditAction pid={pid} target={{ kind: 'module_update', code: m.code }} label={`Rename module ${m.code}`} icon={<Pencil className={ICON} aria-hidden="true" />} onDone={onChanged} />
+                                <EditAction pid={pid} target={{ kind: 'submodule_create', moduleCode: m.code }} label={`New sub-module in ${m.code}`} icon={<FolderPlus className={ICON} aria-hidden="true" />} onDone={onChanged} />
+                                <EditAction pid={pid} target={{ kind: 'feature_create', moduleCode: m.code }} label={`New feature in ${m.code}`} icon={<Plus className={ICON} aria-hidden="true" />} onDone={onChanged} />
+                                <HistoryAction pid={pid} type="module" code={m.code} />
+                              </RowActions>
+                            )}
                             <PeekButton label={`Quick peek at module ${m.code}`} onClick={() => onOpen({ type: 'module', code: m.code })} />
                           </div>
                           {modOpen && (
@@ -322,7 +372,7 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen }
                                 const subOpen = !!q || !openSubs.has(`x:${s.code}`);
                                 return (
                                   <div key={s.code}>
-                                    <div className="flex items-center gap-1">
+                                    <div className="kb-hover flex items-center gap-1">
                                       <Toggle open={subOpen} label={`sub-module ${s.name}`} onClick={() => toggle(openSubs, setOpenSubs, `x:${s.code}`)} />
                                       <Link to={entityHref(pid, 'submodule', s.code)} className="kb-row min-w-0 flex items-center gap-2 px-2 py-1 min-h-8 rounded-md">
                                         <span className={`text-sm text-gray-600 truncate ${s.removed_at ? 'line-through text-gray-400' : ''}`} title={s.name}>
@@ -330,6 +380,19 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen }
                                         </span>
                                         <span className="text-xs text-gray-400 shrink-0 tabular-nums">({s.features.length})</span>
                                       </Link>
+                                      {canWrite && !s.removed_at && (
+                                        <RowActions>
+                                          <EditAction pid={pid} target={{ kind: 'submodule_update', code: s.code }} label={`Rename sub-module ${s.name}`} icon={<Pencil className={ICON} aria-hidden="true" />} onDone={onChanged} />
+                                          <EditAction
+                                            pid={pid}
+                                            target={{ kind: 'feature_create', moduleCode: m.code, submoduleCode: s.code }}
+                                            label={`New feature in sub-module ${s.name}`}
+                                            icon={<Plus className={ICON} aria-hidden="true" />}
+                                            onDone={onChanged}
+                                          />
+                                          <HistoryAction pid={pid} type="submodule" code={s.code} />
+                                        </RowActions>
+                                      )}
                                     </div>
                                     {subOpen && (
                                       <div className="pl-5">

@@ -1,4 +1,8 @@
-import { SubmoduleDetail, devPeriodRollup, periodText } from '../api';
+import { useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Pencil, Plus } from 'lucide-react';
+import { CatalogEdit, SubmoduleDetail, devPeriodRollup, entityHref, periodText } from '../api';
+import { EditAction, HistoryAction } from '../CatalogActions';
 import { ReleaseChip } from '../ui';
 import { CaseGridSection } from './CaseGrid';
 import EntityShell from './EntityShell';
@@ -12,6 +16,19 @@ export default function SubmodulePage({ ctx, e, index }: { ctx: PageCtx; e: Subm
   const mod = e.module?.[0];
   const partCode = index?.modules[e.module_code]?.part ?? null;
   const features = e.features ?? [];
+  const navigate = useNavigate();
+  const edit = ctx.canWrite && e.origin !== 'local' && !e.removed_at;
+  // A rename changes the sub-module's code. onDone runs at the merge and again ~10 s later, after
+  // the sync that creates the new code: refresh first, then follow it to the new page.
+  const seen = useRef(new Set<number>());
+  const renamed = (x: CatalogEdit) => {
+    if (!x.entity_code || x.entity_code === e.code || !seen.current.has(x.id)) {
+      seen.current.add(x.id);
+      ctx.onChanged();
+      return;
+    }
+    navigate(entityHref(pid, 'submodule', x.entity_code), { replace: true });
+  };
   return (
     <EntityShell
       ctx={ctx}
@@ -23,6 +40,23 @@ export default function SubmodulePage({ ctx, e, index }: { ctx: PageCtx; e: Subm
         ...crumbTo(pid, 'submodule', e.code, e.name),
       ]}
       coverage={e.coverage ?? null}
+      repoEditable={edit}
+      meta={
+        edit && (
+          <span className="inline-flex flex-wrap gap-2">
+            <EditAction pid={pid} target={{ kind: 'submodule_update', code: e.code }} label={`Rename sub-module ${e.code}`} text="Rename" icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={renamed} />
+            <EditAction
+              pid={pid}
+              target={{ kind: 'feature_create', moduleCode: e.module_code, submoduleCode: e.code }}
+              label={`New feature in ${e.code}`}
+              text="New feature"
+              icon={<Plus className="w-4 h-4" aria-hidden="true" />}
+              onDone={ctx.onChanged}
+            />
+            <HistoryAction pid={pid} type="submodule" code={e.code} text="History" />
+          </span>
+        )
+      }
       details={[
         ['Module', mod ? `${mod.code} ${mod.name}` : e.module_code],
         ['Features', <span className="tabular-nums">{features.length}</span>],

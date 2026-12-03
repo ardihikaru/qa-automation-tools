@@ -386,8 +386,11 @@ func (s *Syncer) Tree(ctx context.Context, pid int, includeRemoved bool) (Item, 
 	}
 	featBySub := map[string][]Item{}
 	featNoSub := map[string][]Item{}
+	if err := s.attachUpdatedAt(ctx, pid, feats); err != nil {
+		return nil, err
+	}
 	for _, f := range feats {
-		x := slim(f, "code", "name", "release_status", "status_as_of", "prod_since", "dev_period", "origin", "removed_at")
+		x := slim(f, "code", "name", "release_status", "status_as_of", "prod_since", "dev_period", "origin", "removed_at", "updated_at")
 		addStats(x, stats[f["code"].(string)])
 		if sc, ok := f["submodule_code"].(string); ok && sc != "" {
 			featBySub[sc] = append(featBySub[sc], x)

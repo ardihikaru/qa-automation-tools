@@ -2,7 +2,7 @@
 // coverage sentence, then the main column and a side column with details and notes.
 import { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ExternalLink, Lock, Pencil } from 'lucide-react';
+import { ExternalLink, GitPullRequest, Lock, Pencil } from 'lucide-react';
 import { Coverage, EntityBase, EntityType, TYPE_LABEL, knowledgeHref } from '../api';
 import { coverageSentence } from '../coverage';
 import { AnnotationEditor } from '../EntityPanel';
@@ -30,10 +30,12 @@ interface Props {
   draftTab?: string;
   /** The title is the code (test cases): the top bar shows it, so no in-page heading. */
   codeIsTitle?: boolean;
+  /** Writers can edit this row here (catalog editing): the repo note says how. */
+  repoEditable?: boolean;
   children: ReactNode;
 }
 
-export default function EntityShell({ ctx, entity: e, title, titleText, crumbs, coverage, meta, related, details, draftTab, codeIsTitle, children }: Props) {
+export default function EntityShell({ ctx, entity: e, title, titleText, crumbs, coverage, meta, related, details, draftTab, codeIsTitle, repoEditable, children }: Props) {
   const removed = !!e.removed_at;
   const local = e.origin === 'local';
   const trail = [...baseCrumbs(ctx), ...crumbs];
@@ -82,7 +84,12 @@ export default function EntityShell({ ctx, entity: e, title, titleText, crumbs, 
               <ExternalLink className="w-4 h-4" aria-hidden="true" /> View in repo
             </a>
           )}
-          {!local && (
+          {!local && repoEditable && (
+            <span className="inline-flex items-center gap-1.5 text-gray-500 min-h-8">
+              <GitPullRequest className="w-4 h-4" aria-hidden="true" /> Edits here open a pull request on the repo, merged and synced at once
+            </span>
+          )}
+          {!local && !repoEditable && (
             <span className="inline-flex items-center gap-1.5 text-gray-500 min-h-8">
               <Lock className="w-4 h-4" aria-hidden="true" /> Managed by the repo, edit it there and sync
             </span>
