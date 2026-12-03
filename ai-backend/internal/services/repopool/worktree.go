@@ -143,6 +143,15 @@ func (p *Pool) OpenWorktree(rootDir, branch string) (string, error) {
 // symlink (valid on the host and in the backend container). It does nothing and returns false
 // when the clone has none or the worktree already has one.
 func (p *Pool) LinkNodeModules(rootDir, wt string) (bool, error) {
+	return p.LinkNodeModulesSub(rootDir, "", wt)
+}
+
+// LinkNodeModulesSub is LinkNodeModules for an automation project in subDir of the checkout (a
+// monorepo): <clone>/<subDir>/node_modules is linked as <wt>/<subDir>/node_modules.
+func (p *Pool) LinkNodeModulesSub(rootDir, subDir, wt string) (bool, error) {
+	if err := ValidateSubDir(subDir); err != nil {
+		return false, err
+	}
 	abs, err := p.ResolveDir(rootDir)
 	if err != nil {
 		return false, err
@@ -150,15 +159,19 @@ func (p *Pool) LinkNodeModules(rootDir, wt string) (bool, error) {
 	if err := p.checkWorktree(wt); err != nil {
 		return false, err
 	}
-	src := filepath.Join(abs, "node_modules")
+	src := filepath.Join(abs, filepath.FromSlash(subDir), "node_modules")
 	if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
 		return false, nil
 	}
-	dst := filepath.Join(wt, "node_modules")
+	proj := filepath.Join(wt, filepath.FromSlash(subDir))
+	if fi, err := os.Lstat(proj); err != nil || !fi.IsDir() {
+		return false, nil // the project directory is not in this branch
+	}
+	dst := filepath.Join(proj, "node_modules")
 	if _, err := os.Lstat(dst); err == nil {
 		return false, nil
 	}
-	rel, err := filepath.Rel(wt, src)
+	rel, err := filepath.Rel(proj, src)
 	if err != nil {
 		return false, err
 	}
@@ -287,6 +300,10 @@ func (p *Pool) OpenPR(ctx context.Context, wt, base, head, title, body string) (
 	}
 	if t := strings.TrimSpace(title); t == "" || len(t) > 250 || strings.HasPrefix(t, "-") {
 		return "", inputErr("invalid PR title")
+	}
+	// `gh pr create` works on GitHub only: refuse a worktree whose origin is elsewhere.
+	if origin, err := run(ctx, wt, []string{wt}, 10*time.Second, "git", "remote", "get-url", "origin"); err != nil || !IsGitHub(origin) {
+		return "", ErrNotGitHub
 	}
 	out, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body", body)
 	if err != nil {

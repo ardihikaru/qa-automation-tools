@@ -95,6 +95,19 @@ func main() {
 		TimeoutSeconds:  cfg.Backend.AI.TimeoutSeconds,
 		ExecutorURL:     cfg.Backend.Executor.URL,
 	})
+	// MONOREPO_AND_GIT_HOSTS.md: self-hosted git hosts besides GitHub (repo URL validation and git auth).
+	gitHosts, badHosts := repopool.ParseGitHosts(cfg.Backend.Products.GitHosts)
+	repopool.SetGitHosts(gitHosts)
+	if len(badHosts) > 0 {
+		log.Printf("   QA_GIT_HOSTS: ignored %d entries that are not plain hostnames", len(badHosts))
+	}
+	for _, h := range gitHosts {
+		state := "no token (anonymous)"
+		if os.Getenv(repopool.TokenEnvName(h)) != "" {
+			state = "token set"
+		}
+		log.Printf("   Git host %s allowed: %s=%s", h, repopool.TokenEnvName(h), state)
+	}
 	pool := repopool.New(cfg.Backend.Products.PoolDir)
 	if pool != nil {
 		if spec := cfg.Backend.Products.PoolOwner; spec != "" && !pool.SetOwner(spec) {
@@ -110,18 +123,18 @@ func main() {
 	router.StartProductVerifier(context.Background(), time.Duration(cfg.Backend.Products.VerifyIntervalMinutes)*time.Minute)
 	router.SetCaseAutomation(api.CaseAutomationConfig{
 		PoolHostDir: cfg.Backend.Products.PoolHostDir,
-		Secrets: []string{os.Getenv("GH_TOKEN"), cfg.Backend.GAOS.APIToken, cfg.Backend.GAOS.InboundToken, cfg.Backend.GAOS.ResultsToken,
+		Secrets: append([]string{os.Getenv("GH_TOKEN"), cfg.Backend.GAOS.APIToken, cfg.Backend.GAOS.InboundToken, cfg.Backend.GAOS.ResultsToken,
 			cfg.Backend.Executor.Token, cfg.Backend.AI.ManagerSecretKey,
-			cfg.Backend.ObjectStore.AccessKey, cfg.Backend.ObjectStore.SecretKey},
+			cfg.Backend.ObjectStore.AccessKey, cfg.Backend.ObjectStore.SecretKey}, repopool.TokenValues()...),
 	})
 	// AI_CONVERSATIONS.md: every exchange through ai.Service is stored per job / sync / call, screened
 	// with the case-automation secrets plus the other server secrets.
 	if database != nil && aiService != nil {
-		aiService.SetConversationStore(&conversations.Store{DB: database, Screen: conversations.NewScreen(
+		aiService.SetConversationStore(&conversations.Store{DB: database, Screen: conversations.NewScreen(append([]string{
 			os.Getenv("GH_TOKEN"), cfg.Backend.GAOS.APIToken, cfg.Backend.GAOS.InboundToken, cfg.Backend.GAOS.ResultsToken,
 			cfg.Backend.Executor.Token, cfg.Backend.AI.ManagerSecretKey, cfg.Backend.ObjectStore.AccessKey, cfg.Backend.ObjectStore.SecretKey,
 			os.Getenv("DB_PASSWORD"), os.Getenv("ADMIN_PASSWORD"), os.Getenv("AI_SERVICE_PASSWORD"),
-			os.Getenv("RESULTS_INGEST_TOKEN"), os.Getenv("PLAYWRIGHT_EXECUTOR_TOKEN"))})
+			os.Getenv("RESULTS_INGEST_TOKEN"), os.Getenv("PLAYWRIGHT_EXECUTOR_TOKEN")}, repopool.TokenValues()...)...)})
 	}
 	router.FailOrphanedJobs(context.Background())
 	// Product knowledge base: sync of the automation repo's docs/ catalog (PRODUCT_KNOWLEDGE_SYNC.md).

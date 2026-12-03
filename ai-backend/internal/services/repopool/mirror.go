@@ -29,9 +29,7 @@ var (
 )
 
 // mirrorRemote turns a validated repo URL into the fetch URL. Tests replace it with a local path.
-var mirrorRemote = func(repoURL string) string {
-	return "https://github.com/" + NormalizeRepo(repoURL) + ".git"
-}
+var mirrorRemote = func(repoURL string) string { return fetchURL(repoURL) }
 
 // ReadTree fetches branch of repoURL into the sync-owned bare mirror <pool>/.kb-mirrors/<repoID>.git
 // and returns the commit SHA and the raw bytes of every regular file for which keep(path) is true
