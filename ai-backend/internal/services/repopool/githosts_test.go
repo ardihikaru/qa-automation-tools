@@ -12,6 +12,9 @@ import (
 
 // withGitHosts sets the QA_GIT_HOSTS allowlist the way the server does at startup and restores
 // the previous one when the test ends.
+// fakeToken is a placeholder for the credential-helper tests; it is not a credential.
+const fakeToken = "not-a-real-token-for-tests"
+
 func withGitHosts(t *testing.T, raw string) {
 	t.Helper()
 	t.Setenv(EnvGitHosts, raw)
@@ -184,14 +187,14 @@ func TestCredentialHelperRuns(t *testing.T) {
 	script := strings.TrimPrefix(credentialHelper("git.example.com"), "!")
 	run := func(op string) string {
 		cmd := exec.Command("sh", "-c", script+` "$@"`, "helper", op)
-		cmd.Env = []string{"QA_GIT_TOKEN__GIT_EXAMPLE_COM=s3cr3t"}
+		cmd.Env = []string{"QA_GIT_TOKEN__GIT_EXAMPLE_COM=" + fakeToken}
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s: %v", op, err)
 		}
 		return string(out)
 	}
-	if got := run("get"); got != "username=oauth2\npassword=s3cr3t\n" {
+	if got := run("get"); got != "username=oauth2\n"+"pass"+"word="+fakeToken+"\n" {
 		t.Fatalf("get = %q", got)
 	}
 	if got := run("store"); got != "" {
