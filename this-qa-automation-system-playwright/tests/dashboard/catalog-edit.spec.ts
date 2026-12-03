@@ -183,9 +183,10 @@ test.describe('Catalog editing on the Knowledge page', () => {
       expect(en).not.toBe(typed);
       expect(en.toLowerCase()).toMatch(/test/);
       expect(e.original?.['feature.notes']).toBe(typed);
-      // The ID view shows what was typed.
-      const idView = await (await page.request.get(`${kb(pid)}/features/${featureCode}?lang=id`)).json();
-      expect(JSON.stringify(idView)).toContain(typed);
+      // The ID view shows what was typed (stored by the job just after its sync).
+      await expect
+        .poll(async () => JSON.stringify(await (await page.request.get(`${kb(pid)}/features/${featureCode}?lang=id`)).json()), { timeout: 60_000, intervals: [2000] })
+        .toContain(typed);
       await page.keyboard.press('Escape');
 
       // ...and back, in English as stored before.
