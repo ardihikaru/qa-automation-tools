@@ -49,6 +49,8 @@ func TestGuardedMigrationsAreKnown(t *testing.T) {
 		"ADD COLUMN dev_period",                                // MODULE_CHECKLIST_EXPORT.md (Amendment 2)
 		"ALTER TABLE users ADD COLUMN language",                // KNOWLEDGE_TRANSLATION.md
 		"ALTER TABLE ai_conversations MODIFY kind VARCHAR(16)", // KNOWLEDGE_TRANSLATION.md (translation kind)
+		"ALTER TABLE product_repos ADD COLUMN sub_dir",         // MONOREPO_AND_GIT_HOSTS.md
+		"ALTER TABLE kb_syncs ADD COLUMN sub_dir",              // MONOREPO_AND_GIT_HOSTS.md
 	}
 	var got []string
 	for _, m := range migrations {

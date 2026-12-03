@@ -85,6 +85,35 @@ type target struct {
 	repoName    string
 	repoURL     string
 	branch      string
+	// subDir is the automation project's directory inside the repo (a monorepo; "" = the root).
+	subDir string
+}
+
+// SubDirReader narrows read to the automation project in subDir of the repo: only paths under
+// "<subDir>/" whose remainder passes keep are read, and the prefix is stripped from the returned
+// keys, so the parser, the assistants and the navigation map see "docs/..." as in a repo of its
+// own. An empty subDir returns read unchanged.
+func SubDirReader(read TreeReader, subDir string) TreeReader {
+	if subDir == "" {
+		return read
+	}
+	pre := strings.TrimSuffix(subDir, "/") + "/"
+	return func(ctx context.Context, repoID int, repoURL, branch string, keep func(string) bool, maxBytes int64) (string, map[string][]byte, error) {
+		sha, files, err := read(ctx, repoID, repoURL, branch, func(p string) bool {
+			rest, ok := strings.CutPrefix(p, pre)
+			return ok && rest != "" && (keep == nil || keep(rest))
+		}, maxBytes)
+		if err != nil {
+			return sha, nil, err
+		}
+		out := make(map[string][]byte, len(files))
+		for k, v := range files {
+			if rest, ok := strings.CutPrefix(k, pre); ok && rest != "" {
+				out[rest] = v
+			}
+		}
+		return sha, out, nil
+	}
 }
 
 // Target loads what a sync of the product would read. Exposed for the summary endpoint.
@@ -108,7 +137,7 @@ LEFT JOIN product_settings s ON s.product_id = p.id WHERE p.id = ?`, productID).
 		return nil, ErrUnknownFormat
 	}
 	t.format = f
-	err = s.DB.QueryRow(ctx, `SELECT id, name, repo_url FROM product_repos WHERE product_id = ? AND is_automation = 1`, productID).Scan(&t.repoID, &t.repoName, &t.repoURL)
+	err = s.DB.QueryRow(ctx, `SELECT id, name, repo_url, sub_dir FROM product_repos WHERE product_id = ? AND is_automation = 1`, productID).Scan(&t.repoID, &t.repoName, &t.repoURL, &t.subDir)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoAutomation
 	}
@@ -127,8 +156,8 @@ LEFT JOIN product_settings s ON s.product_id = p.id WHERE p.id = ?`, productID).
 	return t, nil
 }
 
-const insertSync = `INSERT INTO kb_syncs (product_id, repo_id, repo_name, repo_url, branch, format, parser_version, status, trigger_kind, triggered_by, started_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, UTC_TIMESTAMP())`
+const insertSync = `INSERT INTO kb_syncs (product_id, repo_id, repo_name, repo_url, branch, sub_dir, format, parser_version, status, trigger_kind, triggered_by, started_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, UTC_TIMESTAMP())`
 
 // Start begins a sync in the background and returns its id.
 func (s *Syncer) Start(ctx context.Context, productID int, trigger, userID string) (int64, error) {
@@ -144,7 +173,7 @@ func (s *Syncer) start(ctx context.Context, productID int, trigger, userID strin
 	if err != nil {
 		return 0, nil, err
 	}
-	args := []any{productID, t.repoID, t.repoName, t.repoURL, t.branch, t.format.Name(), parserVersion(t.format), trigger, nullIfEmpty(userID)}
+	args := []any{productID, t.repoID, t.repoName, t.repoURL, t.branch, t.subDir, t.format.Name(), parserVersion(t.format), trigger, nullIfEmpty(userID)}
 	res, err := s.DB.Exec(ctx, insertSync, args...)
 	if err != nil {
 		var me *mysql.MySQLError
@@ -191,6 +220,7 @@ type lastSuccess struct {
 	id      int64
 	repoID  sql.NullInt64
 	branch  string
+	subDir  string
 	format  string
 	version int
 	sha     sql.NullString
@@ -217,7 +247,7 @@ func (s *Syncer) run(id int64, t *target, trigger string) {
 		s.finish(id, "failed", msg, "")
 	}
 
-	sha, files, err := s.ReadTree(ctx, t.repoID, t.repoURL, t.branch, KeepForSync, treeMaxBytes)
+	sha, files, err := SubDirReader(s.ReadTree, t.subDir)(ctx, t.repoID, t.repoURL, t.branch, KeepForSync, treeMaxBytes)
 	if err != nil {
 		if errors.Is(err, repopool.ErrBusy) {
 			fail("the repo mirror is busy; try again")
@@ -228,15 +258,15 @@ func (s *Syncer) run(id int64, t *target, trigger string) {
 	}
 
 	var prev lastSuccess
-	err = s.DB.QueryRow(ctx, `SELECT id, repo_id, branch, format, parser_version, commit_sha, counts FROM kb_syncs
-WHERE product_id = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1`, t.productID).Scan(&prev.id, &prev.repoID, &prev.branch, &prev.format, &prev.version, &prev.sha, &prev.counts)
+	err = s.DB.QueryRow(ctx, `SELECT id, repo_id, branch, sub_dir, format, parser_version, commit_sha, counts FROM kb_syncs
+WHERE product_id = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1`, t.productID).Scan(&prev.id, &prev.repoID, &prev.branch, &prev.subDir, &prev.format, &prev.version, &prev.sha, &prev.counts)
 	hasPrev := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fail("read previous sync: " + err.Error())
 		return
 	}
 	sameCommit := hasPrev && prev.sha.String == sha && prev.version == parserVersion(t.format) &&
-		prev.repoID.Int64 == int64(t.repoID) && prev.branch == t.branch && prev.format == t.format.Name()
+		prev.repoID.Int64 == int64(t.repoID) && prev.branch == t.branch && prev.subDir == t.subDir && prev.format == t.format.Name()
 	if trigger == TriggerSchedule && sameCommit {
 		// NAVIGATION_MAP.md section 5: a missing or outdated route inventory is built from the
 		// unchanged commit; the catalog is not written and the sync still ends skipped.

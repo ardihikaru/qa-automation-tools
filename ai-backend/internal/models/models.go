@@ -221,11 +221,13 @@ type GAOSSettings struct {
 
 // ProductRepo is one repository of a product (main, automation, central or sibling; see PRODUCT_REPOS.md and PRODUCT_REPOS_AUTOMATION_ROLE.md).
 type ProductRepo struct {
-	ID                   int             `json:"id"`
-	ProductID            int             `json:"product_id"`
-	Name                 string          `json:"name"`
-	RepoURL              string          `json:"repo_url"`
-	RootDir              string          `json:"root_dir"`
+	ID        int    `json:"id"`
+	ProductID int    `json:"product_id"`
+	Name      string `json:"name"`
+	RepoURL   string `json:"repo_url"`
+	RootDir   string `json:"root_dir"`
+	// SubDir is the automation project's directory inside the checkout (a monorepo); "" = root_dir.
+	SubDir               string          `json:"sub_dir"`
 	IsMain               bool            `json:"is_main"`
 	IsAutomation         bool            `json:"is_automation"`
 	IsCentral            bool            `json:"is_central"`

@@ -72,6 +72,8 @@ The product's clone in the pool is shared with AI agents and humans, so the sync
 
 The sync calls `ReadTree` with `prefix = "docs"` and `maxBytes = 32 MiB`. SUT's `docs/` holds about 1 MB of `.md` files plus one CSV.
 
+**Amendment ([MONOREPO_AND_GIT_HOSTS.md](MONOREPO_AND_GIT_HOSTS.md)).** The repo URL may be on a self-hosted git host from `QA_GIT_HOSTS`; the mirror then fetches `https://<host>/<path>.git`, authenticated by that host's `QA_GIT_TOKEN__<SLUG>` credential helper. When the automation repo has a `sub_dir`, only paths under `<sub_dir>/` are read and the prefix is stripped before parsing (`knowledge.SubDirReader`), so the parser, assistants and navigation map see `docs/…` as before. `kb_syncs.sub_dir` records it and is part of the "same commit" check. `source_url` puts `sub_dir` in front of the file and is omitted for a repo not on GitHub.
+
 ### Format adapters: package `ai-backend/internal/services/knowledge`
 *   **`catalog.go`**:
     *   `type Format interface { Name() string; Version() int; Parse(files map[string][]byte) (*Snapshot, []Problem, error) }`.
@@ -139,7 +141,7 @@ The sync calls `ReadTree` with `prefix = "docs"` and `maxBytes = 32 MiB`. SUT's 
     |---|---|
     | release | `PROD DEV-DONE IN-PROGRESS NOT-STARTED UNKNOWN` |
     | polarity | `+ -` |
-    | level | `API GQL WEB E2E` |
+    | level | `API GQL WEB E2E MOB` (MOB: mobile, listed only; [MONOREPO_AND_GIT_HOSTS.md](MONOREPO_AND_GIT_HOSTS.md)) |
     | priority | `P0 P1 P2 P3` |
     | status | `planned automated blocked manual-only wont` |
     | reason category | `defect not-needed blocked unsafe manual-only deferred other` |
@@ -319,7 +321,7 @@ The backend is one process, so every `running` or `pending` row found at startup
 *   `q` is a `LIKE` search with `%`, `_` and `\` escaped, run against code, name or text, and scenario.
 *   `page` starts at 1. `page_size` defaults to 50, and the maximum is 200.
 *   **Every entity object** contains: `type`, `code`, `origin`, `removed_at`, `removed_sync_id`, `changed_sync_id`, `source_file`, `source_line`, `source_url`, `annotation: {note, tags, updated_at} | null`.
-    *   `source_url` is computed on the server as `https://github.com/<NormalizeRepo(repo_url)>/blob/<sha>/<source_file>#L<line>`, where `sha` is the latest succeeded sync's `commit_sha`.
+    *   `source_url` is computed on the server as `https://github.com/<NormalizeRepo(repo_url)>/blob/<sha>/<source_file>#L<line>`, where `sha` is the latest succeeded sync's `commit_sha` (with the sync's `sub_dir` in front of `source_file`; null for a repo not on GitHub, MONOREPO_AND_GIT_HOSTS.md).
     *   It is null for removed rows, local rows, or when no sync has succeeded yet.
 
 | Method | Path | Success | Errors |

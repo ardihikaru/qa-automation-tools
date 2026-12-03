@@ -37,6 +37,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/learnloop"
+	"github.com/qa-automation/ai-backend/internal/services/repopool"
 )
 
 // learnState is the router's state for the learning loop.
@@ -511,6 +512,10 @@ func (r *Router) learnCreateProposal(w http.ResponseWriter, req *http.Request, d
 		writeCodedError(w, http.StatusServiceUnavailable, "unconfigured", "the product has no automation repo")
 		return
 	}
+	if !repopool.IsGitHub(repo.RepoURL) {
+		writeCodedError(w, http.StatusConflict, "not_github", errPRNeedsGitHub)
+		return
+	}
 	if r.caseAuto.draining.Load() {
 		w.Header().Set("Retry-After", "30")
 		writeCodedError(w, http.StatusServiceUnavailable, "draining", "the server is restarting; try again in a moment")
@@ -947,7 +952,7 @@ func (p *learnPublisher) Publish(ctx context.Context, req learnloop.PublishReque
 		if taken[path] {
 			return true
 		}
-		_, err := os.Lstat(filepath.Join(wt, filepath.FromSlash(path)))
+		_, err := os.Lstat(filepath.Join(pr.project(ws).Dir, filepath.FromSlash(path)))
 		return err == nil
 	})
 	if slug == "" {
@@ -962,7 +967,7 @@ func (p *learnPublisher) Publish(ctx context.Context, req learnloop.PublishReque
 	onPushing(path) // records spec_path: the next publisher sees the name as taken
 	p.r.learn.publishMu.Unlock()
 
-	if err := pool.Commit(ctx, wt, req.CommitMsg, []string{path}); err != nil {
+	if err := pool.Commit(ctx, wt, req.CommitMsg, []string{pr.repoPath(path)}); err != nil {
 		return out, err
 	}
 	if err := pr.Push(ctx, ws); err != nil {
@@ -1029,7 +1034,7 @@ func learnedRulesDir(ws caseauto.Workspace, create bool) (string, error) {
 
 // ReadLearned implements caseauto.RepoOps: the regular learned-*.md files of .claude/rules.
 func (p *poolRepo) ReadLearned(ws caseauto.Workspace) ([]caseauto.LearnedFile, error) {
-	dir, err := learnedRulesDir(ws, false)
+	dir, err := learnedRulesDir(p.project(ws), false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -1065,7 +1070,7 @@ func (p *poolRepo) WriteLearned(ws caseauto.Workspace, rel string, data []byte) 
 	if !learnloop.IsLearnedPath(rel) {
 		return errors.New("refusing to write anything but a .claude/rules/learned-*.md file")
 	}
-	dir, err := learnedRulesDir(ws, true)
+	dir, err := learnedRulesDir(p.project(ws), true)
 	if err != nil {
 		return err
 	}

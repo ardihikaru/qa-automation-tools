@@ -35,6 +35,8 @@ type specAutoMerger struct {
 	gaos      autoMergeGAOS
 	gh        autoMergeGitHub
 	writeOK   func(ctx context.Context) error // repoWriteAllowed(RepoOpAutoMerge)
+	// subDir is the automation project inside the repo (a monorepo): the spec path is relative to it.
+	subDir string
 	// mark records auto_merge "pending" before gh runs, so a job a cancel or a restart froze
 	// still shows that a merge may be armed (nil in tests).
 	mark func(ctx context.Context)
@@ -73,7 +75,11 @@ func (a *specAutoMerger) AutoMerge(ctx context.Context, in caseauto.AutoMergeIn)
 		return refusedAM("not-approved-in-qa-tool")
 	}
 	// The commit holds the approved file with the approved bytes, and nothing else.
-	if ok, err := a.gh.CommittedExactly(ctx, ws.Dir, ws.Base, in.SpecPath, []byte(in.SpecContent)); err != nil {
+	specPath := in.SpecPath
+	if a.subDir != "" {
+		specPath = a.subDir + "/" + specPath
+	}
+	if ok, err := a.gh.CommittedExactly(ctx, ws.Dir, ws.Base, specPath, []byte(in.SpecContent)); err != nil {
 		return refusedAM("content-unverified")
 	} else if !ok {
 		return refusedAM("content-mismatch")
@@ -114,8 +120,9 @@ func (a *specAutoMerger) AutoMerge(ctx context.Context, in caseauto.AutoMergeIn)
 }
 
 // newSpecAutoMerger wires the adapter for one job and one automation repository.
-func (r *Router) newSpecAutoMerger(d *db.DB, jobID string, repoID int) *specAutoMerger {
+func (r *Router) newSpecAutoMerger(d *db.DB, jobID string, repoID int, subDir string) *specAutoMerger {
 	a := &specAutoMerger{
+		subDir: subDir,
 		requested: func(ctx context.Context) bool {
 			j, err := r.lookupJob(ctx, jobID)
 			if err != nil || j == nil {

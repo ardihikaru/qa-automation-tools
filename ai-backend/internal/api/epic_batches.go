@@ -19,6 +19,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/epicauto"
+	"github.com/qa-automation/ai-backend/internal/services/repopool"
 )
 
 // EPIC_AUTOMATION.md: "Automate epic". A batch is a snapshot list of an epic's eligible cases;
@@ -85,7 +86,7 @@ func jobExclusions(ctx context.Context, d *db.DB, pid int) (map[string]bool, err
 // eligibleCaseWhere is the row predicate of an eligible case over kb_test_cases t (EPIC_AUTOMATION.md
 // decision 2); the job exclusions (jobExclusions) are applied on top. Shared with the navigation
 // map's "next to automate" list (NAVIGATION_MAP.md section 6).
-const eligibleCaseWhere = `t.removed_at IS NULL AND t.status = 'planned'
+const eligibleCaseWhere = `t.removed_at IS NULL AND t.status = 'planned' AND t.level <> 'MOB'
 		  AND t.reason_category = '' AND JSON_LENGTH(t.spec_paths) = 0
 		  AND NOT EXISTS (SELECT 1 FROM gaos_decisions g WHERE g.product_id = t.product_id AND g.case_code = t.code AND g.decision <> 'planned')`
 
@@ -406,6 +407,10 @@ func (r *Router) epicStart(ctx context.Context, w http.ResponseWriter, req *http
 		writeCodedError(w, http.StatusConflict, "no_repo", "the product has no automation repo")
 		return
 	}
+	if !repopool.IsGitHub(repo.RepoURL) {
+		writeCodedError(w, http.StatusConflict, "not_github", errPRNeedsGitHub)
+		return
+	}
 	codes, err := eligibleCodes(ctx, d, pid, epic)
 	if err != nil {
 		log.Printf("epic automation: eligible: %v", err)
@@ -594,7 +599,7 @@ func (r *Router) epicStep(ctx context.Context, d *db.DB, b *epicBatch) {
 		switch res.Err.Code {
 		case "draining", "unconfigured", "batch_not_running":
 			return // nothing more this tick; not a failure of the case
-		case "case_active", "has_spec", "not_found":
+		case "case_active", "has_spec", "not_found", "not_runnable":
 			// shows as active or skipped on the next look
 		default:
 			log.Printf("epic batch %s %s: %s not enqueued: %s", b.ID, b.Epic, code, res.Err.Msg)

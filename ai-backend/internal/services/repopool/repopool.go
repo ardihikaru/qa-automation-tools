@@ -53,11 +53,16 @@ func inputErr(msg string) error { return &InputError{Msg: msg} }
 // ErrBusy is returned when another operation is already running for the same directory.
 var ErrBusy = errors.New("another operation is already running for this repo")
 
-// ValidateRepoURL accepts only https://github.com/<owner>/<repo>[.git].
+// ValidateRepoURL accepts https://github.com/<owner>/<repo>[.git] and, for a host in the
+// QA_GIT_HOSTS allowlist, https://<host>/<group>/(<subgroup>/)*<repo>[.git] (no userinfo, port,
+// query or fragment).
 func ValidateRepoURL(raw string) error {
+	if _, _, ok := parseHostURL(raw); ok {
+		return nil
+	}
 	m := repoURLRe.FindStringSubmatch(raw)
 	if len(raw) > 300 || m == nil || m[1] == "." || m[1] == ".." || m[2] == "." || m[2] == ".." {
-		return inputErr("repo_url must look like https://github.com/<owner>/<repo>")
+		return inputErr("repo_url must look like https://github.com/<owner>/<repo> (or a repo on an allowed git host)")
 	}
 	return nil
 }
@@ -84,6 +89,27 @@ func validateRelDir(rel string, banBranches bool) error {
 	return nil
 }
 
+// ValidateSubDir checks a product repo's sub_dir: the automation project's directory inside the
+// checkout (a monorepo). Empty means the checkout root; otherwise the ValidateRelDir rules apply
+// (relative, safe segments, no "..", no leading "/" or ".", no ".branches" segment).
+func ValidateSubDir(sub string) error {
+	if sub == "" {
+		return nil
+	}
+	if err := ValidateRelDir(sub); err != nil {
+		return inputErr("sub_dir" + strings.TrimPrefix(err.Error(), "root_dir"))
+	}
+	return nil
+}
+
+// ProjectDir is the automation project's path in a checkout: rootDir joined with subDir.
+func ProjectDir(rootDir, subDir string) string {
+	if subDir == "" {
+		return rootDir
+	}
+	return rootDir + "/" + subDir
+}
+
 // Slug turns a branch name into one directory segment ("/" becomes "--").
 func Slug(branch string) string { return strings.ReplaceAll(branch, "/", "--") }
 
@@ -104,7 +130,9 @@ func ValidateBranch(b string) error {
 	return nil
 }
 
-// NormalizeRepo reduces any GitHub remote form to "owner/repo" (lower case) for comparison.
+// NormalizeRepo reduces any GitHub remote form to "owner/repo" (lower case) for comparison. A
+// remote on an allowed git host (QA_GIT_HOSTS) becomes "host/group/.../repo" (lower case, no
+// ".git"), so it can never equal a GitHub repo's form.
 func NormalizeRepo(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimSuffix(s, "/")
@@ -115,8 +143,10 @@ func NormalizeRepo(raw string) string {
 	case strings.HasPrefix(s, "ssh://git@github.com/"):
 		s = strings.TrimPrefix(s, "ssh://git@github.com/")
 	default:
-		if u, err := url.Parse(s); err == nil && strings.EqualFold(u.Host, "github.com") {
+		if u, err := url.Parse(s); err == nil && strings.EqualFold(u.Host, githubHost) {
 			s = strings.TrimPrefix(u.Path, "/")
+		} else if err == nil && u.Scheme == "https" && u.User == nil && u.Port() == "" && hostAllowed(u.Hostname()) {
+			s = u.Hostname() + "/" + strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/")
 		}
 	}
 	return strings.ToLower(s)
@@ -125,7 +155,7 @@ func NormalizeRepo(raw string) string {
 // safeRemote renders a git remote for display: host and path only, never userinfo or query.
 func safeRemote(raw string) string {
 	n := NormalizeRepo(raw)
-	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" && !strings.EqualFold(u.Host, "github.com") {
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" && !strings.EqualFold(u.Host, githubHost) {
 		return u.Host + u.Path
 	}
 	return n
@@ -190,8 +220,12 @@ func newProbeClient() *http.Client {
 	}
 }
 
-// OwnerAllowed reports whether repoURL's owner is permitted by AllowedOwners.
+// OwnerAllowed reports whether repoURL's owner is permitted by AllowedOwners. A repo on an allowed
+// self-hosted git host is allowed by the host allowlist itself (AllowedOwners names GitHub owners).
 func (p *Pool) OwnerAllowed(repoURL string) bool {
+	if h := RepoHost(repoURL); h != "" && h != githubHost {
+		return true
+	}
 	if len(p.AllowedOwners) == 0 {
 		return true
 	}
@@ -299,6 +333,8 @@ func (p *Pool) lock(key string) (unlock func(), err error) {
 // childEnv is the minimal environment for gh/git children: no DB or AI secrets leak
 // into them. safeDirs scope git's safe.directory to the checkouts being operated on
 // (pool checkouts may be owned by another uid, e.g. root in the container vs. the host user).
+// Each allowed git host gets a credential helper that reads its QA_GIT_TOKEN__<SLUG> variable,
+// which is passed through when set (the helper names the variable; the value is never in argv).
 func childEnv(safeDirs ...string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -319,6 +355,16 @@ func childEnv(safeDirs ...string) []string {
 			continue
 		}
 		cfg = append(cfg, fmt.Sprintf("GIT_CONFIG_KEY_%d=safe.directory", n), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, d))
+		n++
+	}
+	for _, h := range GitHosts() {
+		name := TokenEnvName(h)
+		v := os.Getenv(name)
+		if v == "" {
+			continue // no token: public repos still clone anonymously
+		}
+		env = append(env, name+"="+v)
+		cfg = append(cfg, fmt.Sprintf("GIT_CONFIG_KEY_%d=credential.https://%s.helper", n, h), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, credentialHelper(h)))
 		n++
 	}
 	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
@@ -401,7 +447,8 @@ func hasPlaywrightDep(pkg []byte) bool {
 	return false
 }
 
-// Clone runs `gh repo clone` into rel. The target must not exist or must be empty.
+// Clone runs `gh repo clone` (GitHub) or `git clone` (an allowed git host) into rel. The target
+// must not exist or must be empty.
 func (p *Pool) Clone(ctx context.Context, repoURL, rel string) error {
 	if err := ValidateRepoURL(repoURL); err != nil {
 		return err
@@ -429,7 +476,11 @@ func (p *Pool) cloneLocked(ctx context.Context, repoURL, abs string) error {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return err
 	}
-	if _, err := run(ctx, p.Root, []string{abs}, 3*time.Minute, "gh", "repo", "clone", repoURL, abs); err != nil {
+	name, args := "gh", []string{"repo", "clone", repoURL, abs}
+	if !IsGitHub(repoURL) {
+		name, args = "git", []string{"clone", "--quiet", "--", fetchURL(repoURL), abs}
+	}
+	if _, err := run(ctx, p.Root, []string{abs}, 3*time.Minute, name, args...); err != nil {
 		// Do not leave a partial checkout behind: the target was absent or empty before.
 		_ = os.RemoveAll(abs)
 		return err
@@ -520,7 +571,13 @@ func (r *Report) Append(c Check) {
 // Verify runs every check, including the staging probe, and never returns an error: failures
 // are part of the report. It is VerifyRepo(requirePlaywright=true) plus ProbeStaging.
 func (p *Pool) Verify(ctx context.Context, repoURL, rel, stagingURL string) Report {
-	rep := p.VerifyRepo(ctx, repoURL, rel, true)
+	return p.VerifySub(ctx, repoURL, rel, "", stagingURL)
+}
+
+// VerifySub is Verify for an automation project in subDir of the checkout (a monorepo; "" = the
+// checkout root): the playwright check looks there.
+func (p *Pool) VerifySub(ctx context.Context, repoURL, rel, subDir, stagingURL string) Report {
+	rep := p.VerifyRepoSub(ctx, repoURL, rel, subDir, true)
 	if rep.Busy {
 		return rep
 	}
@@ -531,7 +588,17 @@ func (p *Pool) Verify(ctx context.Context, repoURL, rel, stagingURL string) Repo
 // VerifyRepo runs the checkout checks (root_dir, git_repo, origin_matches and, when
 // requirePlaywright, playwright). It never returns an error: failures are part of the report.
 func (p *Pool) VerifyRepo(ctx context.Context, repoURL, rel string, requirePlaywright bool) Report {
+	return p.VerifyRepoSub(ctx, repoURL, rel, "", requirePlaywright)
+}
+
+// VerifyRepoSub is VerifyRepo with the Playwright check run in subDir of the checkout ("" = root).
+// subDir must pass ValidateSubDir.
+func (p *Pool) VerifyRepoSub(ctx context.Context, repoURL, rel, subDir string, requirePlaywright bool) Report {
 	rep := Report{OK: true, CheckedAt: time.Now().UTC().Format(time.RFC3339)}
+	if err := ValidateSubDir(subDir); err != nil {
+		rep.Append(Check{Name: "sub_dir", Detail: err.Error()})
+		return rep
+	}
 	abs, err := p.ResolveDir(rel)
 	if err != nil {
 		var ie *InputError
@@ -548,12 +615,12 @@ func (p *Pool) VerifyRepo(ctx context.Context, repoURL, rel string, requirePlayw
 		return rep
 	}
 	defer unlock()
-	p.verifyRepoLocked(ctx, &rep, repoURL, abs, requirePlaywright)
+	p.verifyRepoLocked(ctx, &rep, repoURL, abs, subDir, requirePlaywright)
 	return rep
 }
 
 // verifyRepoLocked fills rep for the checkout at abs; the caller holds the lock for abs.
-func (p *Pool) verifyRepoLocked(ctx context.Context, rep *Report, repoURL, abs string, requirePlaywright bool) {
+func (p *Pool) verifyRepoLocked(ctx context.Context, rep *Report, repoURL, abs, subDir string, requirePlaywright bool) {
 	add := func(name string, ok bool, detail string) { rep.Append(Check{Name: name, OK: ok, Detail: detail}) }
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 		add("root_dir", false, "directory does not exist in the repo pool")
@@ -576,7 +643,18 @@ func (p *Pool) verifyRepoLocked(ctx context.Context, rep *Report, repoURL, abs s
 		rep.Branch = currentBranch(ctx, abs)
 	}
 	if requirePlaywright {
-		if ok, where := HasPlaywright(abs); ok {
+		proj := abs
+		if subDir != "" {
+			proj = filepath.Join(abs, filepath.FromSlash(subDir))
+			if fi, err := os.Lstat(proj); err != nil || !fi.IsDir() {
+				add("playwright", false, "sub_dir "+subDir+" is not a directory in the checkout")
+				return
+			}
+		}
+		if ok, where := HasPlaywright(proj); ok {
+			if subDir != "" {
+				where = subDir + "/" + filepath.ToSlash(where)
+			}
 			add("playwright", true, "found "+where)
 		} else {
 			add("playwright", false, "no playwright.config.* or playwright dependency in package.json")

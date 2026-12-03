@@ -173,6 +173,10 @@ type ProductsConfig struct {
 	KnowledgeSyncIntervalMinutes int
 	PoolOwner                    string // REPO_POOL_OWNER: uid:gid given to everything the pool creates (the executor's host user)
 	AllowedOwners                string // REPO_POOL_ALLOWED_OWNERS: comma-separated GitHub owners allowed to clone (empty = any)
+	// GitHosts is QA_GIT_HOSTS: comma-separated self-hosted git hostnames allowed besides GitHub
+	// (empty = GitHub only). Each host's token is QA_GIT_TOKEN__<HOST_SLUG>, read by the repo pool
+	// from the process env when it starts git (never stored in Config; MONOREPO_AND_GIT_HOSTS.md).
+	GitHosts string
 }
 
 // DatabaseConfig holds database settings
@@ -434,6 +438,7 @@ func LoadConfig() *Config {
 				KnowledgeSyncIntervalMinutes: getEnvInt("KB_SYNC_INTERVAL_MINUTES", 360),
 				PoolOwner:                    getEnvString("REPO_POOL_OWNER", ""),
 				AllowedOwners:                getEnvString("REPO_POOL_ALLOWED_OWNERS", ""),
+				GitHosts:                     getEnvString("QA_GIT_HOSTS", ""),
 			},
 			GAOS: GAOSConfig{
 				APIURL:       getEnvString("GAOS_API_URL", ""),

@@ -175,6 +175,11 @@ export default function RepoCard({ repo, allowWork, draft, onDraft, results, syn
           </a>
           <div className="text-xs text-gray-500 break-all">
             <code>{repo.root_dir}</code>
+            {repo.sub_dir && (
+              <>
+                {' '}· subdirectory <code title="The automation project inside this repo (monorepo)">{repo.sub_dir}</code>
+              </>
+            )}
             {verified && <> · verified {new Date(repo.last_verified_at as string).toLocaleString()}</>}
           </div>
           {repo.is_automation && !verified && (

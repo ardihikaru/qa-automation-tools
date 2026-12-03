@@ -18,6 +18,7 @@ interface ProductForm {
   repo_name: string;
   repo_url: string;
   root_dir: string;
+  sub_dir: string;
   draft: BranchDraft;
 }
 
@@ -27,6 +28,7 @@ const EMPTY_FORM: ProductForm = {
   repo_name: 'main',
   repo_url: '',
   root_dir: '',
+  sub_dir: '',
   draft: { branches: ['main'], default: 'main' },
 };
 
@@ -145,7 +147,7 @@ export default function ProductsView() {
     const f = editing;
     const problem =
       (!f.name.trim() || !f.staging_url.trim() ? 'Name and staging URL are required' : null) ||
-      repoFieldProblem({ name: f.repo_name, repo_url: f.repo_url, root_dir: f.root_dir }, []) ||
+      repoFieldProblem({ name: f.repo_name, repo_url: f.repo_url, root_dir: f.root_dir, sub_dir: f.sub_dir }, []) ||
       branchProblem(f.draft);
     if (problem) return setFormError(problem);
     setSaving(true);
@@ -161,6 +163,7 @@ export default function ProductsView() {
               name: f.repo_name.trim(),
               repo_url: f.repo_url.trim(),
               root_dir: f.root_dir.trim(),
+              sub_dir: f.sub_dir.trim(),
               is_main: true,
               is_automation: true,
               is_central: false,
@@ -179,7 +182,7 @@ export default function ProductsView() {
     }
   }
 
-  const setField = (k: 'name' | 'staging_url' | 'repo_name' | 'repo_url' | 'root_dir', v: string) =>
+  const setField = (k: 'name' | 'staging_url' | 'repo_name' | 'repo_url' | 'root_dir' | 'sub_dir', v: string) =>
     setEditing((cur) => (cur ? { ...cur, [k]: v } : cur));
 
   const detail = detailId === null ? undefined : products.find((p) => p.id === detailId);
@@ -296,7 +299,7 @@ export default function ProductsView() {
                             {auto.repo_url.replace('https://github.com/', '')} <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
                           <div className="text-xs text-gray-500 break-all">
-                            <code>{auto.root_dir}</code> · {auto.default_branch || '—'} · {p.repos?.length ?? 0} {(p.repos?.length ?? 0) === 1 ? 'repo' : 'repos'}
+                            <code>{auto.root_dir}{auto.sub_dir ? `/${auto.sub_dir}` : ''}</code> · {auto.default_branch || '—'} · {p.repos?.length ?? 0} {(p.repos?.length ?? 0) === 1 ? 'repo' : 'repos'}
                           </div>
                           {main && main.id !== auto.id && (
                             <div className="text-xs text-gray-400 break-all" title="Main repo (AI base workspace)">Main: {main.name}</div>
@@ -344,8 +347,9 @@ export default function ProductsView() {
             <Field label="Main URL (staging)" value={editing.staging_url} onChange={(v) => setField('staging_url', v)} placeholder="https://staging.example.com" required />
             <p className="text-xs text-gray-500">The first repo is both the main (AI workspace) and the automation repo. Change roles in the product detail. Add central and sibling repos from the product details.</p>
             <Field label="Main repo name" value={editing.repo_name} onChange={(v) => setField('repo_name', v)} placeholder="main" required />
-            <Field label="Repo link" value={editing.repo_url} onChange={(v) => setField('repo_url', v)} placeholder="https://github.com/owner/repo" required />
+            <Field label="Repo link" value={editing.repo_url} onChange={(v) => setField('repo_url', v)} placeholder="https://github.com/owner/repo" hint="GitHub, or a self-hosted git host the operator allowed (QA_GIT_HOSTS)." required />
             <Field label="Root dir (inside the repo pool)" value={editing.root_dir} onChange={(v) => setField('root_dir', v)} placeholder="owner/repo" hint="Relative to the pool, e.g. example-org/sut. Created by Clone." required />
+            <Field label="Subdirectory (monorepo)" value={editing.sub_dir} onChange={(v) => setField('sub_dir', v)} placeholder="automation" hint="Optional. Where the automation project (playwright.config.ts, docs/, tests/) lives inside the repo. Empty = the repo root." />
             <BranchesField value={editing.draft} onChange={(d) => setEditing((cur) => (cur ? { ...cur, draft: d } : cur))} name="new-product" disabled={saving} />
             {formError && <div role="alert" className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{formError}</div>}
             <div className="flex justify-end gap-2 pt-2">

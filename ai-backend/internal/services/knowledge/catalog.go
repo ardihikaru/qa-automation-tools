@@ -150,9 +150,11 @@ func Names() []string {
 
 // Enum values of the catalog (spec "Enums").
 var (
-	ReleaseStatuses  = []string{"PROD", "DEV-DONE", "IN-PROGRESS", "NOT-STARTED", "UNKNOWN"}
-	Polarities       = []string{"+", "-"}
-	Levels           = []string{"API", "GQL", "WEB", "E2E"}
+	ReleaseStatuses = []string{"PROD", "DEV-DONE", "IN-PROGRESS", "NOT-STARTED", "UNKNOWN"}
+	Polarities      = []string{"+", "-"}
+	// Levels: MOB is a mobile (Android/Appium) case, listed and counted but never run here
+	// (MONOREPO_AND_GIT_HOSTS.md): the executor has no device.
+	Levels           = []string{"API", "GQL", "WEB", "E2E", "MOB"}
 	Priorities       = []string{"P0", "P1", "P2", "P3"}
 	CaseStatuses     = []string{"planned", "automated", "blocked", "manual-only", "wont"}
 	ReasonCategories = []string{"defect", "not-needed", "blocked", "unsafe", "manual-only", "deferred", "other"}

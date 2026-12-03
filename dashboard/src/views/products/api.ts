@@ -28,6 +28,8 @@ export interface Repo {
   name: string;
   repo_url: string;
   root_dir: string;
+  /** The automation project's directory inside the checkout (a monorepo); "" = root_dir itself. */
+  sub_dir: string;
   is_main: boolean;
   is_automation: boolean;
   is_central: boolean;
@@ -197,6 +199,22 @@ export interface RepoFields {
   name: string;
   repo_url: string;
   root_dir: string;
+  sub_dir?: string;
+}
+
+/** Checks a sub_dir like the server does (empty allowed; else a safe relative path). */
+export function subDirProblem(raw: string): string | null {
+  const d = raw.trim().replace(/^\/+|\/+$/g, '');
+  if (!d) return null;
+  if (d.length > 200) return 'Subdirectory is at most 200 characters';
+  const segs = d.split('/');
+  if (segs.some((s) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s) || s.endsWith('.lock'))) {
+    return 'Subdirectory must be a relative path of letters, digits, ".", "_" or "-" (no "..", no leading ".")';
+  }
+  if (segs.some((s) => s.toLowerCase().endsWith('.branches'))) {
+    return 'Subdirectory cannot have a segment ending in ".branches"';
+  }
+  return null;
 }
 
 /** Checks one repo's text fields against its siblings (`others`). Returns an error text or null. */
@@ -210,6 +228,8 @@ export function repoFieldProblem(f: RepoFields, others: Repo[]): string | null {
   if (f.root_dir.split('/').some((s) => s.toLowerCase().endsWith('.branches'))) {
     return 'Root dir cannot have a segment ending in ".branches" (reserved for worktrees)';
   }
+  const sub = subDirProblem(f.sub_dir ?? '');
+  if (sub) return sub;
   if (others.some((o) => o.name.toLowerCase() === name.toLowerCase())) return 'A repo with this name already exists in the product';
   if (others.some((o) => normalizeRepoUrl(o.repo_url) === normalizeRepoUrl(f.repo_url))) return 'This repository is already listed for the product';
   const dir = normDir(f.root_dir);
@@ -224,6 +244,7 @@ export function repoFieldProblem(f: RepoFields, others: Repo[]): string | null {
 
 export const CHECK_LABELS: Record<string, string> = {
   root_dir: 'Root dir exists in the pool',
+  sub_dir: 'Subdirectory is valid',
   git_repo: 'Is a git repository',
   origin_matches: 'Origin matches repo link',
   playwright: 'Playwright present',

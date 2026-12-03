@@ -12,12 +12,13 @@ import (
 )
 
 var (
-	caseCodeRe  = regexp.MustCompile(`^TC-([A-Z]+)-[0-9]{3}$`)
-	epicCodeRe  = regexp.MustCompile(`^[A-Z]{2,8}$`)
-	moduleRe    = regexp.MustCompile(`^[A-D][0-9]{2}$`)
-	storyRe     = regexp.MustCompile(`^US-[A-Z]+-[0-9]{2}$`)
-	featureRe   = regexp.MustCompile(`^[A-D][0-9]{2}\.[0-9]{2,3}(\.[0-9]{2})?$`)
-	levels      = map[string]bool{"API": true, "GQL": true, "WEB": true, "E2E": true}
+	caseCodeRe = regexp.MustCompile(`^TC-([A-Z]+)-[0-9]{3}$`)
+	epicCodeRe = regexp.MustCompile(`^[A-Z]{2,8}$`)
+	moduleRe   = regexp.MustCompile(`^[A-D][0-9]{2}$`)
+	storyRe    = regexp.MustCompile(`^US-[A-Z]+-[0-9]{2}$`)
+	featureRe  = regexp.MustCompile(`^[A-D][0-9]{2}\.[0-9]{2,3}(\.[0-9]{2})?$`)
+	// MOB (mobile, listed only) is pushed too: GAOS accepts it since v0.73 and never plans it for a create.
+	levels      = map[string]bool{"API": true, "GQL": true, "WEB": true, "E2E": true, "MOB": true}
 	priorities  = map[string]bool{"P0": true, "P1": true, "P2": true, "P3": true}
 	polarities  = map[string]bool{"+": true, "-": true}
 	maxScenario = 600

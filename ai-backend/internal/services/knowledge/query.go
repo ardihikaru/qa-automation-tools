@@ -90,8 +90,8 @@ func (s *Syncer) decorate(ctx context.Context, pid int, et string, items []Item)
 	if len(items) == 0 {
 		return nil
 	}
-	var repoURL, sha sql.NullString
-	err := s.DB.QueryRow(ctx, `SELECT repo_url, commit_sha FROM kb_syncs WHERE product_id = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1`, pid).Scan(&repoURL, &sha)
+	var repoURL, sha, subDir sql.NullString
+	err := s.DB.QueryRow(ctx, `SELECT repo_url, commit_sha, sub_dir FROM kb_syncs WHERE product_id = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1`, pid).Scan(&repoURL, &sha, &subDir)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -128,11 +128,12 @@ func (s *Syncer) decorate(ctx context.Context, pid int, et string, items []Item)
 		it["source_url"] = nil
 		file, _ := it["source_file"].(string)
 		if it["origin"] == "sync" && it["removed_at"] == nil && file != "" && repoURL.Valid && sha.Valid {
-			u := "https://github.com/" + repopool.NormalizeRepo(repoURL.String) + "/blob/" + sha.String + "/" + file
-			if l, ok := it["source_line"].(int64); ok && l > 0 {
-				u += fmt.Sprintf("#L%d", l)
+			if u := blobURL(repoURL.String, sha.String, subDir.String, file); u != "" {
+				if l, ok := it["source_line"].(int64); ok && l > 0 {
+					u += fmt.Sprintf("#L%d", l)
+				}
+				it["source_url"] = u
 			}
-			it["source_url"] = u
 		}
 		if it["automated"] != nil {
 			it["automated"] = it["automated"] == int64(1)
@@ -1303,7 +1304,7 @@ func (s *Syncer) Assistants(ctx context.Context, f AssistantFilter) (Item, error
 	}
 	q := `SELECT a.code, a.kind, a.name, a.description, a.path, a.frontmatter, a.origin, a.removed_at, a.removed_sync_id, a.changed_sync_id,
   a.product_id, p.name AS product_name,
-  (SELECT CONCAT(k.repo_url, ' ', k.commit_sha) FROM kb_syncs k WHERE k.product_id = a.product_id AND k.status = 'succeeded' ORDER BY k.id DESC LIMIT 1) AS repo_at
+  (SELECT CONCAT(k.repo_url, ' ', k.commit_sha, ' ', k.sub_dir) FROM kb_syncs k WHERE k.product_id = a.product_id AND k.status = 'succeeded' ORDER BY k.id DESC LIMIT 1) AS repo_at
 FROM kb_assistants a JOIN products p ON p.id = a.product_id WHERE ` + where + fmt.Sprintf(" ORDER BY FIELD(a.kind, 'instructions','agent','skill','rule','command'), a.name, a.path LIMIT %d OFFSET %d", f.PageSize, (f.Page-1)*f.PageSize)
 	rs, err := s.DB.Query(ctx, q, args...)
 	if err != nil {
@@ -1317,8 +1318,14 @@ FROM kb_assistants a JOIN products p ON p.id = a.product_id WHERE ` + where + fm
 		it["type"] = TypeAssistant
 		it["source_url"] = nil
 		if ra, ok := it["repo_at"].(string); ok && it["removed_at"] == nil {
-			if url, sha, ok := strings.Cut(ra, " "); ok {
-				it["source_url"] = "https://github.com/" + repopool.NormalizeRepo(url) + "/blob/" + sha + "/" + it["path"].(string)
+			if parts := strings.SplitN(ra, " ", 3); len(parts) >= 2 {
+				subDir := ""
+				if len(parts) == 3 {
+					subDir = parts[2]
+				}
+				if u := blobURL(parts[0], parts[1], subDir, it["path"].(string)); u != "" {
+					it["source_url"] = u
+				}
 			}
 		}
 		delete(it, "repo_at")
@@ -1344,4 +1351,17 @@ FROM kb_assistants a JOIN products p ON p.id = a.product_id WHERE ` + where + fm
 		kinds[k] = n
 	}
 	return Item{"items": items, "total": total, "page": f.Page, "page_size": f.PageSize, "kinds": kinds}, krs.Err()
+}
+
+// blobURL links a synced file on GitHub: file is relative to the automation project, so the
+// repo's sub_dir is put in front. A repo on another git host gets no link ("": hosts differ in
+// their URL layout).
+func blobURL(repoURL, sha, subDir, file string) string {
+	if !repopool.IsGitHub(repoURL) {
+		return ""
+	}
+	if subDir != "" {
+		file = subDir + "/" + file
+	}
+	return "https://github.com/" + repopool.NormalizeRepo(repoURL) + "/blob/" + sha + "/" + file
 }

@@ -40,6 +40,7 @@ interface NewRepoForm {
   name: string;
   repo_url: string;
   root_dir: string;
+  sub_dir: string;
   is_main: boolean;
   is_automation: boolean;
   is_central: boolean;
@@ -49,6 +50,7 @@ const emptyNewRepo = (isMain: boolean, isAutomation: boolean): NewRepoForm => ({
   name: '',
   repo_url: '',
   root_dir: '',
+  sub_dir: '',
   is_main: isMain,
   is_automation: isAutomation,
   is_central: false,
@@ -77,7 +79,7 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
   const [adding, setAdding] = useState(false);
   const [newRepo, setNewRepo] = useState<NewRepoForm>(() => emptyNewRepo(product.repos.length === 0, product.repos.length === 0));
   const [addError, setAddError] = useState<string | null>(null);
-  const [editRepo, setEditRepo] = useState<{ repo: Repo; name: string; repo_url: string; root_dir: string } | null>(null);
+  const [editRepo, setEditRepo] = useState<{ repo: Repo; name: string; repo_url: string; root_dir: string; sub_dir: string } | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
 
   useEffect(() => () => window.clearTimeout(reloadTimer.current), []);
@@ -167,7 +169,7 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
         break;
       case 'edit':
         setEditError(null);
-        setEditRepo({ repo, name: repo.name, repo_url: repo.repo_url, root_dir: repo.root_dir });
+        setEditRepo({ repo, name: repo.name, repo_url: repo.repo_url, root_dir: repo.root_dir, sub_dir: repo.sub_dir ?? '' });
         break;
     }
   }
@@ -201,6 +203,7 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
             name: f.name.trim(),
             repo_url: f.repo_url.trim(),
             root_dir: f.root_dir.trim(),
+            sub_dir: f.sub_dir.trim(),
             is_main: f.is_main,
             is_automation: f.is_automation,
             is_central: f.is_central,
@@ -220,13 +223,14 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
     e.preventDefault();
     if (!editRepo) return;
     const { repo } = editRepo;
-    const fields = { name: editRepo.name.trim(), repo_url: editRepo.repo_url.trim(), root_dir: editRepo.root_dir.trim() };
+    const fields = { name: editRepo.name.trim(), repo_url: editRepo.repo_url.trim(), root_dir: editRepo.root_dir.trim(), sub_dir: editRepo.sub_dir.trim().replace(/^\/+|\/+$/g, '') };
     const problem = repoFieldProblem(fields, repos.filter((r) => r.id !== repo.id));
     if (problem) return setEditError(problem);
     const body: Record<string, string> = {};
     if (fields.name !== repo.name) body.name = fields.name;
     if (fields.repo_url !== repo.repo_url) body.repo_url = fields.repo_url;
     if (fields.root_dir !== repo.root_dir) body.root_dir = fields.root_dir;
+    if (fields.sub_dir !== (repo.sub_dir ?? '')) body.sub_dir = fields.sub_dir;
     if (Object.keys(body).length === 0) return setEditRepo(null);
     setEditError(null);
     if (inflight.current) return;
@@ -363,8 +367,9 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
           <form onSubmit={submitNewRepo} className="card p-4 space-y-3" aria-label="Add repo">
             <h4 className="font-semibold">{hasMain ? 'Add repo' : 'Add the main repo'}</h4>
             <Field label="Repo name" value={newRepo.name} onChange={(v) => setNewRepo((f) => ({ ...f, name: v }))} placeholder="sut-ai" required />
-            <Field label="Repo link" value={newRepo.repo_url} onChange={(v) => setNewRepo((f) => ({ ...f, repo_url: v }))} placeholder="https://github.com/owner/repo" required />
+            <Field label="Repo link" value={newRepo.repo_url} onChange={(v) => setNewRepo((f) => ({ ...f, repo_url: v }))} placeholder="https://github.com/owner/repo" hint="GitHub, or a self-hosted git host the operator allowed (QA_GIT_HOSTS)." required />
             <Field label="Root dir (inside the repo pool)" value={newRepo.root_dir} onChange={(v) => setNewRepo((f) => ({ ...f, root_dir: v }))} placeholder="owner/repo" hint="Relative to the pool. Created by Clone." required />
+            <Field label="Subdirectory (monorepo)" value={newRepo.sub_dir} onChange={(v) => setNewRepo((f) => ({ ...f, sub_dir: v }))} placeholder="automation" hint="Optional. Where the automation project lives inside the repo. Empty = the repo root." />
             <div className="flex flex-wrap gap-4 text-sm">
               <label className="inline-flex items-center gap-2">
                 <input
@@ -425,6 +430,13 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
               onChange={(v) => setEditRepo((s) => s && { ...s, root_dir: v })}
               hint="Changing the link or root dir clears this repo's verification. The old checkout stays on disk."
               required
+            />
+            <Field
+              label="Subdirectory (monorepo)"
+              value={editRepo.sub_dir}
+              onChange={(v) => setEditRepo((s) => s && { ...s, sub_dir: v })}
+              placeholder="automation"
+              hint="Optional. Where the automation project (playwright.config.ts, docs/, tests/) lives inside the repo. Empty = the repo root."
             />
             {editError && <div role="alert" className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{editError}</div>}
             <div className="flex justify-end gap-2 pt-2">

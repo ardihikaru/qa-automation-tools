@@ -78,16 +78,20 @@ func runnableSpec(p string) bool {
 type caseRow struct {
 	Scenario  string
 	StoryCode string
+	Level     string
 	SpecPaths []string
 }
+
+// levelMobile is a mobile (Android/Appium) case: listed and counted, never run or automated here.
+const levelMobile = "MOB"
 
 func (r *Router) loadCase(ctx context.Context, d *db.DB, pid int, code string) (*caseRow, error) {
 	var c caseRow
 	var scen sql.NullString
 	var spec []byte
 	var removed bool
-	err := d.QueryRow(ctx, `SELECT scenario, COALESCE(story_code, ''), spec_paths, removed_at IS NOT NULL FROM kb_test_cases WHERE product_id = ? AND code = ?`,
-		pid, code).Scan(&scen, &c.StoryCode, &spec, &removed)
+	err := d.QueryRow(ctx, `SELECT scenario, COALESCE(story_code, ''), level, spec_paths, removed_at IS NOT NULL FROM kb_test_cases WHERE product_id = ? AND code = ?`,
+		pid, code).Scan(&scen, &c.StoryCode, &c.Level, &spec, &removed)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && removed) {
 		return nil, nil
 	}
@@ -100,15 +104,25 @@ func (r *Router) loadCase(ctx context.Context, d *db.DB, pid int, code string) (
 }
 
 type automationRepo struct {
-	ID            int
-	RootDir       string
+	ID      int
+	RepoURL string
+	RootDir string // the git checkout (fetch, worktrees, push)
+	// SubDir is the automation project inside the checkout (a monorepo; "" = RootDir). Spec paths,
+	// the catalog and npm/Playwright are relative to it.
+	SubDir        string
 	DefaultBranch string
 }
+
+// ProjectDir is the automation project's directory in the pool (RootDir joined with SubDir).
+func (a *automationRepo) ProjectDir() string { return repopool.ProjectDir(a.RootDir, a.SubDir) }
+
+// errPRNeedsGitHub is the refusal of a flow that opens a pull request on a repo elsewhere.
+const errPRNeedsGitHub = "automation PRs need a GitHub repository; this automation repo is on another git host (run still works)"
 
 func loadAutomationRepo(ctx context.Context, d *db.DB, pid int) (*automationRepo, error) {
 	var a automationRepo
 	var legacy string
-	err := d.QueryRow(ctx, `SELECT r.id, r.root_dir, p.branch FROM product_repos r JOIN products p ON p.id = r.product_id WHERE r.product_id = ? AND r.is_automation = 1`, pid).Scan(&a.ID, &a.RootDir, &legacy)
+	err := d.QueryRow(ctx, `SELECT r.id, r.repo_url, r.root_dir, r.sub_dir, p.branch FROM product_repos r JOIN products p ON p.id = r.product_id WHERE r.product_id = ? AND r.is_automation = 1`, pid).Scan(&a.ID, &a.RepoURL, &a.RootDir, &a.SubDir, &legacy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -199,7 +213,7 @@ type caseEnqueueIn struct {
 // caseErr is a refusal, typed so a non-HTTP caller (the epic driver) can act on it.
 type caseErr struct {
 	Status     int
-	Code       string // unconfigured | draining | no_repo | not_found | has_spec | no_spec | case_active | batch_not_running | bad_spec | internal
+	Code       string // unconfigured | draining | no_repo | not_found | not_runnable | not_github | has_spec | no_spec | case_active | batch_not_running | bad_spec | internal
 	Msg        string
 	RetryAfter bool
 }
@@ -237,6 +251,9 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 	if c == nil {
 		return refuse(http.StatusNotFound, "not_found", "not found")
 	}
+	if c.Level == levelMobile {
+		return refuse(http.StatusConflict, "not_runnable", "MOB (mobile) cases are listed only; the executor has no device")
+	}
 	repo, err := loadAutomationRepo(ctx, d, pid)
 	if err != nil {
 		log.Printf("case automation: load repo: %v", err)
@@ -252,6 +269,8 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		return refuse(http.StatusConflict, "no_spec", "the case has no automation spec to update")
 	case repo == nil:
 		return refuse(http.StatusConflict, "no_repo", "the product has no automation repo")
+	case action != "run" && !repopool.IsGitHub(repo.RepoURL):
+		return refuse(http.StatusConflict, "not_github", errPRNeedsGitHub)
 	}
 	payload := map[string]interface{}{"product_id": pid, "case_code": code, "triggered_by": in.TriggeredBy}
 	jobType := "case_run"
@@ -266,7 +285,8 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		}
 	}
 	if action == "run" {
-		abs, err := r.repoPool.ResolveDir(repo.RootDir)
+		// The executor runs npm ci / playwright in the automation project (sub_dir of a monorepo).
+		abs, err := r.repoPool.ResolveDir(repo.ProjectDir())
 		if err != nil {
 			return refuse(http.StatusConflict, "no_repo", "the automation repo is not available in the pool")
 		}
@@ -664,7 +684,7 @@ func (r *Router) newMachine(d *db.DB, jobID string, pid int, repo *automationRep
 	m := caseauto.NewMachine(
 		&poolRepo{r: r, d: d, repo: repo},
 		r.aiService,
-		&executorRunner{r: r, jobID: jobID, pid: pid},
+		&executorRunner{r: r, jobID: jobID, pid: pid, subDir: repo.SubDir},
 		&caseauto.ApprovalStore{DB: d},
 		&caseauto.EventStore{DB: d, Redact: r.caseAuto.redact},
 		jobState{r},
@@ -672,7 +692,7 @@ func (r *Router) newMachine(d *db.DB, jobID string, pid int, repo *automationRep
 		r.caseAuto.redact,
 	)
 	if r.repoPool != nil {
-		m.AutoMerge = r.newSpecAutoMerger(d, jobID, repo.ID) // GAOS_RELEASE_B.md §4
+		m.AutoMerge = r.newSpecAutoMerger(d, jobID, repo.ID, repo.SubDir) // GAOS_RELEASE_B.md §4
 	}
 	return m
 }
@@ -763,7 +783,7 @@ func (p *poolRepo) Prepare(ctx context.Context, job caseauto.Job) (caseauto.Work
 	if err != nil {
 		return caseauto.Workspace{}, err
 	}
-	if _, err := pool.LinkNodeModules(p.repo.RootDir, wt); err != nil {
+	if _, err := pool.LinkNodeModulesSub(p.repo.RootDir, p.repo.SubDir, wt); err != nil {
 		return caseauto.Workspace{}, err
 	}
 	return caseauto.Workspace{Dir: wt, Branch: job.Branch, Base: job.DefaultBranch}, nil
@@ -775,6 +795,24 @@ func (p *poolRepo) Open(_ context.Context, job caseauto.Job) (caseauto.Workspace
 		return caseauto.Workspace{}, err
 	}
 	return caseauto.Workspace{Dir: wt, Branch: job.Branch, Base: job.DefaultBranch}, nil
+}
+
+// project is ws narrowed to the automation project (the repo's sub_dir inside the worktree): spec
+// and policy paths the machine passes are relative to it. Git operations keep ws itself.
+func (p *poolRepo) project(ws caseauto.Workspace) caseauto.Workspace {
+	if p.repo == nil || p.repo.SubDir == "" {
+		return ws
+	}
+	ws.Dir = filepath.Join(ws.Dir, filepath.FromSlash(p.repo.SubDir))
+	return ws
+}
+
+// repoPath turns a project-relative path into a path relative to the worktree root (for git).
+func (p *poolRepo) repoPath(rel string) string {
+	if p.repo == nil || p.repo.SubDir == "" {
+		return rel
+	}
+	return p.repo.SubDir + "/" + rel
 }
 
 var safeRelRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
@@ -808,7 +846,7 @@ func confined(ws caseauto.Workspace, rel string) (string, error) {
 }
 
 func (p *poolRepo) ReadFile(ws caseauto.Workspace, rel string) ([]byte, error) {
-	abs, err := confined(ws, rel)
+	abs, err := confined(p.project(ws), rel)
 	if err != nil {
 		return nil, err
 	}
@@ -820,6 +858,7 @@ func (p *poolRepo) ReadFile(ws caseauto.Workspace, rel string) ([]byte, error) {
 }
 
 func (p *poolRepo) ListSpecs(ws caseauto.Workspace) ([]string, error) {
+	ws = p.project(ws)
 	var out []string
 	for _, base := range []string{"tests/web", "tests/api/rest"} {
 		root := filepath.Join(ws.Dir, filepath.FromSlash(base))
@@ -846,6 +885,7 @@ func (p *poolRepo) WriteFile(ws caseauto.Workspace, rel string, data []byte) err
 	if !runnableSpec(rel) || !strings.Contains(rel, "/") {
 		return errors.New("refusing to write outside tests/web or tests/api/rest")
 	}
+	ws = p.project(ws)
 	abs, err := confined(ws, rel)
 	if err != nil {
 		return err
@@ -868,11 +908,11 @@ func (p *poolRepo) WriteFile(ws caseauto.Workspace, rel string, data []byte) err
 }
 
 func (p *poolRepo) DiffStat(ctx context.Context, ws caseauto.Workspace, rel string) (string, error) {
-	return p.r.repoPool.DiffStat(ctx, ws.Dir, []string{rel})
+	return p.r.repoPool.DiffStat(ctx, ws.Dir, []string{p.repoPath(rel)})
 }
 
 func (p *poolRepo) Commit(ctx context.Context, ws caseauto.Workspace, message, rel string) error {
-	return p.r.repoPool.Commit(ctx, ws.Dir, message, []string{rel})
+	return p.r.repoPool.Commit(ctx, ws.Dir, message, []string{p.repoPath(rel)})
 }
 
 func (p *poolRepo) Push(ctx context.Context, ws caseauto.Workspace) error {
@@ -896,13 +936,18 @@ func (p *poolRepo) OpenPR(ctx context.Context, ws caseauto.Workspace, title, bod
 
 // executorRunner is caseauto.Executor over playwright-executor (case_run on the worktree).
 type executorRunner struct {
-	r     *Router
-	jobID string
-	pid   int
+	r      *Router
+	jobID  string
+	pid    int
+	subDir string // the automation project inside the worktree (a monorepo; "" = its root)
 }
 
 func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, emit func(level, step, msg string)) (caseauto.RunResult, error) {
-	hostDir, err := e.r.repoPool.HostPath(e.r.caseAuto.hostPool, req.Workspace.Dir)
+	dir := req.Workspace.Dir
+	if e.subDir != "" {
+		dir = filepath.Join(dir, filepath.FromSlash(e.subDir))
+	}
+	hostDir, err := e.r.repoPool.HostPath(e.r.caseAuto.hostPool, dir)
 	if err != nil {
 		return caseauto.RunResult{}, err
 	}
