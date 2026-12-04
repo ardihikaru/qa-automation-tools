@@ -98,6 +98,10 @@ Note: `playwright.config.ts` only configures the `list` reporter. `npm run repor
   - `impersonator`, `impersonatorPassword`, `impersonationTarget`: `E2E_IMPERSONATOR_USERNAME`, `E2E_IMPERSONATOR_PASSWORD`, `E2E_TARGET_USERNAME`. Used only by `tests/api/impersonation.spec.ts`, which is skipped when they are unset. The impersonator must have role Admin or Service, and the target should be a QA/QC user. That spec, and `tests/dashboard/impersonation.spec.ts` (the picker, banner and Return flow in the UI), log in themselves. `E2E_SCREENSHOT_DIR` saves screenshots of each step. It keeps one `impersonation_audit` row per run, by design; this is an accepted exception to the clean-up rule.
   - `tests/api/history.spec.ts` (RUN_HISTORY.md) checks that `/api/history/*` needs a session, then logs in as the impersonator and reads the builds, runs (and one run's detail) and syncs lists and their 400/404 answers. Read-only. `tests/dashboard/run-history.spec.ts` (needs `QA_USERNAME`/`QA_PASSWORD`) checks the `/qa` redirect, the nav entry, the tabs and the URL state, that every tab asks for 10 rows a page and shows a Product column (hidden on a phone, with no sideways page scroll), that the pager moves to page 2, and that a filter change goes back to page 1; with an approval waiting it opens the Answer dialog and checks that "Needs changes" without a comment is refused before any request (HISTORY_ANSWER.md; writes nothing). `history.spec.ts` also reads `/api/history/approvals` and the builds `approval=open` filter. `tests/dashboard/learning.spec.ts` answers the learning API in the browser and checks the tabs, the approval actions, and that findings and the timeline page 10 at a time.
   - `tests/api/conversations.spec.ts` (AI_CONVERSATIONS.md) checks that `/api/conversations` needs a session, then as the impersonator reads the lists and one conversation (messages for `canVerify` roles, 403 otherwise) and checks the refusals (bad `kind`, an unknown job, prune refused unless an Admin acting as itself). It never archives or prunes. `tests/dashboard/archive.spec.ts` (needs `QA_USERNAME`/`QA_PASSWORD`) opens the Archive page from the nav (the prune button is disabled for non-Admins) and the AI conversations tab.
+  - `tests/dashboard/catalog-edit.spec.ts` (CATALOG_EDITING.md, KNOWLEDGE_TRANSLATION.md) logs in as the impersonator, impersonates `E2E_TARGET_USERNAME` (a writer) and works on `QA_PRODUCT_NAME`. By default it is read-only: the local drafts panel shows a publish preview with no blocked draft, and a feature's history dialog opens. Two opt-in flags make **real writes to the product's automation repo**. The spec refuses both when `CI` is set, so never set them in CI or in a scheduled run:
+    - `E2E_CATALOG_WRITE=1`: changes `E2E_CATALOG_FEATURE` (default `A01.18`) through the UI. Its status goes to `DEV-DONE` or `IN-PROGRESS` and back, then its notes are typed in Indonesian and restored. That is four pull requests the tool merges. The catalogue file ends byte-identical, but the merged commits stay in the repo and the edits stay in the feature's history. If the run fails half-way, put the feature back yourself: open it and save its original values.
+    - `E2E_PUBLISH_EPIC=<epic>`: clicks "Publish drafts" for that epic and expects a new `pr_open` publication with a `US-`/`TC-` code for every draft. The pull request is **left open** for review: merge it (the next sync re-keys the drafts) or close it (the next sync makes them drafts again). Use the epic with the fewest drafts.
+    - Video recording needs `ffmpeg`. Without it, run with a throw-away config that sets `use.video: 'off'` (see CLAUDE.md).
   - `tests/api/knowledge.spec.ts` (PRODUCT_KNOWLEDGE_SYNC.md) also logs in as the impersonator and reads the SUT knowledge base. Set `E2E_KB_SYNC_AS=<write-role username>` to impersonate that user and run one sync (adds one `kb_syncs` row, kept by design).
   - `dashboardUrl`: `QA_DASHBOARD_URL` env, default `http://localhost:3000`
   - `apiTimeout`: 10000
@@ -126,6 +130,7 @@ Note: `playwright.config.ts` only configures the `list` reporter. `npm run repor
 
 - **Writes to the backend database** (the tests are not read-only and do not clean up):
   - `POST /api/learning` inserts a `test_intent` record, and `DELETE /api/learning?id=1` deletes learning record 1 (`tests/api/learning.spec.ts`).
+- **The product's automation repo** (`tests/dashboard/catalog-edit.spec.ts`, only with `E2E_CATALOG_WRITE=1` or `E2E_PUBLISH_EPIC`, never in CI): merged catalogue pull requests, or one open drafts pull request. See the Interface.
 - **Local disk**: Playwright writes traces, screenshots and videos for failed tests to `test-results/` (ignored).
 - **Browser**: launches the system Chrome channel for dashboard specs.
 
@@ -151,6 +156,7 @@ Not covered by any spec: `/api/auth/*`.
 | `/` (redirect to /products), `/cost`, `/skills` | `navigation.spec.ts` | 5 |
 | `/cost` | `cost.spec.ts` (needs `QA_USERNAME`/`QA_PASSWORD`) | 3 |
 | `/skills` | `skills.spec.ts` | 6 |
+| `/products/:id/knowledge` (drafts panel, Modules/feature pages) | `catalog-edit.spec.ts` (needs `E2E_IMPERSONATOR_*`, `E2E_TARGET_USERNAME`; 2 read-only, 2 opt-in real writes that are refused in CI) | 4 |
 
 Not covered: `/login`, `/navigation`, `/learning` (all present in `dashboard/src/App.tsx`).
 
