@@ -51,6 +51,8 @@ type Case struct {
 	StoryCode string
 	StoryText string
 	Features  []string
+	// Level is the catalog level (WEB, E2E, API, ...): v2 takes the web path for WEB and E2E.
+	Level string
 }
 
 // Job is one create-automation run.
@@ -69,6 +71,16 @@ type Job struct {
 	// UpdateNote is set on an update (GAOS mode update): the existing spec at SpecPath is
 	// rewritten in place so that it covers this change. "" = a new spec is created.
 	UpdateNote string
+
+	// AgentVersion is payload.agent_version (CASE_AUTOMATION_AGENT.md decision 2), decided at
+	// enqueue: 2 runs the role-based machine of machine_v2.go, anything else this one.
+	AgentVersion int
+	// V2 is the v2 payload of a job being resumed (V2StateFromPayload); nil for a new job.
+	V2 *V2State
+	// ProductRepos are the names of the product's repos that are cloned and verified, and
+	// AutomationRepo the name of its automation repo (v2: Manifest.Check).
+	ProductRepos   []string
+	AutomationRepo string
 }
 
 // Workspace identifies the prepared worktree to the adapters.
@@ -132,6 +144,8 @@ type RunRequest struct {
 	CaseCode  string
 	SpecPath  string
 	Repair    int
+	// RepeatEach is case_run's repeat_each (v2: 1..3); 0 = not sent.
+	RepeatEach int
 }
 
 // RunResult is the verdict of one run.
@@ -142,6 +156,8 @@ type RunResult struct {
 	Passed  int
 	Failed  int
 	Skipped int
+	// Report is the executor's raw case_run result (v2: RepeatVerdictFromResult); nil = none.
+	Report map[string]interface{}
 }
 
 // Executor runs a spec (case_run on the worktree). emit forwards the executor's own events.
@@ -213,6 +229,14 @@ type Machine struct {
 	Poll            time.Duration // approval record poll (2 s)
 	GaosPoll        time.Duration // GAOS Inbox poll fallback (30 s)
 	ApprovalTTL     time.Duration // 72 h
+	// v2 only (machine_v2.go): the catalog renderer, the case's routes, the per-product queue
+	// and its timing (30 s, 72 h), and the per-call byte cap (MaxCallBytes).
+	Catalog         CatalogRenderer
+	Routes          RouteSource
+	Queue           ProductQueue
+	ProductWaitPoll time.Duration
+	ProductWaitMax  time.Duration
+	MaxCall         int
 	Now             func() time.Time
 	Sleep           func(ctx context.Context, d time.Duration) error
 }
@@ -220,7 +244,8 @@ type Machine struct {
 // NewMachine returns a Machine with the production defaults.
 func NewMachine(repo RepoOps, llm LLM, exec Executor, ap Approvals, ev Events, st State, inbox Inbox, red *Redactor) *Machine {
 	return &Machine{Repo: repo, LLM: llm, Exec: exec, Approvals: ap, Events: ev, State: st, Inbox: inbox, Redact: red,
-		MaxRepairs: 3, MaxChangeRounds: 2, Poll: 2 * time.Second, GaosPoll: 30 * time.Second, ApprovalTTL: 72 * time.Hour}
+		MaxRepairs: 3, MaxChangeRounds: 2, Poll: 2 * time.Second, GaosPoll: 30 * time.Second, ApprovalTTL: 72 * time.Hour,
+		ProductWaitPoll: ProductWaitPoll, ProductWaitMax: ProductWaitMax, MaxCall: MaxCallBytes}
 }
 
 func (m *Machine) now() time.Time {
@@ -283,8 +308,12 @@ type run struct {
 	runs   int // executor runs so far (the "repair" param)
 }
 
-// Run executes the whole machine for a new job.
+// Run executes the whole machine for a new job: the v2 machine (machine_v2.go) for a job
+// enqueued with agent_version 2, else v1.
 func (m *Machine) Run(ctx context.Context, job Job) (*Outcome, error) {
+	if job.AgentVersion == AgentVersion2 {
+		return m.runV2(ctx, job)
+	}
 	if !CaseCodeRe.MatchString(job.Case.Code) {
 		return nil, m.fail(ctx, job, StepPrepare, "invalid case code")
 	}
@@ -306,6 +335,9 @@ func (m *Machine) Run(ctx context.Context, job Job) (*Outcome, error) {
 // Resume continues a job whose approval was open when the backend restarted: it skips to the
 // approval step using the file already written in the worktree.
 func (m *Machine) Resume(ctx context.Context, job Job) (*Outcome, error) {
+	if job.AgentVersion == AgentVersion2 {
+		return m.resumeV2(ctx, job)
+	}
 	if job.SpecPath == "" || !(PathRe(job.Case.Code).MatchString(job.SpecPath) || job.UpdateNote != "" && UpdatePathOK(job.Case.Code, job.SpecPath)) {
 		return nil, m.fail(ctx, job, StepApproval, "cannot resume: the job has no valid spec path")
 	}
