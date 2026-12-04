@@ -39,6 +39,8 @@ import { ReleaseChip } from './ui';
 import { inputCls, selectCls } from './styles';
 import { LangToggle, TranslateHint } from './TypingLang';
 import FeaturePicker, { FeatureOption } from './FeaturePicker';
+import SearchSelect, { SelectOption } from '../../components/SearchSelect';
+import { codeNameOptions, storyOptions as storyPickerRows, withCurrent } from './pickerOptions';
 
 export type EditTarget =
   | { kind: 'module_create'; parts: { code: string; name: string }[]; partCode?: string }
@@ -303,7 +305,7 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   // Focus the first field once the form is ready, so Escape and Tab act on the dialog.
   useEffect(() => {
     if (!loaded) return;
-    formRef.current?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button[type="submit"]')?.focus();
+    formRef.current?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button[aria-haspopup]:not([disabled]), button[type="submit"]')?.focus();
   }, [loaded]);
 
   function switchLang(next: Lang) {
@@ -460,7 +462,7 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   }
 
   const statusTarget = target.kind === 'feature_status' ? target : null;
-  const knownStory = !storyCode || (storyOptions ?? []).some((s) => s.code === storyCode);
+  const storyPickerOptions = storyOptions === null ? null : withCurrent(storyPickerRows(storyOptions), storyCode);
 
   return (
     <Modal title={title} onClose={() => !saving && onClose()} widthClass={isFeatureForm || isStory || isCase ? 'max-w-2xl' : 'max-w-lg'}>
@@ -519,28 +521,25 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
               </label>
             )}
             {modulePicker && (
-              <label className="block">
-                <span className={labelCls}>Module</span>
-                <select
+              <div>
+                <span className={labelCls} aria-hidden="true">
+                  Module
+                </span>
+                <SearchSelect
+                  aria-label="Module"
+                  options={withCurrent(codeNameOptions(modulePicker), moduleCode)}
                   value={moduleCode}
-                  onChange={(e) => {
-                    setModuleCode(e.target.value);
+                  onChange={(v) => {
+                    setModuleCode(v);
                     setSub('');
                     setNewSub('');
                   }}
-                  className={`${selectCls} w-full`}
-                >
-                  <option value="">{modulePicker.length ? 'Pick a module…' : 'No modules yet'}</option>
-                  {moduleCode && !modulePicker.some((m) => m.code === moduleCode) && <option value={moduleCode}>{moduleCode}</option>}
-                  {modulePicker.map((m) => (
-                    <option key={m.code} value={m.code}>
-                      {m.code}
-                      {m.name ? ` — ${m.name.length > 70 ? `${m.name.slice(0, 70)}…` : m.name}` : ''}
-                    </option>
-                  ))}
-                </select>
+                  placeholder={modulePicker.length ? 'Pick a module…' : 'No modules yet'}
+                  searchPlaceholder="Search modules by code or name"
+                  emptyText={(q) => (q ? `No module matches “${q}”.` : 'No modules yet.')}
+                />
                 <span className={hintCls}>The feature code is the next free one of the module.</span>
-              </label>
+              </div>
             )}
             {hasName && (
               <label className="block">
@@ -600,22 +599,24 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
             )}
             {isCase && (
               <>
-                <label className="block">
-                  <span className={labelCls}>Story</span>
-                  <select value={storyCode} onChange={(e) => setStoryCode(e.target.value)} className={`${selectCls} w-full`} disabled={storyOptions === null}>
-                    {storyOptions === null && <option value={storyCode}>{storyCode || 'Loading stories…'}</option>}
-                    {storyOptions !== null && !storyCode && <option value="">Pick a story…</option>}
-                    {storyOptions !== null && !knownStory && <option value={storyCode}>{storyCode}</option>}
-                    {(storyOptions ?? []).map((s) => (
-                      <option key={s.code} value={s.code}>
-                        {s.code} — {s.text.length > 80 ? `${s.text.slice(0, 80)}…` : s.text}
-                      </option>
-                    ))}
-                  </select>
+                <div>
+                  <span className={labelCls} aria-hidden="true">
+                    Story
+                  </span>
+                  <SearchSelect
+                    aria-label="Story"
+                    options={storyPickerOptions}
+                    value={storyCode}
+                    onChange={setStoryCode}
+                    placeholder="Pick a story…"
+                    searchPlaceholder="Search stories by code or text"
+                    loadingText="Loading stories…"
+                    emptyText={(q) => (q ? `No story matches “${q}”.` : `No synced stories in epic ${epicCode || '—'}.`)}
+                  />
                   <span className={hintCls}>
                     A story of epic <span className="font-mono">{epicCode}</span> that is already in the repo.
                   </span>
-                </label>
+                </div>
                 <label className="block">
                   <span className={labelCls}>Scenario (Given / When / Then)</span>
                   <AutoGrowTextarea value={scenario} onChange={(e) => setScenario(e.target.value)} minRows={4} maxHeight={320} className={`${areaCls} font-mono`} />
@@ -720,27 +721,37 @@ interface FeatureFieldsProps {
 function FeatureFields(p: FeatureFieldsProps) {
   // A sub-module that is not in the list (e.g. removed since) still shows as the current value.
   const known = !p.sub || p.sub === NEW_SUB || p.subs.some((s) => s.en === p.sub);
+  const subOptions: SelectOption[] | null = p.subsLoading
+    ? null
+    : [
+        ...(known ? [] : [{ value: p.sub, label: p.sub, hint: 'Current value' }]),
+        ...p.subs.map((s) => ({ value: s.en, label: p.lang === 'id' && s.id !== s.en ? s.id : s.en, hint: p.lang === 'id' && s.id !== s.en ? s.en : undefined })),
+      ];
   return (
     <div className="space-y-3">
       {p.kind === 'submodule_create' && <p className="text-xs text-gray-500">A sub-module has no row of its own: it is created with its first feature.</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         {p.kind !== 'submodule_create' && (
-          <label className="block">
-            <span className={labelCls}>Sub-module</span>
-            <select value={p.sub} onChange={(e) => p.setSub(e.target.value)} className={`${selectCls} w-full`} aria-busy={p.subsLoading}>
-              <option value="">{p.subsLoading ? 'Loading sub-modules…' : 'No sub-module'}</option>
-              {!known && <option value={p.sub}>{p.sub}</option>}
-              {p.subs.map((s) => (
-                <option key={s.code} value={s.en}>
-                  {p.lang === 'id' && s.id !== s.en ? `${s.id} (${s.en})` : s.en}
-                </option>
-              ))}
-              <option value={NEW_SUB}>New sub-module…</option>
-            </select>
+          <div>
+            <span className={labelCls} aria-hidden="true">
+              Sub-module
+            </span>
+            <SearchSelect
+              aria-label="Sub-module"
+              options={subOptions}
+              value={p.sub}
+              onChange={p.setSub}
+              clearable
+              placeholder="No sub-module"
+              searchPlaceholder="Search sub-modules"
+              loadingText="Loading sub-modules…"
+              emptyText={(q) => (q ? `No sub-module matches “${q}”.` : 'No sub-modules yet.')}
+              footerOption={{ value: NEW_SUB, label: 'New sub-module…' }}
+            />
             {p.sub === NEW_SUB && (
               <input value={p.newSub} onChange={(e) => p.setNewSub(e.target.value)} maxLength={120} placeholder="New sub-module name" aria-label="New sub-module name" className={`${inputCls} w-full mt-2`} />
             )}
-          </label>
+          </div>
         )}
         <label className={`block ${p.kind === 'submodule_create' ? 'sm:col-span-2' : ''}`}>
           <span className={labelCls}>{p.kind === 'submodule_create' ? 'First feature name' : 'Feature name'}</span>

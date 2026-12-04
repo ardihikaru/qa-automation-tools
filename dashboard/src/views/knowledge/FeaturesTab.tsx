@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { FilePlus, Pencil, Search } from 'lucide-react';
 import { FeatureItem, ModuleItem, Page, listFeatures, listModules } from './api';
 import { useDebounced, useLoad } from './hooks';
 import { Empty, MachineMark, ErrorNote, Pagination, SkeletonRows, PeekButton, ReleaseChip } from './ui';
 import { inputCls, selectCls } from './styles';
+import SearchSelect from '../../components/SearchSelect';
+import { codeNameOptions, withCurrent } from './pickerOptions';
 import { Target } from './EntityPanel';
 import { CoverageRow } from './pages/kit';
 import { Paging, useClampPage, useResetOnChange } from './paging';
@@ -43,6 +45,7 @@ export default function FeaturesTab({ pid, paging, releases, refreshKey, selecte
   useResetOnChange(JSON.stringify([q, module, release, coverage, sort]), () => paging.setPage(1, true));
 
   const modules = useLoad<ModuleItem[]>(`${pid}:modules:${refreshKey}`, (s) => listModules(pid, false, s));
+  const moduleOpts = useMemo(() => (modules.data ? withCurrent(codeNameOptions(modules.data), module) : modules.error ? [] : null), [modules.data, modules.error, module]);
   const filter = { q, module, release, coverage, sort, page, page_size: size };
   const { data, loading, error, reload } = useLoad<Page<FeatureItem>>(`${pid}:${JSON.stringify(filter)}:${refreshKey}`, (s) => listFeatures(pid, filter, s));
   useClampPage(paging, data?.total);
@@ -55,14 +58,19 @@ export default function FeaturesTab({ pid, paging, releases, refreshKey, selecte
           <Search className="w-4 h-4 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search code or name" aria-label="Search features" className={`${inputCls} w-full pl-8`} />
         </label>
-        <select value={module} onChange={(e) => setModule(e.target.value)} aria-label="Module" className={`${selectCls} max-w-[18rem]`}>
-          <option value="">All modules</option>
-          {(modules.data ?? []).map((m) => (
-            <option key={m.code} value={m.code}>
-              {m.code} {m.name.length > 40 ? `${m.name.slice(0, 40)}…` : m.name}
-            </option>
-          ))}
-        </select>
+        <SearchSelect
+          aria-label="Module"
+          className="w-64 max-w-full"
+          options={moduleOpts}
+          value={module}
+          onChange={setModule}
+          clearable
+          placeholder="All modules"
+          searchPlaceholder="Search modules by code or name"
+          loadingText="Loading modules…"
+          error={modules.error ? 'Could not load the modules.' : null}
+          emptyText={(s) => (s ? `No module matches “${s}”.` : 'No modules yet.')}
+        />
         <select value={release} onChange={(e) => setRelease(e.target.value)} aria-label="Release status" className={selectCls}>
           <option value="">Any release</option>
           {releases.map((r) => (

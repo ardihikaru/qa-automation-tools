@@ -5,7 +5,7 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { ExternalLink, Loader2, Plus, Search, Workflow } from 'lucide-react';
+import { ExternalLink, Loader2, Search, Workflow } from 'lucide-react';
 import Modal from '../../components/Modal';
 import MermaidDiagram from '../../components/MermaidDiagram';
 import SubmitButton from '../../components/SubmitButton';
@@ -13,6 +13,7 @@ import AutoGrowTextarea from '../../components/AutoGrowTextarea';
 import { useAuth } from '../../auth/AuthContext';
 import { I18n, LinkedCase, Ref, StoryDetail, TestCase, entityHref, errorText, getEntityRaw, isAbort, listTestCases, putStoryDetails } from './api';
 import { useDebounced } from './hooks';
+import SearchSelect, { SelectOption } from '../../components/SearchSelect';
 import { CaseStatusChip, CodeLabel, ErrorNote } from './ui';
 import { inputCls } from './styles';
 import { LangToggle, TranslateHint } from './TypingLang';
@@ -239,6 +240,25 @@ export function CaseLinksEditor({ pid, rows, onChange, storyCode, disabled }: { 
     onChange([...rows, { code: c.code, reason: '', include: true, scenario: c.scenario, story_code: c.story_code, status: c.status }]);
   };
   const shownHits = (hits ?? []).filter((c) => !c.removed_at && (!storyCode || c.story_code !== storyCode));
+  const full = included >= MAX_LINKS;
+  // Server-side search results as picker rows: already linked ones show checked and cannot be added twice.
+  const typed = q.trim();
+  const hitOptions: SelectOption[] | null =
+    typed && (typed !== dq || searching || hits === null)
+      ? null
+      : shownHits.map((c) => {
+          const have = rows.some((r) => r.code === c.code);
+          return {
+            value: c.code,
+            code: c.code,
+            label: flat(c.scenario) || 'No scenario',
+            hint: [c.story_code ? `own story ${c.story_code}` : '', c.origin === 'local' ? 'local draft' : '', have ? 'added' : full ? `limit of ${MAX_LINKS} reached` : '']
+              .filter(Boolean)
+              .join(' · ') || undefined,
+            disabled: have || full,
+          };
+        });
+  const linked = rows.map((r) => r.code);
 
   return (
     <fieldset className="space-y-2 min-w-0" disabled={disabled}>
@@ -282,36 +302,30 @@ export function CaseLinksEditor({ pid, rows, onChange, storyCode, disabled }: { 
         </ul>
       )}
       {included >= MAX_LINKS && <p className="text-xs text-amber-700">At most {MAX_LINKS} linked test cases.</p>}
-      <div className="space-y-1">
-        <label className="relative block">
-          <Search className="w-4 h-4 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search existing test cases by code or scenario" aria-label="Search existing test cases to link" className={`${inputCls} w-full pl-8`} />
-          {searching && <Loader2 className="w-4 h-4 text-gray-400 absolute right-2.5 top-1/2 -translate-y-1/2 motion-safe:animate-spin" aria-hidden="true" />}
-        </label>
-        {searchError && <p className="text-xs text-red-700">{searchError}</p>}
-        {hits && shownHits.length === 0 && !searching && <p className="text-xs text-gray-500">No test case matches “{dq}”.</p>}
-        {shownHits.length > 0 && (
-          <ul className="rounded-lg border border-gray-200 bg-white divide-y divide-gray-100 max-h-64 overflow-y-auto" aria-label="Search results">
-            {shownHits.map((c) => {
-              const have = rows.some((r) => r.code === c.code);
-              return (
-                <li key={c.code} className="flex items-start gap-2 px-3 py-1.5 min-w-0">
-                  <span className="flex-1 min-w-0">
-                    <span className="flex flex-wrap items-center gap-2">
-                      <CodeLabel code={c.code} origin={c.origin} removed={false} />
-                      {c.story_code && <span className="text-xs text-gray-500 font-mono">{c.story_code}</span>}
-                    </span>
-                    <span className="block text-sm text-gray-700 line-clamp-2 break-words">{flat(c.scenario)}</span>
-                  </span>
-                  <button type="button" className="btn btn-secondary text-xs px-2 py-1 min-h-8 inline-flex items-center gap-1 shrink-0" disabled={have || included >= MAX_LINKS} onClick={() => add(c)}>
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" /> {have ? 'Added' : 'Add'}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+      <SearchSelect
+        multiple
+        aria-label="Add existing test cases"
+        options={hitOptions}
+        value={linked}
+        onChange={(next) => {
+          const code = next.find((c) => !linked.includes(c));
+          const hit = code ? shownHits.find((c) => c.code === code) : undefined;
+          if (hit) add(hit);
+        }}
+        onQuery={setQ}
+        disabled={disabled}
+        error={searchError}
+        placeholder="Search existing test cases to link"
+        trigger={
+          <span className="inline-flex items-center gap-2 min-w-0 text-gray-500">
+            <Search className="w-4 h-4 shrink-0 text-gray-400" aria-hidden="true" />
+            <span className="truncate">Search existing test cases to link</span>
+          </span>
+        }
+        searchPlaceholder="Code or words of a scenario"
+        loadingText="Searching…"
+        emptyText={(s) => (s ? `No test case matches “${s}”.` : 'Type a code or words of a scenario; Enter adds the highlighted case.')}
+      />
     </fieldset>
   );
 }
