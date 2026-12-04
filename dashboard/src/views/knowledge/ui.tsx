@@ -249,14 +249,24 @@ export function ProblemsList({ problems }: { problems: Problems | null | undefin
 }
 
 /** A disclosure with a rotating caret (transform only). */
-export function Disclosure({ summary, children, defaultOpen = false }: { summary: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
+export function Disclosure({ summary, children, defaultOpen = false, extra }: { summary: ReactNode; children: ReactNode; defaultOpen?: boolean; extra?: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen);
+  const button = (
+    <button type="button" className="inline-flex items-center gap-1 text-sm font-medium text-gray-800 min-h-8" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <ChevronRight className={`w-4 h-4 text-gray-500 kb-caret ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
+      {summary}
+    </button>
+  );
   return (
     <div>
-      <button type="button" className="inline-flex items-center gap-1 text-sm font-medium text-gray-800 min-h-8" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <ChevronRight className={`w-4 h-4 text-gray-500 kb-caret ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
-        {summary}
-      </button>
+      {extra ? (
+        <div className="flex items-center gap-1">
+          {button}
+          {extra}
+        </div>
+      ) : (
+        button
+      )}
       {open && <div className="mt-2">{children}</div>}
     </div>
   );

@@ -24,7 +24,7 @@ var translatable = map[string][]string{
 	TypeSubmodule: {"name"},
 	TypeFeature:   {"name", "notes"},
 	TypeEpic:      {"title", "area"},
-	TypeStory:     {"text"},
+	TypeStory:     {"text", "description"},
 	TypeTestCase:  {"scenario"},
 }
 
@@ -108,6 +108,9 @@ WHERE product_id = ? AND entity_type = ? AND lang = ? AND code IN (`+inList(len(
 			key := keyOf(f)
 			if key == "" {
 				continue
+			}
+			if _, present := it[key]; !present {
+				continue // not part of this item (a story's description is only on its own page)
 			}
 			r, ok := byKey[code+"\x00"+f]
 			if !ok {

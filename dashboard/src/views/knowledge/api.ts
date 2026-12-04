@@ -273,8 +273,21 @@ export type FeatureDetail = WithCov<Feature> & {
   first_sync?: SyncRef | null;
 };
 export type EpicDetail = WithCov<Epic> & { stories: WithCov<Story>[]; test_cases: Ref[] };
-export type StoryDetail = WithCov<Story> & { epic: Ref[]; features: WithCov<Ref>[]; test_cases: TestCase[]; feature_codes: string[] };
-export type TestCaseDetail = TestCase & { epic: Ref[]; story: Ref[]; features: WithCov<Ref>[] };
+/** A test case linked to a story besides its own one (KNOWLEDGE_AUTHORING.md), with why. */
+export type LinkedCase = TestCase & { link_reason?: string };
+export type StoryDetail = WithCov<Story> & {
+  epic: Ref[];
+  features: WithCov<Ref>[];
+  test_cases: TestCase[];
+  feature_codes: string[];
+  /** "How it works": free text kept only in the QA tool ('' when none; absent on older servers). */
+  description?: string;
+  /** Mermaid source of the testing flow ('' when none). */
+  flow_mermaid?: string;
+  /** Existing cases of other stories this story also covers. */
+  linked_cases?: LinkedCase[];
+};
+export type TestCaseDetail = TestCase & { epic: Ref[]; story: Ref[]; features: WithCov<Ref>[]; linked_from_stories?: Ref[] };
 
 /** GET knowledge/modules item. */
 export type ModuleItem = Module & { coverage: Coverage; features: number; submodules: number };
@@ -997,9 +1010,25 @@ export const publishDrafts = (pid: number, epicCode: string) =>
 /** Release statuses of a feature row (also `summary.enums.release`). */
 export const RELEASE_STATUSES = ['PROD', 'DEV-DONE', 'IN-PROGRESS', 'NOT-STARTED', 'UNKNOWN'];
 
-export type CatalogEditKind = 'module_create' | 'module_update' | 'submodule_create' | 'submodule_update' | 'feature_create' | 'feature_update' | 'feature_status';
+export type CatalogEditKind =
+  | 'module_create'
+  | 'module_update'
+  | 'submodule_create'
+  | 'submodule_update'
+  | 'feature_create'
+  | 'feature_update'
+  | 'feature_status'
+  | 'story_update'
+  | 'test_case_update';
 export type CatalogEditState = 'queued' | 'running' | 'merged' | 'failed';
-export type CatalogEntityType = 'module' | 'submodule' | 'feature';
+export type CatalogEntityType = 'module' | 'submodule' | 'feature' | 'story' | 'test_case';
+
+/** Test case enums of the catalogue (mirror knowledge validateCase); `summary.enums` wins when loaded. */
+export const CASE_POLARITIES = ['+', '-'];
+export const CASE_LEVELS = ['API', 'GQL', 'WEB', 'E2E', 'MOB'];
+export const CASE_PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+export const CASE_STATUSES = ['planned', 'automated', 'blocked', 'manual-only', 'wont'];
+export const REASON_CATEGORIES = ['defect', 'not-needed', 'blocked', 'unsafe', 'manual-only', 'deferred', 'other'];
 
 /** The feature cells of a create or update; the server sets the status dates (WIB). */
 export interface CatalogFeatureInput {
@@ -1013,6 +1042,23 @@ export interface CatalogFeatureInput {
   evidence?: string;
   notes?: string;
 }
+/** story_update: the story bullet's text and feature links. */
+export interface CatalogStoryInput {
+  text: string;
+  feature_codes: string[];
+}
+/** test_case_update: every cell of the case row. */
+export interface CatalogCaseInput {
+  story_code: string;
+  scenario: string;
+  polarity: string;
+  level: string;
+  priority: string;
+  status: string;
+  spec_paths: string[];
+  reason_category: string;
+  reason_detail: string;
+}
 export interface CatalogEditInput {
   kind: CatalogEditKind;
   part_code?: string;
@@ -1020,6 +1066,8 @@ export interface CatalogEditInput {
   code?: string;
   name?: string;
   feature?: CatalogFeatureInput;
+  story?: CatalogStoryInput;
+  test_case?: CatalogCaseInput;
   lang?: 'en' | 'id';
 }
 export interface CatalogEdit {
@@ -1074,3 +1122,68 @@ export const getEntityHistory = (pid: number, type: CatalogEntityType, code: str
  */
 export const getEntityRaw = <T extends EntityDetail = EntityDetail>(pid: number, type: EntityType, code: string, signal?: AbortSignal) =>
   api<T>(`${kb(pid)}/${TYPE_PATH[type]}/${enc(code)}?lang=id`, { signal });
+
+// ---- story authoring (KNOWLEDGE_AUTHORING.md): AI composer, description, flow and case links ----
+
+export interface StoryLink {
+  code: string;
+  reason: string;
+}
+/** An existing case the AI proposes to reuse; it keeps its own story. */
+export interface ComposeLinkedCase extends StoryLink {
+  story_code?: string;
+  scenario?: string;
+  status?: string;
+}
+export interface ComposeNewCase {
+  scenario: string;
+  polarity: string;
+  level: string;
+  priority: string;
+  reason?: string;
+}
+export interface ComposeRequest {
+  lang: 'en' | 'id';
+  epic_code: string;
+  text: string;
+  feature_codes: string[];
+}
+/** The proposal: nothing is saved yet. */
+export interface ComposeProposal {
+  story_text: string;
+  description: string;
+  flow_mermaid: string;
+  linked_cases: ComposeLinkedCase[];
+  new_cases: ComposeNewCase[];
+  /** How many existing cases the AI looked at. */
+  candidates: number;
+}
+export interface ComposeSubmitBody {
+  epic_code: string;
+  text: string;
+  feature_codes: string[];
+  description: string;
+  flow_mermaid: string;
+  links: StoryLink[];
+  new_cases: Omit<ComposeNewCase, 'reason'>[];
+}
+export interface StoryDetailsBody {
+  lang: 'en' | 'id';
+  description: string;
+  flow_mermaid: string;
+  links: StoryLink[];
+}
+
+/** Can take minutes (claude-v3 via ai-manager); pass a signal so the user can cancel. */
+export const composeStory = (pid: number, body: ComposeRequest, signal?: AbortSignal) =>
+  api<ComposeProposal>(`${kb(pid)}/stories/compose`, json('POST', body, signal)).then((r) => ({
+    story_text: r?.story_text ?? '',
+    description: r?.description ?? '',
+    flow_mermaid: r?.flow_mermaid ?? '',
+    linked_cases: r?.linked_cases ?? [],
+    new_cases: r?.new_cases ?? [],
+    candidates: r?.candidates ?? 0,
+  }));
+/** Creates the story draft (code `L-S…`), its new case drafts and the links; 201 with the story. */
+export const submitComposedStory = (pid: number, body: ComposeSubmitBody) => api<StoryDetail>(`${kb(pid)}/stories/compose/submit`, json('POST', body));
+export const putStoryDetails = (pid: number, code: string, body: StoryDetailsBody) => api<StoryDetail>(`${kb(pid)}/stories/${enc(code)}/details`, json('PUT', body));

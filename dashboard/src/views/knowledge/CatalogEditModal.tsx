@@ -1,39 +1,56 @@
-// Create or edit a module, sub-module or feature row of the catalogue, or change a feature's
-// release status (docs/designs/CATALOG_EDITING.md). The change becomes one PR that the server
-// merges at once and then syncs; after submit the dialog follows the edit until it settles.
+// Create or edit a module, sub-module or feature row of the catalogue, change a feature's release
+// status, or edit a synced story or test case (docs/designs/CATALOG_EDITING.md,
+// KNOWLEDGE_AUTHORING.md). The change becomes one PR that the server merges at once and then
+// syncs; after submit the dialog follows the edit until it settles.
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, Circle, ExternalLink, GitPullRequest, Loader2, X } from 'lucide-react';
 import Modal from '../../components/Modal';
 import SubmitButton from '../../components/SubmitButton';
+import AutoGrowTextarea from '../../components/AutoGrowTextarea';
 import { useAuth } from '../../auth/AuthContext';
 import {
+  CASE_LEVELS,
+  CASE_POLARITIES,
+  CASE_PRIORITIES,
+  CASE_STATUSES,
   CatalogEdit,
   CatalogEditInput,
   CatalogEditKind,
   FeatureDetail,
   I18n,
   ModuleDetail,
+  NEEDS_REASON,
+  REASON_CATEGORIES,
   RELEASE_STATUSES,
+  StoryDetail,
   SubmoduleDetail,
+  TestCaseDetail,
   createCatalogEdit,
   errorText,
   getCatalogEdit,
   getEntityRaw,
+  getTree,
   isAbort,
+  listStories,
 } from './api';
 import { jobHref } from './CaseAutomation';
 import { ReleaseChip } from './ui';
 import { inputCls, selectCls } from './styles';
+import { LangToggle, TranslateHint } from './TypingLang';
+import FeaturePicker, { FeatureOption } from './FeaturePicker';
 
 export type EditTarget =
   | { kind: 'module_create'; parts: { code: string; name: string }[]; partCode?: string }
   | { kind: 'module_update'; code: string }
   | { kind: 'submodule_create'; moduleCode: string }
   | { kind: 'submodule_update'; code: string }
-  | { kind: 'feature_create'; moduleCode: string; submoduleCode?: string | null }
+  /** With `modules` (active modules) the dialog starts with a module picker; `moduleCode` preselects one. */
+  | { kind: 'feature_create'; moduleCode?: string; submoduleCode?: string | null; modules?: { code: string; name: string }[] }
   | { kind: 'feature_update'; code: string }
-  | { kind: 'feature_status'; code: string; from: string; to: string };
+  | { kind: 'feature_status'; code: string; from: string; to: string }
+  | { kind: 'story_update'; code: string }
+  | { kind: 'test_case_update'; code: string };
 
 interface Props {
   pid: number;
@@ -45,15 +62,19 @@ interface Props {
 
 type Lang = 'en' | 'id';
 /** Text fields that have an Indonesian translation (mirrors knowledge `translatable`). */
-type TextKey = 'name' | 'fname' | 'notes';
+type TextKey = 'name' | 'fname' | 'notes' | 'text' | 'scenario';
 type Base = Record<Lang, Record<TextKey, string>>;
 
 const labelCls = 'block text-sm font-medium text-gray-700 mb-1';
 const hintCls = 'block text-xs text-gray-500 mt-1';
+const areaCls = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent';
 const NEW_SUB = '\u0000new';
 const MONTH = '\\d{4}-(0[1-9]|1[0-2])';
 const DEV_PERIOD_RE = new RegExp(`^${MONTH}(\\.\\.${MONTH})?$`);
 const PROD_SINCE_RE = new RegExp(`^(${MONTH}(\\.\\.${MONTH})?|<${MONTH}|\\?)$`);
+const FEATURE_RE = /^[A-D]\d{2}\.\d{2,3}(?:\.\d{2})?$/;
+const STORY_ID_RE = /^US-[A-Z]{1,40}-\d{2}$/;
+const MAX_TEXT_BYTES = 60000;
 const POLL_MS = 3000;
 const SETTLE_MS = 10_000;
 
@@ -65,12 +86,26 @@ const TITLES: Record<CatalogEditKind, string> = {
   feature_create: 'New feature',
   feature_update: 'Edit feature',
   feature_status: 'Change release status',
+  story_update: 'Edit story',
+  test_case_update: 'Edit test case',
 };
+
+const emptyBase = (): Base => ({
+  en: { name: '', fname: '', notes: '', text: '', scenario: '' },
+  id: { name: '', fname: '', notes: '', text: '', scenario: '' },
+});
 
 const i18nText = (i: I18n | undefined, f: string) => {
   const x = i?.fields?.[f];
   return x?.text && x.state !== 'missing' ? x.text : '';
 };
+
+const bytes = (s: string) => new TextEncoder().encode(s).length;
+const lines = (s: string) =>
+  s
+    .split('\n')
+    .map((x) => x.trim())
+    .filter(Boolean);
 
 /** One catalogue cell: one line, no pipe, at most `max` characters. Returns a problem or null. */
 function cellProblem(label: string, v: string, required: boolean, max: number): string | null {
@@ -82,12 +117,25 @@ function cellProblem(label: string, v: string, required: boolean, max: number): 
   return null;
 }
 
+/** Active features of the tree, for the story form. */
+async function activeFeatures(pid: number, signal: AbortSignal): Promise<FeatureOption[]> {
+  const t = await getTree(pid, false, signal);
+  return t.parts
+    .flatMap((p) => p.modules.flatMap((m) => [...m.features_without_submodule, ...m.submodules.flatMap((s) => s.features)]))
+    .filter((f) => !f.removed_at)
+    .map((f) => ({ code: f.code, name: f.name }));
+}
+
 export default function CatalogEditModal({ pid, target, onClose, onDone }: Props) {
   const { language } = useAuth();
   const kind = target.kind;
   const isFeatureForm = kind === 'feature_create' || kind === 'feature_update' || kind === 'submodule_create';
+  const isStory = kind === 'story_update';
+  const isCase = kind === 'test_case_update';
   const hasName = kind === 'module_create' || kind === 'module_update' || kind === 'submodule_create' || kind === 'submodule_update';
-  const needsLoad = kind === 'module_update' || kind === 'submodule_update' || kind === 'feature_create' || kind === 'feature_update';
+  const needsLoad = kind === 'module_update' || kind === 'submodule_update' || kind === 'feature_update' || isStory || isCase;
+  const wantsSubs = kind === 'feature_create' || kind === 'feature_update';
+  const modulePicker = target.kind === 'feature_create' && target.modules ? target.modules : null;
 
   const [lang, setLang] = useState<Lang>(language);
   const [base, setBase] = useState<Base | null>(null);
@@ -96,9 +144,10 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   const [loaded, setLoaded] = useState(!needsLoad);
 
   const [partCode, setPartCode] = useState(target.kind === 'module_create' ? target.partCode ?? target.parts[0]?.code ?? 'A' : '');
-  const [moduleCode, setModuleCode] = useState(target.kind === 'feature_create' || target.kind === 'submodule_create' ? target.moduleCode : '');
+  const [moduleCode, setModuleCode] = useState(target.kind === 'feature_create' || target.kind === 'submodule_create' ? target.moduleCode ?? '' : '');
   const [name, setName] = useState('');
   const [subs, setSubs] = useState<{ code: string; en: string; id: string }[]>([]);
+  const [subsState, setSubsState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [sub, setSub] = useState('');
   const [newSub, setNewSub] = useState('');
   const [fname, setFname] = useState('');
@@ -109,6 +158,23 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   const [devPeriod, setDevPeriod] = useState('');
   const [evidence, setEvidence] = useState('');
   const [notes, setNotes] = useState('');
+
+  // story_update
+  const [text, setText] = useState('');
+  const [featureCodes, setFeatureCodes] = useState<string[]>([]);
+  const [features, setFeatures] = useState<FeatureOption[] | null>(null);
+  // test_case_update
+  const [epicCode, setEpicCode] = useState('');
+  const [storyCode, setStoryCode] = useState('');
+  const [storyOptions, setStoryOptions] = useState<{ code: string; text: string }[] | null>(null);
+  const [scenario, setScenario] = useState('');
+  const [polarity, setPolarity] = useState('+');
+  const [level, setLevel] = useState('WEB');
+  const [priority, setPriority] = useState('P2');
+  const [caseStatus, setCaseStatus] = useState('planned');
+  const [specs, setSpecs] = useState('');
+  const [reasonCat, setReasonCat] = useState('');
+  const [reasonDetail, setReasonDetail] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,8 +190,7 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
     setLoadError(null);
     (async () => {
       const t = target;
-      const b: Base = { en: { name: '', fname: '', notes: '' }, id: { name: '', fname: '', notes: '' } };
-      let modCode = '';
+      const b = emptyBase();
       if (t.kind === 'module_update') {
         const m = await getEntityRaw<ModuleDetail>(pid, 'module', t.code, ac.signal);
         b.en.name = m.name;
@@ -141,7 +206,6 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
         b.id.fname = i18nText(f.i18n, 'name') || f.name;
         b.en.notes = f.notes ?? '';
         b.id.notes = i18nText(f.i18n, 'notes') || (f.notes ?? '');
-        modCode = f.module_code;
         setModuleCode(f.module_code);
         setSub(f.submodule?.[0]?.name ?? '');
         setRepoEntry(f.repo_entry ?? '');
@@ -150,20 +214,33 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
         setProdSince(f.prod_since ?? '');
         setDevPeriod(f.dev_period ?? '');
         setEvidence(f.evidence ?? '');
-      } else if (t.kind === 'feature_create') {
-        modCode = t.moduleCode;
-      }
-      if (modCode) {
-        const m = await getEntityRaw<ModuleDetail>(pid, 'module', modCode, ac.signal);
-        const list = (m.submodules ?? []).filter((s) => !s.removed_at).map((s) => ({ code: s.code, en: s.name, id: i18nText(s.i18n, 'name') || s.name }));
-        setSubs(list);
-        if (t.kind === 'feature_create' && t.submoduleCode) setSub(list.find((s) => s.code === t.submoduleCode)?.en ?? '');
+      } else if (t.kind === 'story_update') {
+        const s = await getEntityRaw<StoryDetail>(pid, 'story', t.code, ac.signal);
+        b.en.text = s.text ?? '';
+        b.id.text = i18nText(s.i18n, 'text') || (s.text ?? '');
+        setFeatureCodes(s.feature_codes ?? (s.features ?? []).map((f) => f.code));
+        setEpicCode(s.epic_code);
+      } else if (t.kind === 'test_case_update') {
+        const c = await getEntityRaw<TestCaseDetail>(pid, 'test_case', t.code, ac.signal);
+        b.en.scenario = c.scenario ?? '';
+        b.id.scenario = i18nText(c.i18n, 'scenario') || (c.scenario ?? '');
+        setEpicCode(c.epic_code);
+        setStoryCode(c.story_code ?? '');
+        setPolarity(c.polarity || '+');
+        setLevel(c.level || 'WEB');
+        setPriority(c.priority || 'P2');
+        setCaseStatus(c.status || 'planned');
+        setSpecs((c.spec_paths ?? []).join('\n'));
+        setReasonCat(c.reason_category ?? '');
+        setReasonDetail(c.reason_detail ?? '');
       }
       if (ac.signal.aborted) return;
       setBase(b);
       setName(b[lang].name);
       setFname(b[lang].fname);
       setNotes(b[lang].notes);
+      setText(b[lang].text);
+      setScenario(b[lang].scenario);
       setLoaded(true);
     })().catch((e) => {
       if (ac.signal.aborted || isAbort(e)) return;
@@ -173,6 +250,55 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
     // Loads once per target (and on retry); `lang` only picks the first prefill.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pid, loadTry]);
+
+  // Sub-modules of the chosen module (feature forms). A new module pick reloads them.
+  useEffect(() => {
+    if (!wantsSubs) return;
+    if (!moduleCode) {
+      setSubs([]);
+      setSubsState('idle');
+      return;
+    }
+    const ac = new AbortController();
+    setSubsState('loading');
+    getEntityRaw<ModuleDetail>(pid, 'module', moduleCode, ac.signal)
+      .then((m) => {
+        if (ac.signal.aborted) return;
+        const list = (m.submodules ?? []).filter((s) => !s.removed_at).map((s) => ({ code: s.code, en: s.name, id: i18nText(s.i18n, 'name') || s.name }));
+        setSubs(list);
+        setSubsState('idle');
+        if (target.kind === 'feature_create' && target.submoduleCode && moduleCode === target.moduleCode) {
+          setSub(list.find((s) => s.code === target.submoduleCode)?.en ?? '');
+        }
+      })
+      .catch((e) => {
+        if (ac.signal.aborted || isAbort(e)) return;
+        setSubsState('error');
+      });
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, moduleCode, wantsSubs, loadTry]);
+
+  // Feature options of the story form.
+  useEffect(() => {
+    if (!isStory) return;
+    const ac = new AbortController();
+    activeFeatures(pid, ac.signal)
+      .then((l) => !ac.signal.aborted && setFeatures(l))
+      .catch(() => !ac.signal.aborted && setFeatures([]));
+    return () => ac.abort();
+  }, [pid, isStory]);
+
+  // Story options of the case form: the synced stories of the case's epic (a repo case cannot
+  // point at a local draft story).
+  useEffect(() => {
+    if (!isCase || !epicCode) return;
+    const ac = new AbortController();
+    listStories(pid, { epic: epicCode, origin: 'sync', page_size: 200 }, ac.signal)
+      .then((p) => !ac.signal.aborted && setStoryOptions((p.items ?? []).filter((s) => !s.removed_at).map((s) => ({ code: s.code, text: s.text }))))
+      .catch(() => !ac.signal.aborted && setStoryOptions([]));
+    return () => ac.abort();
+  }, [pid, isCase, epicCode]);
 
   // Focus the first field once the form is ready, so Escape and Tab act on the dialog.
   useEffect(() => {
@@ -187,6 +313,8 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
       if (name === base[lang].name) setName(base[next].name);
       if (fname === base[lang].fname) setFname(base[next].fname);
       if (notes === base[lang].notes) setNotes(base[next].notes);
+      if (text === base[lang].text) setText(base[next].text);
+      if (scenario === base[lang].scenario) setScenario(base[next].scenario);
     }
     setLang(next);
   }
@@ -199,9 +327,29 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   };
 
   const subName = sub === NEW_SUB ? newSub.trim() : sub;
+  const specList = lines(specs);
+  const needsReason = NEEDS_REASON.includes(caseStatus);
 
   function problem(): string | null {
     if (kind === 'feature_status') return null;
+    if (isStory) {
+      if (!text.trim()) return 'Story text is required';
+      if (bytes(text.trim()) > MAX_TEXT_BYTES) return 'Story text is too long';
+      const bad = featureCodes.find((c) => !FEATURE_RE.test(c));
+      return bad ? `${bad} is not a feature code such as A01.02` : null;
+    }
+    if (isCase) {
+      if (!STORY_ID_RE.test(storyCode)) return 'Pick the story of this test case';
+      if (!scenario.trim()) return 'Scenario is required';
+      if (bytes(scenario.trim()) > MAX_TEXT_BYTES) return 'Scenario is too long';
+      if (specList.length > 20) return 'At most 20 spec paths';
+      if (specList.some((s) => s.length > 300)) return 'A spec path is at most 300 characters';
+      if (caseStatus === 'automated' && specList.length === 0) return 'An automated test case needs at least one spec path';
+      if (needsReason && (!reasonCat || !reasonDetail.trim())) return `Status ${caseStatus} needs a reason category and detail`;
+      if ([...reasonDetail].length > 1000) return 'Reason detail is at most 1000 characters';
+      return null;
+    }
+    if (kind === 'feature_create' && !moduleCode) return 'Pick a module';
     if (hasName) {
       const p = cellProblem(kind.startsWith('module') ? 'Module name' : 'Sub-module name', name, true, kind.startsWith('module') ? 200 : 120);
       if (p) return p;
@@ -251,6 +399,27 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
         return { kind: t.kind, code: t.code, feature: feature(), lang };
       case 'feature_status':
         return { kind: t.kind, code: t.code, feature: { status: t.to } };
+      case 'story_update':
+        return { kind: t.kind, code: t.code, story: { text: out('text', text), feature_codes: featureCodes }, lang };
+      case 'test_case_update': {
+        const automated = caseStatus === 'automated';
+        return {
+          kind: t.kind,
+          code: t.code,
+          test_case: {
+            story_code: storyCode,
+            scenario: out('scenario', scenario),
+            polarity,
+            level,
+            priority,
+            status: caseStatus,
+            spec_paths: specList,
+            reason_category: automated ? '' : reasonCat,
+            reason_detail: automated ? '' : reasonDetail.trim(),
+          },
+          lang,
+        };
+      }
     }
   }
 
@@ -274,7 +443,8 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   }
 
   const code = 'code' in target ? target.code : moduleCode;
-  const title = `${TITLES[kind]}${'code' in target ? `: ${target.code}` : moduleCode ? ` in ${moduleCode}` : ''}`;
+  const presetModule = (target.kind === 'feature_create' && !target.modules) || target.kind === 'submodule_create' ? target.moduleCode : undefined;
+  const title = `${TITLES[kind]}${'code' in target ? `: ${target.code}` : presetModule ? ` in ${presetModule}` : ''}`;
 
   if (started) {
     return (
@@ -290,9 +460,10 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   }
 
   const statusTarget = target.kind === 'feature_status' ? target : null;
+  const knownStory = !storyCode || (storyOptions ?? []).some((s) => s.code === storyCode);
 
   return (
-    <Modal title={title} onClose={() => !saving && onClose()} widthClass={isFeatureForm ? 'max-w-2xl' : 'max-w-lg'}>
+    <Modal title={title} onClose={() => !saving && onClose()} widthClass={isFeatureForm || isStory || isCase ? 'max-w-2xl' : 'max-w-lg'}>
       <form ref={formRef} onSubmit={submit} className="space-y-3" noValidate>
         {statusTarget ? (
           <p className="text-sm text-gray-700 flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -309,9 +480,10 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
           </p>
         ) : (
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <p className="text-xs text-gray-500 flex-1 min-w-[14rem]">
-              Written to the repo in English as one pull request, merged at once, then synced.
-            </p>
+            <div className="flex-1 min-w-[14rem] space-y-0.5">
+              <p className="text-xs text-gray-500">Written to the repo in English as one pull request, merged at once, then synced.</p>
+              <TranslateHint />
+            </div>
             <LangToggle value={lang} onChange={switchLang} />
           </div>
         )}
@@ -346,6 +518,30 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
                 <span className={hintCls}>The code is the next free one of the part.</span>
               </label>
             )}
+            {modulePicker && (
+              <label className="block">
+                <span className={labelCls}>Module</span>
+                <select
+                  value={moduleCode}
+                  onChange={(e) => {
+                    setModuleCode(e.target.value);
+                    setSub('');
+                    setNewSub('');
+                  }}
+                  className={`${selectCls} w-full`}
+                >
+                  <option value="">{modulePicker.length ? 'Pick a module…' : 'No modules yet'}</option>
+                  {moduleCode && !modulePicker.some((m) => m.code === moduleCode) && <option value={moduleCode}>{moduleCode}</option>}
+                  {modulePicker.map((m) => (
+                    <option key={m.code} value={m.code}>
+                      {m.code}
+                      {m.name ? ` — ${m.name.length > 70 ? `${m.name.slice(0, 70)}…` : m.name}` : ''}
+                    </option>
+                  ))}
+                </select>
+                <span className={hintCls}>The feature code is the next free one of the module.</span>
+              </label>
+            )}
             {hasName && (
               <label className="block">
                 <span className={labelCls}>{kind.startsWith('module') ? 'Module name' : 'Sub-module name'}</span>
@@ -353,30 +549,127 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
                 {kind === 'submodule_update' && <span className={hintCls}>Renames the sub-module cell in every feature row of the module, so its code changes.</span>}
               </label>
             )}
-            {isFeatureForm && (
-              <FeatureFields
-                kind={kind}
-                lang={lang}
-                subs={subs}
-                sub={sub}
-                setSub={setSub}
-                newSub={newSub}
-                setNewSub={setNewSub}
-                fname={fname}
-                setFname={setFname}
-                repoEntry={repoEntry}
-                setRepoEntry={setRepoEntry}
-                status={status}
-                setStatus={setStatus}
-                prodSince={prodSince}
-                setProdSince={setProdSince}
-                devPeriod={devPeriod}
-                setDevPeriod={setDevPeriod}
-                evidence={evidence}
-                setEvidence={setEvidence}
-                notes={notes}
-                setNotes={setNotes}
-              />
+            {isFeatureForm && (!modulePicker || moduleCode) && (
+              <>
+                {subsState === 'error' && (
+                  <p role="alert" className="text-xs text-red-700 flex flex-wrap items-center gap-2">
+                    Could not load the sub-modules of {moduleCode}.
+                    <button type="button" className="underline min-h-8" onClick={() => setLoadTry((n) => n + 1)}>
+                      Retry
+                    </button>
+                  </p>
+                )}
+                <FeatureFields
+                  kind={kind}
+                  lang={lang}
+                  subs={subs}
+                  subsLoading={subsState === 'loading'}
+                  sub={sub}
+                  setSub={setSub}
+                  newSub={newSub}
+                  setNewSub={setNewSub}
+                  fname={fname}
+                  setFname={setFname}
+                  repoEntry={repoEntry}
+                  setRepoEntry={setRepoEntry}
+                  status={status}
+                  setStatus={setStatus}
+                  prodSince={prodSince}
+                  setProdSince={setProdSince}
+                  devPeriod={devPeriod}
+                  setDevPeriod={setDevPeriod}
+                  evidence={evidence}
+                  setEvidence={setEvidence}
+                  notes={notes}
+                  setNotes={setNotes}
+                />
+              </>
+            )}
+            {isStory && (
+              <>
+                <label className="block">
+                  <span className={labelCls}>Story</span>
+                  <AutoGrowTextarea value={text} onChange={(e) => setText(e.target.value)} minRows={4} maxHeight={320} className={areaCls} placeholder="As a … I want … so that …" />
+                  <span className={hintCls}>
+                    Epic <span className="font-mono">{epicCode}</span>. Several lines are fine.
+                  </span>
+                </label>
+                <FeaturePicker features={features} value={featureCodes} onChange={setFeatureCodes} label="Linked features" />
+                {featureCodes.length === 0 && <p className="text-xs text-gray-500">Without a feature the story is written as unmapped.</p>}
+              </>
+            )}
+            {isCase && (
+              <>
+                <label className="block">
+                  <span className={labelCls}>Story</span>
+                  <select value={storyCode} onChange={(e) => setStoryCode(e.target.value)} className={`${selectCls} w-full`} disabled={storyOptions === null}>
+                    {storyOptions === null && <option value={storyCode}>{storyCode || 'Loading stories…'}</option>}
+                    {storyOptions !== null && !storyCode && <option value="">Pick a story…</option>}
+                    {storyOptions !== null && !knownStory && <option value={storyCode}>{storyCode}</option>}
+                    {(storyOptions ?? []).map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.code} — {s.text.length > 80 ? `${s.text.slice(0, 80)}…` : s.text}
+                      </option>
+                    ))}
+                  </select>
+                  <span className={hintCls}>
+                    A story of epic <span className="font-mono">{epicCode}</span> that is already in the repo.
+                  </span>
+                </label>
+                <label className="block">
+                  <span className={labelCls}>Scenario (Given / When / Then)</span>
+                  <AutoGrowTextarea value={scenario} onChange={(e) => setScenario(e.target.value)} minRows={4} maxHeight={320} className={`${areaCls} font-mono`} />
+                </label>
+                <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
+                  {(
+                    [
+                      ['Polarity', polarity, setPolarity, CASE_POLARITIES],
+                      ['Level', level, setLevel, CASE_LEVELS],
+                      ['Priority', priority, setPriority, CASE_PRIORITIES],
+                      ['Status', caseStatus, setCaseStatus, CASE_STATUSES],
+                    ] as [string, string, (v: string) => void, string[]][]
+                  ).map(([label, v, set, opts]) => (
+                    <label key={label} className="block">
+                      <span className={labelCls}>{label}</span>
+                      <select value={v} onChange={(e) => set(e.target.value)} className={`${selectCls} w-full`}>
+                        {!opts.includes(v) && <option value={v}>{v}</option>}
+                        {opts.map((o) => (
+                          <option key={o} value={o}>
+                            {o}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+                <label className="block">
+                  <span className={labelCls}>Spec paths {caseStatus === 'automated' && <span className="text-red-600">*</span>}</span>
+                  <textarea value={specs} onChange={(e) => setSpecs(e.target.value)} rows={2} className={`${areaCls} font-mono`} placeholder="tests/outreg/register.spec.ts (one per line)" />
+                  <span className={hintCls}>One per line, at most 20.</span>
+                </label>
+                {caseStatus === 'automated' ? (
+                  <p className="text-xs text-gray-500">An automated test case has no reason; any reason is cleared.</p>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-[12rem_1fr]">
+                    <label className="block">
+                      <span className={labelCls}>Reason {needsReason && <span className="text-red-600">*</span>}</span>
+                      <select value={reasonCat} onChange={(e) => setReasonCat(e.target.value)} className={`${selectCls} w-full`}>
+                        <option value="">—</option>
+                        {reasonCat && !REASON_CATEGORIES.includes(reasonCat) && <option value={reasonCat}>{reasonCat}</option>}
+                        {REASON_CATEGORIES.map((o) => (
+                          <option key={o} value={o}>
+                            {o}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className={labelCls}>Reason detail {needsReason && <span className="text-red-600">*</span>}</span>
+                      <input value={reasonDetail} onChange={(e) => setReasonDetail(e.target.value)} maxLength={1000} className={`${inputCls} w-full`} />
+                    </label>
+                  </div>
+                )}
+              </>
             )}
           </>
         )}
@@ -399,29 +692,11 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   );
 }
 
-function LangToggle({ value, onChange }: { value: Lang; onChange: (l: Lang) => void }) {
-  return (
-    <div role="group" aria-label="Language you type in" className="inline-flex rounded-lg border border-gray-200 bg-white p-0.5 shrink-0">
-      {(['en', 'id'] as const).map((l) => (
-        <button
-          key={l}
-          type="button"
-          aria-pressed={value === l}
-          title={l === 'en' ? 'Typing in English' : 'Typing in Bahasa Indonesia (converted to English for the repo)'}
-          onClick={() => onChange(l)}
-          className={`rounded-md px-2.5 min-h-8 text-xs font-medium ${value === l ? 'bg-primary-50 text-primary-800' : 'text-gray-600 hover:text-gray-900'}`}
-        >
-          {l.toUpperCase()}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 interface FeatureFieldsProps {
   kind: CatalogEditKind;
   lang: Lang;
   subs: { code: string; en: string; id: string }[];
+  subsLoading?: boolean;
   sub: string;
   setSub: (v: string) => void;
   newSub: string;
@@ -452,8 +727,8 @@ function FeatureFields(p: FeatureFieldsProps) {
         {p.kind !== 'submodule_create' && (
           <label className="block">
             <span className={labelCls}>Sub-module</span>
-            <select value={p.sub} onChange={(e) => p.setSub(e.target.value)} className={`${selectCls} w-full`}>
-              <option value="">No sub-module</option>
+            <select value={p.sub} onChange={(e) => p.setSub(e.target.value)} className={`${selectCls} w-full`} aria-busy={p.subsLoading}>
+              <option value="">{p.subsLoading ? 'Loading sub-modules…' : 'No sub-module'}</option>
               {!known && <option value={p.sub}>{p.sub}</option>}
               {p.subs.map((s) => (
                 <option key={s.code} value={s.en}>

@@ -1,5 +1,8 @@
 import { Link } from 'react-router-dom';
+import { Pencil } from 'lucide-react';
 import { Summary, TestCaseDetail, entityHref, getSummary } from '../api';
+import { EditAction, HistoryAction } from '../CatalogActions';
+import { LinkedFromStories } from '../StoryAuthoring';
 import CaseAutomation from '../CaseAutomation';
 import { useLoad } from '../hooks';
 import { Scenario } from '../EntityPanel';
@@ -17,6 +20,9 @@ export default function TestCasePage({ ctx, e }: { ctx: PageCtx; e: TestCaseDeta
   const story = e.story?.[0];
   const features = e.features ?? [];
   const { data: summary } = useLoad<Summary>(`${pid}:summary`, (sig) => getSummary(pid, sig));
+  // Synced cases are edited through an auto-merged pull request; drafts keep the draft dialog.
+  const edit = ctx.canWrite && !e.removed_at && e.origin !== 'local';
+  const linkedFrom = e.linked_from_stories ?? [];
 
   return (
     <EntityShell
@@ -29,7 +35,18 @@ export default function TestCasePage({ ctx, e }: { ctx: PageCtx; e: TestCaseDeta
         ...(e.story_code ? [{ label: e.story_code, title: story?.name ?? e.story_code, to: entityHref(pid, 'story', e.story_code) }] : []),
         { label: e.code },
       ]}
-      meta={<StatusLabel status={e.status} />}
+      meta={
+        <>
+          <StatusLabel status={e.status} />
+          {edit && (
+            <span className="inline-flex flex-wrap gap-2">
+              <EditAction pid={pid} target={{ kind: 'test_case_update', code: e.code }} label={`Edit test case ${e.code}`} text="Edit" icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={ctx.onChanged} />
+              <HistoryAction pid={pid} type="test_case" code={e.code} text="History" />
+            </span>
+          )}
+        </>
+      }
+      repoEditable={edit}
       related={<LinkedFeatures pid={pid} refs={features} />}
       details={[
         ['Epic', epic ? `${epic.code} ${epic.name}` : e.epic_code],
@@ -94,6 +111,16 @@ export default function TestCasePage({ ctx, e }: { ctx: PageCtx; e: TestCaseDeta
           <p className="text-sm text-gray-500">Not linked to a story.</p>
         )}
       </section>
+
+      {linkedFrom.length > 0 && (
+        <section aria-labelledby="kb-linked-from" className="space-y-3">
+          <SectionHead id="kb-linked-from" title="Also linked from stories" count={linkedFrom.length} />
+          <p className="text-sm text-gray-500">These stories reuse this test case; its own story stays the one above.</p>
+          <div className="rounded-lg border border-gray-200 bg-white p-1">
+            <LinkedFromStories pid={pid} refs={linkedFrom} />
+          </div>
+        </section>
+      )}
 
       <CoverageSection
         id="kb-features"

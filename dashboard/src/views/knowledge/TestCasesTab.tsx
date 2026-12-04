@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Bot, Search, StickyNote } from 'lucide-react';
+import { Bot, Pencil, Search, StickyNote } from 'lucide-react';
 import { Enums, Epic, Page, TestCase, Verification, entityHref, listTestCases, listVerifiers } from './api';
 import { VerdictIcon, useVerify } from './Verification';
 import { formatInZone, useSystemTimezone } from '../../lib/time';
@@ -12,6 +12,7 @@ import { Target } from './EntityPanel';
 import CaseAutomation from './CaseAutomation';
 import EpicAutomation from './EpicAutomation';
 import { Paging, useClampPage, useResetOnChange } from './paging';
+import { EditAction, HistoryAction } from './CatalogActions';
 
 
 interface Props {
@@ -24,6 +25,8 @@ interface Props {
   onOpen: (t: Target) => void;
   canWrite?: boolean;
   hasRepo?: boolean;
+  /** A test case edit was merged: reload. */
+  onChanged?: () => void;
 }
 
 const VERIFIED_OPTS = [
@@ -74,7 +77,7 @@ function VerifiedBy({ v, tz }: { v: Verification | null | undefined; tz: string 
 
 const flat = (s: string) => s.replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim();
 
-export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, selected, onOpen, canWrite = false, hasRepo = false }: Props) {
+export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, selected, onOpen, canWrite = false, hasRepo = false, onChanged }: Props) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
   const [level, setLevel] = useState('');
@@ -184,7 +187,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
 
       {data && data.items.length > 0 && (
         <div className={`card overflow-x-auto ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
-          <table className="w-full min-w-[96rem] table-fixed text-sm">
+          <table className={`w-full ${canWrite ? 'min-w-[101rem]' : 'min-w-[96rem]'} table-fixed text-sm`}>
             <colgroup>
               <col className="w-[11rem]" />
               <col />
@@ -196,7 +199,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
               <col className="w-[13rem]" />
               <col className="w-[4.5rem]" />
               <col className="w-[10rem]" />
-              <col className="w-[10rem]" />
+              <col className={canWrite ? 'w-[15rem]' : 'w-[10rem]'} />
               <col className="w-[3rem]" />
             </colgroup>
             <thead className="bg-gray-50 text-left text-gray-600">
@@ -262,7 +265,19 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                     <td className="px-3 py-1.5">
                       <VerifiedBy v={c.verification} tz={tz} />
                     </td>
-                    <td className="px-3 py-1.5">{canWrite && !removed && <VerifyActions pid={pid} c={c} onChanged={() => setBump((n) => n + 1)} />}</td>
+                    <td className="px-3 py-1.5">
+                      {canWrite && !removed && (
+                        <div className="flex items-center gap-1">
+                          {c.origin !== 'local' && (
+                            <>
+                              <EditAction pid={pid} target={{ kind: 'test_case_update', code: c.code }} label={`Edit test case ${c.code}`} icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={onChanged} />
+                              <HistoryAction pid={pid} type="test_case" code={c.code} />
+                            </>
+                          )}
+                          <VerifyActions pid={pid} c={c} onChanged={() => setBump((n) => n + 1)} />
+                        </div>
+                      )}
+                    </td>
                     <td className="px-1 py-1">
                       <PeekButton label={`Quick peek at test case ${c.code}`} active={selected === c.code} onClick={() => onOpen({ type: 'test_case', code: c.code })} />
                     </td>
