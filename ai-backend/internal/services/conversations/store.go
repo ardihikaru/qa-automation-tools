@@ -35,7 +35,11 @@ func (s *Store) SaveExchange(ctx context.Context, ex ai.Exchange) error {
 	sentHashes := make([]string, len(ex.Sent))
 	redacted := make([]string, len(ex.Sent))
 	for i, m := range ex.Sent {
-		redacted[i] = s.Screen.Redact(m.Content)
+		content := m.Content
+		if m.Stored != "" {
+			content = m.Stored // CASE_AUTOMATION_AGENT.md §5.3: a read_result keeps only its stub
+		}
+		redacted[i] = s.Screen.Redact(content)
 		sentHashes[i] = Hash(m.Role, redacted[i])
 	}
 	var replyRed string
@@ -80,7 +84,11 @@ func (s *Store) SaveExchange(ctx context.Context, ex ai.Exchange) error {
 			rows = append(rows, row{m.Role, DeriveKind(m.Role, m.Kind, first), Clip(redacted[i]), sentHashes[i]})
 		}
 		if ex.Err == nil {
-			rows = append(rows, row{"assistant", KindReply, Clip(replyRed), newLast[len(newLast)-1]})
+			kind := KindReply
+			if k := strings.TrimSpace(ex.ReplyKind); k != "" {
+				kind = k
+			}
+			rows = append(rows, row{"assistant", kind, Clip(replyRed), newLast[len(newLast)-1]})
 		} else {
 			msg := "error: " + clipStr(s.Screen.Redact(ex.Err.Error()), 1000)
 			rows = append(rows, row{RoleNote, KindError, msg, Hash(RoleNote, msg)})

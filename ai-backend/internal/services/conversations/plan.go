@@ -23,6 +23,12 @@ const (
 	KindRunResult = "run_result"
 	KindRebuilt   = "rebuilt"
 	KindError     = "error"
+	// CASE_AUTOMATION_AGENT.md §9: the v2 case automation roles' messages. A read_result is
+	// stored as its stub (models.Message.Stored), never with the served file content.
+	KindReadRequest = "read_request"
+	KindReadResult  = "read_result"
+	KindHandoff     = "handoff"
+	KindReview      = "review"
 )
 
 // RoleNote is the role of the store's own notes (rebuilt, error).

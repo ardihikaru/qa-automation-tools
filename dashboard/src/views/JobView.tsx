@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, Check, ExternalLink, GitBranch, GitPullRequest, MessageSquareWarning, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Ban, Check, ExternalLink, GitBranch, GitPullRequest, Hourglass, MessageSquareWarning, X } from 'lucide-react';
 import SubmitButton from '../components/SubmitButton';
 import { useToast } from '../components/Toast';
 import { usePageHeader } from '../components/pageHeader';
@@ -17,11 +17,13 @@ import {
   getJob,
   getJobEvents,
   JobInfo,
+  JobAgent,
   isAbort,
   isTerminalJob,
 } from './knowledge/api';
 import { JOB_CHIP_CLASS, jobChipStatus } from './knowledge/CaseAutomation';
 import JobConversationCard from './conversations/JobConversationCard';
+import { AgentApprovalDetails, AgentCard } from './CaseAgentPanels';
 import { answerSourceLabel } from './history/api';
 import JobHistory from './knowledge/JobHistory';
 import { formatElapsed, formatInZone, useSystemTimezone } from '../lib/time';
@@ -38,6 +40,32 @@ const LEVEL_CLASS: Record<string, string> = {
   debug: 'text-gray-500',
 };
 const STEP_CLASS = 'bg-gray-100 text-gray-700';
+/** v2 steps (CASE_AUTOMATION_AGENT.md section 7.2); v1 steps keep STEP_CLASS. */
+const V2_STEP_CLASS: Record<string, string> = {
+  context: 'bg-slate-200 text-slate-800',
+  slice: 'bg-blue-100 text-blue-800',
+  review: 'bg-violet-100 text-violet-800',
+  check: 'bg-teal-100 text-teal-800',
+  catalog: 'bg-indigo-100 text-indigo-800',
+  blocked: 'bg-red-600 text-white font-semibold',
+};
+const BLOCKED_STEP = 'blocked';
+
+/** "waiting for job <id> of this product" / "waited too long for job <id>" (decision 10): the id, else null. */
+const WAIT_RE = /^(waiting for job |waited too long for job )(\S+?)( of this product)?$/;
+
+/** The last BLOCKED reason (an error event at step blocked), or null. */
+function blockedReason(events: JobEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) if (events[i].step === BLOCKED_STEP && (events[i].level ?? '').toLowerCase() === 'error') return events[i].message ?? '';
+  return null;
+}
+
+/** The job this one queues behind, while its last event is the waiting event. */
+function waitingFor(events: JobEvent[]): string | null {
+  const last = events[events.length - 1];
+  if (!last || last.step !== 'prepare' || !last.message?.startsWith('waiting for job ')) return null;
+  return WAIT_RE.exec(last.message)?.[2] ?? null;
+}
 
 const fmtTime = (at?: string) => {
   if (!at) return '';
@@ -187,6 +215,9 @@ export default function JobView() {
   }, [meta.spec, events]);
   const report = useMemo(() => reportFrom(meta.report, events), [meta.report, events]);
   const prUrl = safeUrl(meta.pr_url);
+  const agent: JobAgent | null = meta.agent && meta.agent.version >= 2 ? meta.agent : null;
+  const blocked = useMemo(() => (agent || meta.phase === BLOCKED_STEP ? blockedReason(events) : null), [agent, meta.phase, events]);
+  const waiting = useMemo(() => (terminal ? null : waitingFor(events)), [terminal, events]);
 
   if (fatal) {
     return (
@@ -221,7 +252,12 @@ export default function JobView() {
           )}
           {meta.phase && (
             <span className="text-sm text-gray-600">
-              Phase <span className="font-mono text-gray-900">{meta.phase}</span>
+              Phase{' '}
+              {meta.phase === BLOCKED_STEP ? (
+                <span className="badge bg-red-600 text-white font-semibold">blocked</span>
+              ) : (
+                <span className="font-mono text-gray-900">{meta.phase}</span>
+              )}
             </span>
           )}
           {code && (
@@ -284,7 +320,39 @@ export default function JobView() {
         </p>
       )}
 
-      {meta.approval && <ApprovalCard jobId={id} approval={meta.approval} terminal={terminal} onAnswered={() => setPoll((n) => n + 1)} toast={toast} />}
+      {blocked !== null && (
+        <section role="alert" aria-labelledby="job-blocked" className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3" data-testid="job-blocked">
+          <h2 id="job-blocked" className="inline-flex items-center gap-2 font-semibold text-red-800">
+            <Ban className="h-4 w-4" aria-hidden="true" /> Blocked
+          </h2>
+          <p className="mt-1 text-sm text-red-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{blocked || 'A role answered BLOCKED (no reason recorded).'}</p>
+          <p className="mt-1 text-xs text-red-800">A role cannot go on without a person: fix the cause (case, manifest, page objects or prompts), then start a new job.</p>
+        </section>
+      )}
+
+      {waiting && (
+        <p role="status" className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm text-blue-900" data-testid="job-waiting">
+          <Hourglass className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            Waiting for job{' '}
+            <Link to={`/jobs/${encodeURIComponent(waiting)}`} className="font-mono text-primary-700 hover:underline">
+              {waiting}
+            </Link>{' '}
+            of this product to end (one active case agent job per product). Re-checked every 30 s.
+          </span>
+        </p>
+      )}
+
+      {meta.approval && (
+        <ApprovalCard
+          jobId={id}
+          approval={meta.approval}
+          terminal={terminal}
+          onAnswered={() => setPoll((n) => n + 1)}
+          toast={toast}
+          agent={agent}
+        />
+      )}
 
       <div className="grid gap-4 xl:grid-cols-3 items-start">
         <section aria-labelledby="job-timeline" className="card xl:col-span-2 min-w-0">
@@ -300,6 +368,8 @@ export default function JobView() {
         </section>
 
         <div className="space-y-4 min-w-0">
+          {agent && <AgentCard agent={agent} />}
+
           <section aria-labelledby="job-report" className="card">
             <div className="card-header">
               <h2 id="job-report" className="font-medium text-gray-900">
@@ -396,16 +466,23 @@ function Timeline({ events, loaded, terminal }: { events: JobEvent[]; loaded: bo
       <div ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Job events" className="max-h-[32rem] min-h-40 overflow-auto font-mono text-xs divide-y divide-gray-100">
         {!loaded && <p className="px-4 py-6 text-sm text-gray-500 font-sans">Loading events…</p>}
         {loaded && events.length === 0 && <p className="px-4 py-6 text-sm text-gray-500 font-sans">{terminal ? 'No events were recorded.' : 'Waiting for the first event…'}</p>}
-        {events.map((e) => (
-          <div key={e.seq} className={`flex items-start gap-2 px-3 py-1.5 ${LEVEL_CLASS[(e.level ?? 'info').toLowerCase()] ?? ''}`}>
-            <time className="shrink-0 text-gray-400 tabular-nums" dateTime={e.at}>
-              {fmtTime(e.at)}
-            </time>
-            {e.level && ['error', 'warn', 'warning'].includes(e.level.toLowerCase()) && <span className="shrink-0 font-semibold uppercase">{e.level}</span>}
-            {e.step && <span className={`shrink-0 rounded px-1.5 py-px ${STEP_CLASS}`}>{e.step}</span>}
-            <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{e.message}</span>
-          </div>
-        ))}
+        {events.map((e) => {
+          const isBlocked = e.step === BLOCKED_STEP;
+          return (
+            <div
+              key={e.seq}
+              data-step={e.step}
+              className={`flex items-start gap-2 px-3 py-1.5 ${LEVEL_CLASS[(e.level ?? 'info').toLowerCase()] ?? ''} ${isBlocked ? 'border-l-4 border-l-red-600 bg-red-100 font-semibold text-red-900' : ''}`}
+            >
+              <time className="shrink-0 text-gray-400 tabular-nums" dateTime={e.at}>
+                {fmtTime(e.at)}
+              </time>
+              {!isBlocked && e.level && ['error', 'warn', 'warning'].includes(e.level.toLowerCase()) && <span className="shrink-0 font-semibold uppercase">{e.level}</span>}
+              {e.step && <span className={`shrink-0 rounded px-1.5 py-px ${V2_STEP_CLASS[e.step] ?? STEP_CLASS}`}>{e.step}</span>}
+              <EventMessage e={e} />
+            </div>
+          );
+        })}
       </div>
       {!pinned && (
         <button
@@ -421,6 +498,21 @@ function Timeline({ events, loaded, terminal }: { events: JobEvent[]; loaded: bo
   );
 }
 
+/** An event's text; the job id of a waiting event is a link to that job. */
+function EventMessage({ e }: { e: JobEvent }) {
+  const m = e.step === 'prepare' && e.message ? WAIT_RE.exec(e.message) : null;
+  if (!m) return <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{e.message}</span>;
+  return (
+    <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+      {m[1]}
+      <Link to={`/jobs/${encodeURIComponent(m[2])}`} className="text-primary-700 underline hover:no-underline">
+        {m[2]}
+      </Link>
+      {m[3] ?? ''}
+    </span>
+  );
+}
+
 const OPEN_APPROVAL = ['open', 'pending', 'waiting'];
 
 function ApprovalCard({
@@ -429,12 +521,15 @@ function ApprovalCard({
   terminal,
   onAnswered,
   toast,
+  agent,
 }: {
   jobId: string;
   approval: JobApproval;
   terminal: boolean;
   onAnswered: () => void;
   toast: ReturnType<typeof useToast>;
+  /** v2 jobs: the card's additions (payload.approval_card); null for v1. */
+  agent?: JobAgent | null;
 }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
@@ -474,6 +569,7 @@ function ApprovalCard({
         <span className="badge bg-gray-100 text-gray-700">{sent ? `answered: ${sent}` : (approval.status ?? 'open')}</span>
       </div>
       <div className="card-body space-y-3">
+        {agent?.approval_card && <AgentApprovalDetails card={agent.approval_card} autoMerge={agent.auto_merge} />}
         {approval.gaos_created && <p className="text-sm text-gray-600">Also asked in GAOS Inbox. Whichever answer arrives first is used.</p>}
         {!open && !sent && approval.status && !OPEN_APPROVAL.includes(approval.status.toLowerCase()) && (approval.source || approval.answered_by) && (
           <p className="text-sm text-gray-700" data-testid="answered-via">

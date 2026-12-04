@@ -23,7 +23,7 @@ export interface Conversation {
 export interface ConvMessage {
   seq: number;
   role: 'system' | 'user' | 'assistant' | 'note' | string;
-  kind: 'prompt' | 'message' | 'reply' | 'feedback' | 'refusal' | 'run_result' | 'rebuilt' | 'error' | string;
+  kind: 'prompt' | 'message' | 'reply' | 'feedback' | 'refusal' | 'run_result' | 'rebuilt' | 'error' | 'read_request' | 'read_result' | 'handoff' | 'review' | string;
   content: string;
   created_at: string;
 }
@@ -71,7 +71,7 @@ export const getConversation = (id: number, sinceSeq = 0, signal?: AbortSignal) 
   api<{ conversation: Conversation; messages: ConvMessage[] }>(`/api/conversations/${id}${qs({ since_seq: sinceSeq || undefined })}`, { signal });
 
 export const getJobConversation = (jobId: string, sinceSeq = 0, signal?: AbortSignal) =>
-  api<{ conversation: Conversation | null; messages: ConvMessage[]; restricted?: boolean }>(
+  api<{ conversation: Conversation | null; messages: ConvMessage[]; restricted?: boolean; roles?: Conversation[] }>(
     `/api/jobs/${encodeURIComponent(jobId)}/conversation${qs({ since_seq: sinceSeq || undefined })}`,
     { signal },
   );
@@ -98,11 +98,18 @@ export function formatBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+/** A v2 role conversation's role from its ref "<job id>:<role>" (slice, spec, reviewer-<n>); "" for others. */
+export function conversationRole(c: Pick<Conversation, 'kind' | 'ref'>): string {
+  if (c.kind !== 'job') return '';
+  const i = c.ref.indexOf(':');
+  return i > 0 ? c.ref.slice(i + 1) : '';
+}
+
 export const KIND_LABEL: Record<string, string> = { job: 'Build', sync: 'Knowledge sync', call: 'Single call' };
 
 /** Where a conversation's owner lives in the dashboard (null when it has no page). */
 export function ownerHref(c: Pick<Conversation, 'kind' | 'ref' | 'product_id'>): string | null {
-  if (c.kind === 'job') return `/jobs/${encodeURIComponent(c.ref)}`;
+  if (c.kind === 'job') return `/jobs/${encodeURIComponent(conversationRole(c) ? c.ref.slice(0, c.ref.indexOf(':')) : c.ref)}`;
   if (c.kind === 'sync' && c.product_id) return `/products/${c.product_id}/knowledge?tab=syncs`;
   return null;
 }

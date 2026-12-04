@@ -98,7 +98,12 @@ const passedMsg = "the spec passed"
 // isFailureMsg reports whether an event message is a failure the harvester reads.
 func isFailureMsg(m string) bool {
 	l := strings.ToLower(m)
-	return strings.HasPrefix(l, PrefixRefused) || strings.HasPrefix(l, PrefixNotPass)
+	for _, p := range failurePrefixes {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // RepairCandidates finds case_create jobs in which a failure was followed (higher seq) by a
@@ -246,7 +251,9 @@ func Harvest(ctx context.Context, d *db.DB, now time.Time, red *caseauto.Redacto
 		FROM job_runs j JOIN job_events e ON e.job_id`+ci+` = j.id`+ci+`
 		WHERE j.type = 'case_create' AND j.created_at >= ?
 		  AND ((e.step = 'run' AND (e.message LIKE 'the spec did not pass:%' OR e.message = 'the spec passed'))
-		    OR (e.step IN ('generate', 'repair') AND e.message LIKE 'the reply was refused:%'))
+		    OR (e.step IN ('generate', 'repair', 'slice', 'review') AND e.message LIKE 'the reply was refused:%')
+		    OR (e.step = 'review' AND e.message LIKE 'the review asked for changes:%')
+		    OR (e.step = 'check' AND e.message LIKE 'the check found new errors:%'))
 		ORDER BY j.id, e.seq LIMIT 20000`, since)
 	if err != nil {
 		return st, fmt.Errorf("harvest events: %w", err)

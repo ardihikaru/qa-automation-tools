@@ -89,6 +89,10 @@ type Message struct {
 	// Kind labels the message for the stored conversation (AI_CONVERSATIONS.md: prompt, reply,
 	// feedback, refusal, run_result, ...). Never serialised: what a provider receives is unchanged.
 	Kind string `json:"-"`
+	// Stored, when set, is what the stored conversation keeps instead of Content (the
+	// CASE_AUTOMATION_AGENT.md §5.3 read_result stub: served file content is never stored). Never
+	// serialised either.
+	Stored string `json:"-"`
 }
 
 // AIResponse represents an AI API response
