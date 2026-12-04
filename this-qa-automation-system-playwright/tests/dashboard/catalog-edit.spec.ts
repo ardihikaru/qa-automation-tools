@@ -91,6 +91,55 @@ async function lastEditId(page: Page, pid: number): Promise<number> {
   return (await r.json()).edits?.[0]?.id ?? 0;
 }
 
+const FIELDS = ['name', 'submodule_code', 'repo_entry', 'release_status', 'status_as_of', 'prod_since', 'dev_period', 'evidence', 'notes'];
+const sameFeature = (a: any, b: any) => FIELDS.every((k) => (a[k] ?? '') === (b[k] ?? ''));
+
+/** Waits until no catalog edit of the product is queued or running. */
+async function idle(page: Page, pid: number) {
+  await expect
+    .poll(
+      async () => {
+        const r = await page.request.get(`${kb(pid)}/catalog/edits?limit=5`);
+        return ((await r.json()).edits ?? []).some((e: any) => e.state === 'queued' || e.state === 'running');
+      },
+      { timeout: EDIT_TIMEOUT, intervals: [3000] },
+    )
+    .toBe(false);
+}
+
+/**
+ * Puts the feature back to `orig` with one feature_update (English, as stored) when a run stopped
+ * half-way. The status dates follow the server's rule, so this is exact only for a status without a
+ * date (the test refuses a dated one).
+ */
+async function restore(page: Page, pid: number, orig: any) {
+  await idle(page, pid);
+  if (sameFeature(await feature(page, pid), orig)) return;
+  console.log(`restoring ${featureCode} to its original values`);
+  const after = await lastEditId(page, pid);
+  const res = await page.request.post(`${kb(pid)}/catalog/edits`, {
+    headers: { 'Content-Type': 'application/json' },
+    data: {
+      kind: 'feature_update',
+      code: featureCode,
+      lang: 'en',
+      feature: {
+        submodule: orig.submodule?.[0]?.name ?? '',
+        name: orig.name,
+        repo_entry: orig.repo_entry ?? '',
+        status: orig.release_status,
+        status_as_of: orig.status_as_of ?? '',
+        prod_since: orig.prod_since ?? '',
+        dev_period: orig.dev_period ?? '',
+        evidence: orig.evidence ?? '',
+        notes: orig.notes ?? '',
+      },
+    },
+  });
+  expect(res.status(), `restore: ${await res.text()}`).toBe(202);
+  await waitEdit(page, pid, after, (f) => sameFeature(f, orig));
+}
+
 function todayWIB(): string {
   return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 }
@@ -149,9 +198,13 @@ test.describe('Catalog editing on the Knowledge page', () => {
   test('status change and ID notes edit, each merged as a PR, then reverted', async ({ page }) => {
     test.skip(!write, inCI ? 'refused in CI: writes to a real automation repo' : 'set E2E_CATALOG_WRITE=1 to write to the automation repo');
     test.setTimeout(45 * 60_000);
+    let pid = 0;
+    let orig: any = null;
     try {
-      const pid = await login(page);
-      const orig = await feature(page, pid);
+      pid = await login(page);
+      await idle(page, pid);
+      orig = await feature(page, pid);
+      test.skip(['PROD', 'DEV-DONE'].includes(orig.release_status), `${featureCode} is ${orig.release_status}: its "Status as of" date could not be put back; pick a feature with another status`);
       const from: string = orig.release_status;
       const to = from === 'DEV-DONE' ? 'IN-PROGRESS' : 'DEV-DONE';
       console.log(`${featureCode}: ${from} (as of ${orig.status_as_of || '—'}), notes ${JSON.stringify(orig.notes)}`);
@@ -217,7 +270,17 @@ test.describe('Catalog editing on the Knowledge page', () => {
       expect(final.release_status).toBe(from);
       expect(final.status_as_of || '').toBe(orig.status_as_of || '');
       expect(final.notes || '').toBe(orig.notes || '');
+      expect(sameFeature(final, orig)).toBe(true);
     } finally {
+      // A run that stopped half-way leaves the feature changed in the repo: put it back.
+      if (orig) {
+        try {
+          await restore(page, pid, orig);
+        } catch (err) {
+          console.error(`could not restore ${featureCode}; open it and save these values: ${JSON.stringify(orig)}: ${err}`);
+          throw err;
+        }
+      }
       await cleanup(page);
     }
   });
