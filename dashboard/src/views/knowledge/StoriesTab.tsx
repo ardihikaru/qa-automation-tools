@@ -11,6 +11,7 @@ import { codeNameOptions, epicOptions } from './pickerOptions';
 import { Target } from './EntityPanel';
 import { Paging, useClampPage, useResetOnChange } from './paging';
 import { EditAction, HistoryAction, RowActions } from './CatalogActions';
+import { DraftEditAction } from './DraftEditAction';
 
 
 interface Props {
@@ -141,6 +142,11 @@ export default function StoriesTab({ pid, paging, epics, features, refreshKey, s
                     <RowActions>
                       <EditAction pid={pid} target={{ kind: 'story_update', code: s.code }} label={`Edit story ${s.code}`} icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={onChanged} />
                       <HistoryAction pid={pid} type="story" code={s.code} />
+                    </RowActions>
+                  )}
+                  {canWrite && !s.removed_at && s.origin === 'local' && (
+                    <RowActions>
+                      <DraftEditAction pid={pid} kind="story" code={s.code} label={`Edit draft ${s.code}`} icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onSaved={onChanged} />
                     </RowActions>
                   )}
                   <PeekButton label={`Quick peek at story ${s.code}`} active={selected === s.code} onClick={() => onOpen({ type: 'story', code: s.code })} />

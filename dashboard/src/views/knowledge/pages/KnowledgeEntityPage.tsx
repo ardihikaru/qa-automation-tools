@@ -35,6 +35,7 @@ import FeaturePage from './FeaturePage';
 import EpicPage from './EpicPage';
 import StoryPage from './StoryPage';
 import TestCasePage from './TestCasePage';
+import { useEditOnLoad } from '../editShortcut';
 
 export default function KnowledgeEntityPage() {
   const params = useParams();
@@ -45,6 +46,7 @@ export default function KnowledgeEntityPage() {
   const { user } = useAuth();
   const canWrite = canWriteKnowledge(user?.role ?? '');
   const index = useTreeIndex(pid);
+  const autoEdit = useEditOnLoad();
 
   const [product, setProduct] = useState<Product | null>(null);
   const [entity, setEntity] = useState<EntityDetail | null>(null);
@@ -99,8 +101,9 @@ export default function KnowledgeEntityPage() {
       canWrite,
       onAnnotation: (a: Annotation | null) => setEntity((cur) => (cur ? ({ ...cur, annotation: a } as EntityDetail) : cur)),
       onChanged: () => setRefresh((n) => n + 1),
+      autoEdit,
     }),
-    [pid, product?.name, canWrite],
+    [pid, product?.name, canWrite, autoEdit],
   );
 
   const label = type ? TYPE_LABEL[type] : 'Entry';

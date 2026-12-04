@@ -33,7 +33,7 @@ export default function StoryPage({ ctx, e }: { ctx: PageCtx; e: StoryDetail }) 
       meta={
         edit ? (
           <span className="inline-flex flex-wrap gap-2">
-            <EditAction pid={pid} target={{ kind: 'story_update', code: e.code }} label={`Edit story ${e.code}`} text="Edit" icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={ctx.onChanged} />
+            <EditAction pid={pid} target={{ kind: 'story_update', code: e.code }} label={`Edit story ${e.code} (E)`} text="Edit" autoOpen={ctx.autoEdit} shortcut icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={ctx.onChanged} />
             <HistoryAction pid={pid} type="story" code={e.code} text="History" />
           </span>
         ) : undefined

@@ -15,11 +15,11 @@ const iconBtn = 'p-1.5 min-h-8 min-w-8 inline-flex items-center justify-center r
 const textBtn = 'btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8';
 
 /** Opens the edit dialog for `target`. Icon only unless `text` is given. */
-export function EditAction({ pid, target, label, icon, text, onDone }: { pid: number; target: EditTarget; label: string; icon: ReactNode; text?: string; onDone?: (e: CatalogEdit) => void }) {
-  const [open, setOpen] = useState(false);
+export function EditAction({ pid, target, label, icon, text, autoOpen = false, shortcut = false, onDone }: { pid: number; target: EditTarget; label: string; icon: ReactNode; text?: string; /** Open on mount (an `?edit=1` link). */ autoOpen?: boolean; /** The page's main edit button: the `e` key clicks it. */ shortcut?: boolean; onDone?: (e: CatalogEdit) => void }) {
+  const [open, setOpen] = useState(autoOpen);
   return (
     <>
-      <button type="button" className={text ? textBtn : iconBtn} aria-label={text ? undefined : label} title={label} onClick={() => setOpen(true)}>
+      <button type="button" data-edit-shortcut={shortcut || undefined} className={text ? textBtn : iconBtn} aria-label={text ? undefined : label} title={label} onClick={() => setOpen(true)}>
         {icon}
         {text}
       </button>
