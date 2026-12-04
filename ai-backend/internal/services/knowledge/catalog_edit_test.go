@@ -275,3 +275,58 @@ func TestCatalogEditConvertsOnlyChangedTextAndPushesBack(t *testing.T) {
 		t.Fatalf("model asked %d times (%v), want the notes twice (push-back)", len(asked), asked)
 	}
 }
+
+func TestSplitRowKeepsEscapedPipesAndShortRowsStayShort(t *testing.T) {
+	if got := splitRow(`| a \| b | c\\ | d |`); len(got) != 3 || got[0] != `a \| b` || got[1] != `c\\` {
+		t.Fatalf("split %q", got)
+	}
+	lines := []string{"| A | Bee | C |", "| - | - | - |", "| x | y |"}
+	tb, _ := readTable(lines, 0)
+	if out := tb.format(); out[2] != "| x   | y   |" {
+		t.Fatalf("short row %q", out[2])
+	}
+}
+
+func TestRenderDraftsAlignsAnAlignedCaseTable(t *testing.T) {
+	files := loadFixture(t, "testdata/sample-catalog")
+	file := "docs/test-catalog/clinic-backend/appointments.md"
+	req := RenderRequest{EpicCode: "APPT", Cases: []RenderCase{{LocalCode: "L-C1", StoryRef: "US-APPT-01", Scenario: "a | b", Polarity: "+", Level: "API", Priority: "P1", Status: "planned"}}}
+
+	// The fixture's table is hand-written (not aligned): it stays as it is.
+	r, err := RenderDrafts(files, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(r.Content), "| ☐ | TC-APPT-") {
+		t.Fatal("an unaligned table was re-aligned")
+	}
+
+	// Aligned first (as prettier keeps the real repo), the new row is aligned too.
+	lines := strings.Split(string(files[file]), "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		if caseTableHead.MatchString(lines[i]) && tableSepRe.MatchString(lines[i+1]) {
+			tb, _ := readTable(lines, i)
+			lines = splice(lines, tb.start, tb.end, tb.format())
+			break
+		}
+	}
+	files[file] = []byte(strings.Join(lines, "\n"))
+	r, err = RenderDrafts(files, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var widths []int
+	for _, l := range strings.Split(string(r.Content), "\n") {
+		if caseRowRe.MatchString(l) || caseTableHead.MatchString(l) {
+			widths = append(widths, strWidth(l))
+		}
+	}
+	for _, w := range widths {
+		if w != widths[0] {
+			t.Fatalf("rows not aligned: %v", widths)
+		}
+	}
+	if !strings.Contains(string(r.Content), `a \| b`) {
+		t.Fatal("escaped pipe lost")
+	}
+}

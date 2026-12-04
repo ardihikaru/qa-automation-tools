@@ -271,6 +271,7 @@ func RenderDrafts(files map[string][]byte, req RenderRequest) (*Rendered, error)
 	if err != nil {
 		return nil, err
 	}
+	content = alignCaseTable(text, content)
 	out := &Rendered{File: file, Content: []byte(content), Pairs: pairs}
 
 	// ---- round-trip gate (spec step 6)
@@ -305,6 +306,43 @@ func catalogRow(cells ...string) string {
 
 func canonDraftText(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+// alignCaseTable re-aligns the test case table of content the way prettier does (the repo checks
+// its format in CI) when that table was aligned in before; a hand-written table is left as it is.
+func alignCaseTable(before, content string) string {
+	find := func(lines []string) int {
+		for i := 0; i+1 < len(lines); i++ {
+			if caseTableHead.MatchString(lines[i]) && tableSepRe.MatchString(lines[i+1]) {
+				return i
+			}
+		}
+		return -1
+	}
+	crlf := strings.Contains(content, "\r\n")
+	split := func(s string) []string { return strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") }
+	old := split(before)
+	at := find(old)
+	if at < 0 {
+		return content
+	}
+	t, err := readTable(old, at)
+	if err != nil || strings.Join(t.format(), "\n") != strings.Join(old[t.start:t.end], "\n") {
+		return content // not prettier-aligned before: keep the file's style
+	}
+	lines := split(content)
+	if at = find(lines); at < 0 {
+		return content
+	}
+	if t, err = readTable(lines, at); err != nil {
+		return content
+	}
+	lines = splice(lines, t.start, t.end, t.format())
+	out := strings.Join(lines, "\n")
+	if crlf {
+		out = strings.ReplaceAll(out, "\n", "\r\n")
+	}
+	return out
 }
 
 type insertion struct {
