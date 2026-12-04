@@ -2,6 +2,8 @@
 
 Status: approved by the product owner in chat on 2026-11-14 ("I approve it all"); implementation follows this contract. It **supersedes** the rejection of "running the automation repo's suite from playwright-executor" in [CASE_RESULTS.md](CASE_RESULTS.md) (see Decision 1).
 
+Amendment (draft, 2026-12-04): [CASE_AUTOMATION_AGENT.md](CASE_AUTOMATION_AGENT.md) adds a role-based v2 of the *case_create* job for products whose automation repo carries `.qa-tool/case-agent.json`; §5 below stays the contract of v1 and of every product without that file.
+
 ## 1. Goal
 
 On `/products/{id}/knowledge?tab=test-cases` (and the case page):
