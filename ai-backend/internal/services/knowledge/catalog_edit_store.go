@@ -216,6 +216,14 @@ func (s *Syncer) currentCatalogText(ctx context.Context, pid int, r *CatalogEdit
 	out := map[string]string{}
 	var err error
 	switch r.Kind {
+	case EditStoryUpdate:
+		var text string
+		err = s.DB.QueryRow(ctx, `SELECT COALESCE(text, '') FROM kb_stories WHERE product_id = ? AND code = ? AND removed_at IS NULL`, pid, r.Code).Scan(&text)
+		out["story.text"] = strings.TrimSpace(text)
+	case EditTestCaseUpdate:
+		var sc string
+		err = s.DB.QueryRow(ctx, `SELECT COALESCE(scenario, '') FROM kb_test_cases WHERE product_id = ? AND code = ? AND removed_at IS NULL`, pid, r.Code).Scan(&sc)
+		out["test_case.scenario"] = strings.TrimSpace(sc)
 	case EditFeatureUpdate:
 		var name, notes, sub string
 		err = s.DB.QueryRow(ctx, `SELECT f.name, COALESCE(f.notes, ''), COALESCE(sm.name, '') FROM kb_features f

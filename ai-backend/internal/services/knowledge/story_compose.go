@@ -254,7 +254,7 @@ func (s *Syncer) UpdateStoryDetails(ctx context.Context, pid int, code, userID s
 			return nil, ErrTranslationDisabled
 		}
 		cctx, cancel := context.WithTimeout(ctx, s.aiTimeout)
-		en, src, err := s.drafts.draftToEnglish(cctx, pid, desc)
+		en, src, err := s.drafts.draftToEnglish(cctx, pid, desc, LangID)
 		cancel()
 		if err != nil {
 			return nil, err
