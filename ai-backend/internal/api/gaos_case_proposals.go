@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/qa-automation/ai-backend/internal/services/knowledge"
@@ -32,10 +33,13 @@ const (
 	gaosMaxProposalPRs    = 20
 	gaosMaxProposalTitle  = 200
 	gaosMaxProposalText   = 2000
+	// gaosProposalsBudget bounds one request's writes, which outlive the caller (20 items at
+	// about two seconds each on a retry, plus the stories).
+	gaosProposalsBudget = 3 * time.Minute
 )
 
 var (
-	gaosPRURLRe     = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/pull/[0-9]{1,9}$`)
+	gaosPRURLRe = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/pull/[0-9]{1,9}$`)
 	// task: is what GAOS issues since its task-tracker contract; taskmgr: is the older name, kept
 	// so a bundle planned before GAOS renamed its keys can still be retried.
 	gaosBundleKeyRe = regexp.MustCompile(`^((?:task|taskmgr):[A-Za-z0-9][A-Za-z0-9_-]{0,63}|pr:[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}#[0-9]{1,9})$`)
@@ -118,7 +122,11 @@ func (r *Router) gaosCaseProposals(w http.ResponseWriter, req *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "the knowledge service is not configured")
 		return
 	}
-	ctx := req.Context()
+	// The writes finish even when GAOS stops waiting: a caller that hangs up half-way would
+	// otherwise leave some drafts written and their story never attached. The plan is positional,
+	// so a retry after that just updates the same drafts. gaosProposalsBudget still bounds it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), gaosProposalsBudget)
+	defer cancel()
 	pid, found, err := r.gaosProductLocalID(ctx, b.Product)
 	if err != nil {
 		log.Printf("gaos case proposals: product lookup: %v", err)

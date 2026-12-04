@@ -27,7 +27,7 @@ Guard: the GAOS inbound guard (bearer `GAOS_INBOUND_TOKEN`, constant-time, `503`
 | `prUrls` | 1 to 20 `https://github.com/<owner>/<repo>/pull/<n>` |
 | `cases` | 1 to 20 items |
 
-The body is strictly decoded (unknown fields refused), at most 256 KiB. A malformed envelope is `400` and nothing is written.
+The body is strictly decoded (unknown fields refused), at most 256 KiB. A malformed envelope is `400` and nothing is written. The writes do not depend on the caller staying connected: they run on a context detached from the request, bounded at 3 minutes, so a caller that stops waiting never leaves drafts without their story (a retry updates the same positional drafts). Each written case costs about a second against the production database, so a caller should allow 2 minutes for a full plan.
 
 `200 {"results":[{"index":0,"outcome":"created","caseCode":"L-G3F9A01C2-0"},{"index":1,"outcome":"linked","caseCode":"TC-OUTREG-004"},{"index":2,"outcome":"refused","reason":"…"}]}`
 
