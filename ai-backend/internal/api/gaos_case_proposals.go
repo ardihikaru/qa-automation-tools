@@ -36,7 +36,9 @@ const (
 
 var (
 	gaosPRURLRe     = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/pull/[0-9]{1,9}$`)
-	gaosBundleKeyRe = regexp.MustCompile(`^(taskmgr:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|pr:[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}#[0-9]{1,9})$`)
+	// task: is what GAOS issues since its task-tracker contract; taskmgr: is the older name, kept
+	// so a bundle planned before GAOS renamed its keys can still be retried.
+	gaosBundleKeyRe = regexp.MustCompile(`^((?:task|taskmgr):[A-Za-z0-9][A-Za-z0-9_-]{0,63}|pr:[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}#[0-9]{1,9})$`)
 	gaosTaskCodeRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 	gaosLinkCodeRe  = regexp.MustCompile(`^[A-Z][A-Z0-9-]{1,63}$`)
 )
@@ -79,7 +81,7 @@ func gaosDraftCode(product, bundleKey string, index int) string {
 func validateProposals(b *gaosProposalsBody) string {
 	switch {
 	case !gaosBundleKeyRe.MatchString(b.BundleKey):
-		return "bundleKey must be taskmgr:<code> or pr:<owner>/<repo>#<n>"
+		return "bundleKey must be task:<code>, taskmgr:<code> or pr:<owner>/<repo>#<n>"
 	case b.TaskCode != "" && !gaosTaskCodeRe.MatchString(b.TaskCode):
 		return "taskCode must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 	case len(b.PRURLs) == 0 || len(b.PRURLs) > gaosMaxProposalPRs:

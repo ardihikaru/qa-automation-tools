@@ -52,8 +52,19 @@ func TestGAOSProposalsEnvelope(t *testing.T) {
 	if why := validateProposals(&ok); why != "" {
 		t.Fatalf("a good envelope was refused: %s", why)
 	}
+	for _, key := range []string{"task:ABC-12", "task:ABC-BUG-00264", "pr:acme/backend#42"} {
+		b := ok
+		b.BundleKey = key
+		if why := validateProposals(&b); why != "" {
+			t.Errorf("bundle key %q was refused: %s", key, why)
+		}
+	}
 	bad := []func(b *gaosProposalsBody){
 		func(b *gaosProposalsBody) { b.BundleKey = "ABC-12" },
+		func(b *gaosProposalsBody) { b.BundleKey = "tasks:ABC-12" },
+		func(b *gaosProposalsBody) { b.BundleKey = "task:" },
+		func(b *gaosProposalsBody) { b.BundleKey = "task:-ABC" },
+		func(b *gaosProposalsBody) { b.BundleKey = "task:ABC/12" },
 		func(b *gaosProposalsBody) { b.TaskCode = "a/../b" },
 		func(b *gaosProposalsBody) { b.PRURLs = nil },
 		func(b *gaosProposalsBody) { b.PRURLs = []string{"http://github.com/acme/backend/pull/42"} },
