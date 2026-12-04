@@ -1,6 +1,6 @@
 # CASE_AUTOMATION_AGENT: role-based "Create automation" that follows the automation repo's SOP
 
-Status: **Draft rev 3, under review in its spec PR** (2026-12-04; two zero-context review rounds, findings resolved, see §16). Amends [CASE_AUTOMATION.md](CASE_AUTOMATION.md) §5 (*case_create job*) and the `caseauto` README contract. Every other part of CASE_AUTOMATION.md (run, approval doors, events, orphans, GAOS) is unchanged unless a section below says otherwise. Links are relative to `docs/designs/`, where this spec lands once approved.
+Status: **Draft rev 3, reviewed together with its implementation in one PR** (2026-12-04; two zero-context review rounds, findings resolved, see §16). Amends [CASE_AUTOMATION.md](CASE_AUTOMATION.md) §5 (*case_create job*) and the `caseauto` README contract. Every other part of CASE_AUTOMATION.md (run, approval doors, events, orphans, GAOS) is unchanged unless a section below says otherwise. Links are relative to `docs/designs/`, where this spec lands once approved.
 
 ## 1. Problem
 
