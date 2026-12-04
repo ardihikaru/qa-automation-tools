@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -159,5 +160,30 @@ func TestGAOSCaseProposalsWrites(t *testing.T) {
 	}
 	if c, _ := proposals(t, r, `{"product":"p-6","extra":1}`); c != http.StatusBadRequest {
 		t.Errorf("unknown field: %d, want 400", c)
+	}
+}
+
+// TestGAOSCaseProposalsOutliveTheCaller: GAOS may stop waiting while the drafts are written; the
+// request still writes every item and attaches the story, so no half-written bundle is left.
+func TestGAOSCaseProposalsOutliveTheCaller(t *testing.T) {
+	r := proposalsFixture(t)
+	body := `{"product":"p-6","bundleKey":"task:ABC-13","taskCode":"ABC-13",
+ "prUrls":["https://github.com/acme/backend/pull/43"],
+ "cases":[{"action":"create","epic":"OUTREG","title":"Register a walk-in","scenario":"Given ...","polarity":"+","level":"E2E","priority":"P2"},
+  {"action":"create","epic":"OUTREG","title":"Refuse an empty name","scenario":"Given ...","polarity":"-","level":"E2E","priority":"P2"}]}`
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the caller has already hung up
+	req := httptest.NewRequest("POST", gaosCaseProposalsPath, strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+inboundTok)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("a request whose caller hung up answered %d (%s), want 200: the writes must finish", w.Code, w.Body.String())
+	}
+	var drafts, storyless int
+	d := r.getDB()
+	_ = d.QueryRow(context.Background(), `SELECT COUNT(*), SUM(COALESCE(story_code,'') = '') FROM kb_test_cases WHERE product_id=1 AND origin='local' AND reason_detail LIKE 'Proposed by GAOS for task:ABC-13%'`).Scan(&drafts, &storyless)
+	if drafts != 2 || storyless != 0 {
+		t.Errorf("after the caller hung up: %d drafts, %d without a story; want 2 and 0", drafts, storyless)
 	}
 }
