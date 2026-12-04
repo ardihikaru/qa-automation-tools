@@ -1,11 +1,13 @@
 # GITLAB_MERGE_REQUESTS: spec merge requests on an allowed self-hosted GitLab host
 
-Status: **In review (rev 3, 2026-12-04).**
+Status: **In review (rev 4, 2026-12-04).**
 
 - Rev 1 was reviewed by five EGM goldfish lenses. The reports are `GITLAB_MERGE_REQUESTS-review-1-*.md` in `.dev/docs/`
   and the triage is in §12.
 - Rev 2 was reviewed by three lenses: design, readiness and codebase-details. The reports are
   `GITLAB_MERGE_REQUESTS-review-2-*.md` and the triage is in §15.
+- Rev 3 was reviewed by two lenses: design and readiness. The reports are `GITLAB_MERGE_REQUESTS-review-3-*.md` and
+  the triage is in §16. The changes are listed in §17.
 - The final location is `docs/designs/GITLAB_MERGE_REQUESTS.md`, linked from `docs/designs/SITEMAP.md`.
 - This design builds on [MONOREPO_AND_GIT_HOSTS.md](MONOREPO_AND_GIT_HOSTS.md) (D1–D9),
   [GAOS_RELEASE_B.md](GAOS_RELEASE_B.md), [CASE_AUTOMATION.md](CASE_AUTOMATION.md) and
@@ -50,15 +52,15 @@ The target instance runs **GitLab CE 19.x**. Nothing here relies on an EE featur
 | # | Decision |
 |---|---|
 | G1 | **Scope.** Only Push and OpenPR gain a GitLab path, and only `create-automation`, `update-automation` and epic batches use it. Spec auto-merge on GitLab is refused (G6). Learning loop, knowledge publish, catalog edit, PR status reads and labels stay GitHub-only (§9). |
-| G2 | **Dispatch.** One function, `originKind(wt)`, decides the path for Push, OpenPR and Commit (§3.2). It returns `github`, `local`, `gitlab` or `refused`, and it fails closed. Every allowed host is treated as GitLab; the gate probe (G4) confirms it is one. |
+| G2 | **Dispatch and push target.** One function, `originKind(wt)`, decides the path for Push, OpenPR and Commit (§3.2). It returns `github`, `local`, `gitlab` or `refused`, and it fails closed. Every allowed host is treated as GitLab; the gate probe (G4) confirms it is one. **On the GitLab path the target is `product_repos.repo_url`, never the worktree's origin:** Push pushes to `fetchURL(repoURL)` given explicitly, and OpenPR uses the project id the gate resolved for `repoURL`. The origin is read only as a consistency guard: if `parseHostURL(origin)` and `parseHostURL(repoURL)` differ (host and path segments, compared case-insensitively), the call is refused with `ErrOriginUnsafe`. |
 | G3 | **One write token per host.** The token is `QA_GIT_WRITE_TOKEN__<SLUG>`, using the same SLUG rule as `TokenEnvName`. It is a GitLab access token with role **Developer** (effective access level ≥ 30) and scopes **`api`** and **`write_repository`**. **A project access token serves exactly one automation repo on its host.** To serve two automation repos on the same host, use a group access token over their group, which is a wider blast radius (R1). The read token is unchanged and still serves clone, fetch, sync and run. |
-| G4 | **One shared gate**, `repopool.PRWriteReady` (§4.4). Its checks: the host is allowed, the write token is set, the project is reachable, the token's effective level on the project is ≥ 30, the project's merge requests are enabled, and the token is active with scopes including `api` and `write_repository`. A success is cached for 5 minutes and a failure for 30 seconds. It is called (a) when the job is enqueued, by `case_automation.go` and `epic_batches.go`, and (b) uncached at the start of the job's publish step, before Commit (§5.3). |
-| G5 | **Merge request shape.** Source branch `qa-auto/*` (`validAutoBranch`). Target branch is the `base` the caller passes, which is the repo's default branch, as today. The MR is not a draft and has `remove_source_branch: true`. Title and description go through `glSafe` (G7). The returned URL is **built by the tool** as `https://<host>/<path>/-/merge_requests/<iid>`, from the configured host, the origin's path and the response `iid`. GitLab's `web_url` is not used. |
+| G4 | **One shared gate**, `repopool.PRWriteReady` (§4.4). Its checks: the host is allowed, the write token is set, the project is reachable, the token's effective level on the project is ≥ 30, the project's merge requests are enabled, and the token is active with scopes including `api` and `write_repository`. A success is cached for 5 minutes and a failure for 30 seconds. It also requires the project not archived and its repository not disabled. It is called (a) when the job is enqueued, by `case_automation.go` and `epic_batches.go`, (b) uncached when a person approves the job (§5.3), and (c) uncached at the start of the job's publish step, before Commit (§5.3). |
+| G5 | **Merge request shape.** Source branch `qa-auto/*` (`validAutoBranch`). Target branch is the `base` the caller passes, which is the repo's default branch, as today. The MR is not a draft and has `remove_source_branch: true`. Title and description go through `glSafe` (G7). The returned URL is **built by the tool** as `https://<host>/<path>/-/merge_requests/<iid>`, from the host and path of `repoURL` and the response `iid`. GitLab's `web_url` is not used. |
 | G6 | **Spec auto-merge on GitLab is refused.** GitLab CE cannot reserve `qa-auto/*` for the tool's identity, so the GitHub guarantee (GAOS_RELEASE_B.md §4 checks 8–9) cannot hold. A new check **1a** in that table answers **`refused:gitlab-no-branch-guard`** when `!repopool.IsGitHub(prURL)`. It sits between `a.on()` and the GAOS call (`spec_auto_merge.go:56-59`). This moves today's later refusal (check 6, `refused:bad-pr-url` from `PRRepo`, `spec_auto_merge.go:87-90`) earlier, before any GAOS call or git read. A refusal never fails the job; the MR stays open for a person to merge. `EnableAutoMerge`, `DisableAutoMerge`, `PRRepo` and `MergePR` are unchanged. |
 | G7 | **Text neutralisation.** On a GitLab origin, `glSafe` (§4.5) is applied to the MR title and description, and `glSafeCommit` to the commit message. Each function validates the raw input first, then neutralises it, then clips it. |
 | G8 | **Write token storage.** The token lives in the deploy env only (`.env.prod`), **not** in the config store. It is what lets this tool push to a customer's repository; keeping it out of the admin UI keeps it out of the database and out of what an admin session can change. Rotating it means editing the env and redeploying, which needs a separate approval (CLAUDE.md hard rule 8). The config store's key pattern (`ai-backend/internal/services/configstore/registry.go:57`, `^QA_GIT_TOKEN__…`) does not match this name, so the store ignores it. |
 | G9 | **Write guard unchanged.** `repoWriteAllowed` (`product_repos.go:47-80`) still decides `RepoOpPush` and `RepoOpOpenPR` before every call. |
-| G10 | **TLS trust.** The Go client and `git` both trust the system bundle, which an operator with a private CA extends with `SSL_CERT_FILE`. Neither can turn verification off. |
+| G10 | **TLS trust and git config.** The Go client and `git` both trust the system bundle, which an operator with a private CA extends with `SSL_CERT_FILE`. The Go client cannot turn verification off. For `git`, repository config could turn it off or reroute the push (`http.sslVerify`, `http.sslCAInfo`, `http.proxy`, `http.curloptResolve`, `insteadOf`), and code run by `npm ci` in the pool clone can write that config. So `runWrite` (§3.3) ignores global and system config, forces `http.sslVerify=true`, an empty proxy and no redirects on the command line, and refuses to push at all unless every key in the repository's shared config and `config.worktree` is on a small allow-list. |
 
 ## 3. Credentials, origin and push
 
@@ -83,103 +85,158 @@ The startup loop at `cmd/server/main.go:124-130` gains one line per host, right 
 log.Printf("   Git host %s write: %s=%s", h, repopool.WriteTokenEnvName(h), wstate) // wstate: "token set" | "unset"
 ```
 
-### 3.2 `originKind`: reading the origin without exec
+### 3.2 `originKind` and the config reader: reading git config without exec
 
 ```go
 // worktree.go
 type originKind int
 const (originGitHub originKind = iota; originLocal; originGitLab; originRefused)
-var errNoOrigin = errors.New("the worktree has no origin remote")
+var ErrNoOrigin     = errors.New("the worktree has no origin remote")
+var ErrOriginUnsafe = errors.New("the worktree's git config is not safe for a write-token push")
+type gitConfig struct{ entries []gitConfigEntry }              // in file order
+type gitConfigEntry struct{ section, subsection, key, value string } // section and key lower-cased; subsection as written
+func readWorktreeConfig(wt string) (shared, perWorktree *gitConfig, err error)
 func originURL(wt string) (string, error)
 func originKind(wt string) (kind originKind, host string, err error)
 ```
 
-`originURL` reads files only. Every read goes through `readRegular` (`repopool.go:423`), which refuses symlinks and
-caps the size at 1 MiB.
+Every file read goes through `readRegular` (`repopool.go:423`), which refuses symlinks and caps the size at 1 MiB.
 
-1. **Find the git directory.** `<wt>/.git` is either a directory or a file.
+**Finding the files.**
+
+1. **The git directory.** `<wt>/.git` is either a directory or a file.
    - If it is a directory, it is the git directory.
-   - If it is a file, its single line `gitdir: <p>` names the git directory. A relative `<p>` is resolved against
-     `wt`.
-2. **Find the common directory.** If `<gitdir>/commondir` exists, its single line names the common directory. A
-   relative value is resolved against `<gitdir>`. If it does not exist, the common directory is `<gitdir>`.
-3. **Parse `<commondir>/config`** with a minimal parser:
-   - A section header is `[remote "origin"]` (ignoring whitespace and the case of `remote`).
-   - Keys are matched without regard to case. A line is `key = value` with optional spaces; the value is trimmed,
-     and a value in double quotes has its quotes removed.
-   - The first `url` in the section wins.
-   - If the file contains any `[include` or `[includeIf` section, or the origin section has a `pushurl` key, the
-     function returns an error, which `originKind` maps to `refused`.
-   - If the section or its `url` is missing, the function returns `errNoOrigin`.
+   - If it is a file, its single line `gitdir: <p>` names the git directory. A relative `<p>` is resolved against `wt`.
+2. **The common directory.** If `<gitdir>/commondir` exists, its single line names the common directory. A relative
+   value is resolved against `<gitdir>`. If it does not exist, the common directory is `<gitdir>`.
+3. **The files.** The shared config is `<commondir>/config`. The per-worktree config is `<gitdir>/config.worktree`,
+   read only when it exists. A missing shared config is `ErrNoOrigin`.
 
-`originKind` combines the URL with the host rules. The first matching row applies:
+**Parser grammar** (one pass per file, line by line, no exec):
+
+| Line, after trimming spaces and tabs | Meaning |
+|---|---|
+| empty | ignored |
+| starts with `#` or `;` | comment, ignored |
+| `[name]` | section `name`, no subsection. `name` is `[A-Za-z0-9.-]+`, lower-cased. |
+| `[name "sub"]` | section `name`, subsection `sub`. Inside `sub`, only `\"` and `\\` escapes are accepted, and the subsection keeps its case. |
+| `key = value`, `key=value` or a bare `key` (value `true`) | `key` is `[A-Za-z][A-Za-z0-9-]*`, lower-cased. The value is trimmed. A value in double quotes has its quotes removed, and inside them only `\"`, `\\`, `\n` and `\t` escapes are accepted. A `#` or `;` outside quotes starts an inline comment. |
+| a line ending in `\` (a continuation), a key outside any section, or anything else | parse error, mapped to `ErrOriginUnsafe` |
+
+**`originURL`** returns the `url` of the single `[remote "origin"]` section of the shared config. It refuses with
+`ErrOriginUnsafe` when there is more than one `[remote "origin"]` section or more than one `url` key in it. A missing
+section or `url` is `ErrNoOrigin`.
+
+**`originKind`** runs after the existing argument checks of Push, OpenPR and Commit (`checkWorktree`, branch and title
+validation), so the errors today's tests expect (`worktree_test.go:132-147`) are unchanged. The first matching row
+applies:
 
 | Condition (in order) | Kind | Effect |
 |---|---|---|
-| `originURL` returned an error | — | Push, OpenPR and Commit return that error (fail closed; nothing falls through to `gh`) |
+| the reader or `originURL` returned an error | — | Push, OpenPR and Commit return that error (fail closed; nothing falls through to `gh`) |
 | `IsGitHub(url)` | `github` | today's code, unchanged |
 | `!remoteOffGitHub(url)` (a local path) | `local` | today's code, unchanged |
-| `https://` URL whose host passes `hostAllowed` | `gitlab` | GitLab path; `host` is set |
-| anything else (an ssh/scp form on an allowed host, a host that is not allowed) | `refused` | `ErrNotGitHub`, no git run |
+| `https://` URL whose host passes `hostAllowed` **and** `parseHostURL(url)` succeeds | `gitlab` | GitLab path; `host` is set |
+| anything else (an ssh/scp form on an allowed host, a host that is not allowed, an https URL `parseHostURL` rejects) | `refused` | `ErrNotGitHub`, no git run |
 
 The `git remote get-url origin` exec in `OpenPR` (`worktree.go:305`) is replaced by `originKind`.
 
+**The tool's own push marker.** `SetPushPolicy` writes `remote.origin.pushurl=DISABLED` (`repopool.go:709,732`).
+That value is recognised as the tool's own marker: on the `github` and `local` paths nothing changes (today's push
+fails as it does now, and `repoWriteAllowed` refuses first). On the `gitlab` path it is allowed by the allow-list below,
+and it never matters, because `runWrite` pushes to an explicit URL, not to the `origin` remote name.
+
+**Allow-list for a write-token push.** `runWrite` reads both configs and refuses with `ErrOriginUnsafe`, running no
+git, unless **every** entry is one of these:
+
+| Section | Allowed keys |
+|---|---|
+| `core` | any key except `fsmonitor`, `sshcommand`, `askpass`, `gitproxy`, `hookspath` (`hookspath` is also overridden on the command line; an entry is still refused, so no planted value is trusted) |
+| `remote` subsection `origin` | `url` (exactly one), `fetch`, and `pushurl` only with the value `DISABLED` |
+| `branch` (any subsection) | `remote`, `merge`, `rebase` |
+| `extensions` | `worktreeconfig` |
+
+Anything else is refused, including every `url.*`, `http.*`, `credential.*`, `include`/`includeIf`, `remote.*`
+other than `origin`, and a `remote.origin.pushurl` with another value. The check runs on the GitLab path only; the
+GitHub and local paths read no config beyond `originURL`.
+
 ### 3.3 Push and `runWrite`
 
-`Pool.Push(ctx, wt, branch)` keeps its signature. It branches on `originKind`:
+The `poolRepo` adapter (`case_automation.go:914-935`) already holds the product repo. Two new `Pool` methods take the
+repo URL; the existing methods keep their signatures and their callers:
 
-- **`github` or `local`:** `run`, exactly as today.
-- **`gitlab`:** `runWrite`. If the host's write variable is empty, it returns `ErrNoWriteToken` without running git.
+```go
+// worktree.go
+func (p *Pool) PushRepo(ctx context.Context, wt, branch, repoURL string) error                       // repoURL: product_repos.repo_url
+func (p *Pool) OpenPRRepo(ctx context.Context, wt, base, head, title, body, repoURL string) (string, error)
+func (p *Pool) Push(ctx context.Context, wt, branch string) error                                     // = PushRepo(ctx, wt, branch, "")
+func (p *Pool) OpenPR(ctx context.Context, wt, base, head, title, body string) (string, error)        // = OpenPRRepo(…, "")
+func (p *Pool) Commit(ctx context.Context, wt, message string) error                                  // unchanged
+```
+
+Only `poolRepo.Push` and `poolRepo.OpenPR` (`case_automation.go:918-935`) switch to `PushRepo`/`OpenPRRepo`, passing
+`p.repo.RepoURL`; `caseauto.RepoOps` is unchanged. The other callers (knowledge publish `knowledge_publish.go:448,458`,
+catalog edit `knowledge_catalog_edit.go:365,374`, learning loop `learning_loop.go:973,976`) keep `Push`/`OpenPR`, and
+their `IsGitHub` gates run first (§9). An empty `repoURL` on a `gitlab` origin is refused with `ErrOriginUnsafe`, so
+no GitLab push can happen without the product repo URL.
+
+`Pool.PushRepo` branches on `originKind`:
+
+- **`github` or `local`:** `run`, exactly as today. `repoURL` is ignored.
+- **`gitlab`:** if `parseHostURL(origin)` and `parseHostURL(repoURL)` differ (host and every path segment, compared
+  case-insensitively), refuse with `ErrOriginUnsafe`. If the host's write variable is empty, return `ErrNoWriteToken`.
+  Otherwise call `runWrite(ctx, wt, safeDirs, host, fetchURL(repoURL), branch)`.
 - **`refused`:** `ErrNotGitHub`.
 
 ```go
 // repopool.go
 func runEnv(ctx context.Context, dir string, env []string, timeout time.Duration, name string, args ...string) (string, error)
 func run(ctx context.Context, dir string, safeDirs []string, timeout time.Duration, name string, args ...string) (string, error) // = runEnv(ctx, dir, childEnv(safeDirs...), …)
-func childEnvFor(skipHost string, safeDirs ...string) []string // childEnv, minus skipHost's read var and helper; indexes stay contiguous
-func childEnv(safeDirs ...string) []string                     // = childEnvFor("", safeDirs...)
-func credentialHelper(host, varName string) string              // the existing helper, naming varName (read: TokenEnvName(host))
-func runWrite(ctx context.Context, dir string, safeDirs []string, host string, timeout time.Duration, args ...string) (string, error)
+func childEnvFor(skipHost string, safeDirs ...string) (env []string, n int) // childEnv minus skipHost's read var and helper; n = number of GIT_CONFIG pairs; no GIT_CONFIG_COUNT entry
+func childEnv(safeDirs ...string) []string                                  // = childEnvFor("") plus "GIT_CONFIG_COUNT=<n>"
+func credentialHelper(host, varName string) string                           // the existing helper, naming varName (read: TokenEnvName(host))
+func writeEnv(host string, safeDirs ...string) []string                       // §3.3 steps 1-6
+func runWrite(ctx context.Context, dir string, safeDirs []string, host, pushURL, branch string) (string, error)
 ```
 
-**`run` and `runEnv`.** `runEnv` holds today's `run` body (`repopool.go:384-415`): the process group kill, the
+**`run` and `runEnv`.** `runEnv` holds today's `run` body (`repopool.go:384-415`): the process-group kill, the
 timeout and the output truncation. `run` becomes a one-line wrapper around it.
 
-**How `runWrite` builds its environment** (one pass):
+**`writeEnv` builds the environment in one pass:**
 
-1. `env := childEnvFor(host, safeDirs...)`. This is today's environment, except that the host's read variable and
-   its `credential.https://<host>.helper` entry are never written. With that entry gone, `GIT_CONFIG_KEY_0…n-1` stay
-   contiguous and `GIT_CONFIG_COUNT=n`.
-2. Append `WriteTokenEnvName(host)=<value>`.
-3. Append the pair at index `n`: `credential.https://<host>.helper` = `""`. The empty value resets git's helper list
-   for that URL, so no `~/.gitconfig` helper can answer first.
-4. Append the pair at index `n+1`: `credential.https://<host>.helper` = `credentialHelper(host,
-   WriteTokenEnvName(host))`.
-5. Set `GIT_CONFIG_COUNT=n+2`.
+1. `env, n := childEnvFor(host, safeDirs...)`. This is today's environment, except that the host's read variable and
+   its `credential.https://<host>.helper` pair are never written. The pairs `GIT_CONFIG_KEY_0…n-1` are contiguous.
+2. Append `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `LC_ALL=C`. No `~/.gitconfig` or system config
+   applies, and git's messages are in English for §3.3's mapping.
+3. Append `WriteTokenEnvName(host)=<value>`.
+4. Append the pair at index `n`: `credential.https://<host>.helper` = `""` (resets the helper list for that URL).
+5. Append the pair at index `n+1`: `credential.https://<host>.helper` = `credentialHelper(host, WriteTokenEnvName(host))`.
+6. Append `GIT_CONFIG_COUNT=<n+2>`.
 
 The token value appears only in the environment, never in argv or in the helper string.
 
-**The push command.** `runWrite` always runs `git -c core.hooksPath=/dev/null push --no-verify origin
-refs/heads/<b>:refs/heads/<b>`. No repository hook can run, so a `pre-push` hook planted by `npm ci` never sees the
-token.
+**`runWrite`** first runs the §3.2 allow-list check on `dir`, then runs, with `writeEnv(host, safeDirs...)` and a
+120-second timeout, exactly:
 
-**Refused local config.** Before pushing, `runWrite` refuses with `errPushConfigUnsafe` and runs no git if the
-worktree's config sets any of these:
+```
+git -c core.hooksPath=/dev/null -c http.sslVerify=true -c http.proxy= -c http.followRedirects=false \
+    push --no-verify <pushURL> refs/heads/<branch>:refs/heads/<branch>
+```
 
-- `remote.origin.pushurl`;
-- `url.*.pushInsteadOf`;
-- `http.*.extraHeader`.
+`<pushURL>` is `fetchURL(repoURL)` (credentials are never in it). No repository hook runs, no proxy or redirect is
+followed, and TLS is verified, whatever the repository config says.
 
-These are read with the §3.2 parser, which sees every section.
+**When the push is rejected.** Git's combined output (English, `LC_ALL=C`) is matched in this order; the first match
+wins:
 
-**When the push is rejected:**
+| # | Output contains | Result |
+|---|---|---|
+| 1 | `[remote rejected]` and `protected branch` | `ErrWriteTokenRejected` (someone protected `qa-auto/*`) |
+| 2 | `! [rejected]` (non-fast-forward or fetch first) | `ErrBranchExists` |
+| 3 | `HTTP Basic: Access denied`, `Authentication failed` or a match of `returned error: 40[13]` | `ErrWriteTokenRejected` |
+| 4 | anything else (including other `[remote rejected]`, such as a file over the size limit) | today's sanitised `runError` |
 
-- **Non-fast-forward.** `qa-auto/<code>` already exists on the remote, for example left by an earlier MR. Git's
-  output contains `[rejected]` or `non-fast-forward`, and Push returns `errBranchExists`. Its message (§5.1) names the
-  branch and the recovery step.
-- **Authentication.** Git's output contains `HTTP Basic: Access denied` or ends in 401/403. Push returns
-  `ErrWriteTokenRejected`.
-- **Any other rejection** keeps today's sanitised `runError`.
+Each result is wrapped in a `HostError` (§5.1) carrying the host and the branch.
 
 ### 3.4 Commit
 
@@ -227,8 +284,8 @@ Tests only replace `dial`, pointing it at the `httptest.NewTLSServer` address, a
 
 Errors carry the status and a fixed text, never a body or a token.
 
-**Project path.** It comes from the `parseHostURL` segments of the origin URL (or `product_repos.repo_url` in the
-gate), with case preserved and `.git` stripped, and is escaped with `url.PathEscape` (`/` becomes `%2F`). Branch names
+**Project path.** It comes from the `parseHostURL` segments of `product_repos.repo_url` (G2), with case preserved
+and `.git` stripped, and is escaped with `url.PathEscape` (`/` becomes `%2F`). Branch names
 are validated by `validAutoBranch` and `ValidateBranch` before use.
 
 **JSON shapes:**
@@ -236,11 +293,16 @@ are validated by `validAutoBranch` and `ValidateBranch` before use.
 ```go
 type glUser    struct{ ID int64 `json:"id"` }
 type glMember  struct{ AccessLevel int `json:"access_level"`; State string `json:"state"` }
-type glProject struct{ ID int64 `json:"id"`; MergeRequestsAccessLevel string `json:"merge_requests_access_level"` }
+type glProject struct{
+    ID int64 `json:"id"`; Archived bool `json:"archived"`
+    MergeRequestsAccessLevel string `json:"merge_requests_access_level"`; RepositoryAccessLevel string `json:"repository_access_level"`
+    AutocloseReferencedIssues bool `json:"autoclose_referenced_issues"`
+}
 type glTokenSelf struct{ Active bool `json:"active"`; Revoked bool `json:"revoked"`; Scopes []string `json:"scopes"`; ExpiresAt string `json:"expires_at"` }
 type glMR struct {
     IID int64 `json:"iid"`; SourceProjectID int64 `json:"source_project_id"`; TargetProjectID int64 `json:"target_project_id"`
     SourceBranch string `json:"source_branch"`; TargetBranch string `json:"target_branch"`
+    Author struct{ ID int64 `json:"id"` } `json:"author"`
 }
 type glBranch struct{ Commit struct{ ID string `json:"id"` } `json:"commit"` }
 ```
@@ -253,31 +315,50 @@ The gate probe (§4.4) runs these calls in order, all with the write token:
 |---|---|---|---|
 | 1 | `GET /api/v4/personal_access_tokens/self` | `active && !revoked`, and `scopes` contains both `api` and `write_repository` | `ErrWriteTokenRejected` |
 | 2 | `GET /api/v4/user` | — | gives the token user's `id` for call 4 |
-| 3 | `GET /api/v4/projects/<escaped path>` | 200; `merge_requests_access_level != "disabled"` | gives the project `id` |
+| 3 | `GET /api/v4/projects/<escaped path>` | 200; `archived == false`; `repository_access_level != "disabled"`; `merge_requests_access_level != "disabled"` | gives the project `id`. If `autoclose_referenced_issues` is `true`, log once a day per project `git host <h>: project <path> auto-closes referenced issues; turn it off (§8 step 3)`; this is a warning, not a refusal |
 | 4 | `GET /api/v4/projects/<id>/members/all/<user id>` | 200; `access_level >= 30`; `state == "active"` | `ErrWriteTokenRejected` |
 
 Call 1 works for project and group access tokens. Call 4 gives the **effective** level, including membership
 inherited from parent groups. The `expires_at` value from call 1 is logged once a day per host, as `git host <h>:
 write token expires <date>`.
 
-`OpenPR` on a `gitlab` origin:
+`OpenPRRepo(ctx, wt, base, head, title, body, repoURL)` on a `gitlab` origin:
 
-1. **Probe.** `PRWriteReady` for the origin (cached), which gives the project `id`.
+1. **Guard and ids.** The origin/`repoURL` consistency check of §3.3. Then `gitlabProjectID(ctx, repoURL)` (§4.4),
+   which returns the project `id` and the token user's `id` from the gate cache, or runs the cached gate probe on a
+   miss.
 2. **Validate, neutralise, clip.**
    - The raw title is validated as today: non-empty, ≤ 250 characters. The leading `-` rule exists only for `gh`
      argv and is not applied on GitLab.
    - Then `t := clip(glSafe(title), 255)` and `d := glSafe(body)`.
-   - `clip` cuts to at most N bytes on a rune boundary.
 3. **Create.** `POST /api/v4/projects/<id>/merge_requests` with `{source_branch: head, target_branch: base, title: t,
-   description: d, remove_source_branch: true}`, using the numeric id from the probe. A 201 returns the URL per G5.
-4. **Adopt.** On **409**, or on a timeout or 5xx from the POST (the MR may exist anyway), run one lookup:
-   - Call `GET /api/v4/projects/<id>/merge_requests?state=opened&source_branch=<head>&target_branch=<base>`. The
-     query is built with `url.Values`.
-   - Also call `GET /api/v4/projects/<id>/repository/branches/<escaped head>`.
-   - Accept exactly one MR where `source_project_id == target_project_id == id`, and only if the branch's `commit.id`
-     equals the pushed head (`Pool.HeadSHA(ctx, wt)`, `automerge.go:18`). Comparing against the branch, which the
-     tool's own push just set, avoids GitLab's asynchronous refresh of the MR `sha`.
-   - In every other case, fail with `errMROpenConflict`. Its message names the leftover branch `qa-auto/<code>`.
+   description: d, remove_source_branch: true}`, with a 30-second client. A 201 returns the URL per G5.
+4. **Lookup** (only where the table below says so). `GET
+   /api/v4/projects/<id>/merge_requests?state=opened&source_branch=<head>&target_branch=<base>` (query built with
+   `url.Values`) and `GET /api/v4/projects/<id>/repository/branches/<escaped head>`, each with a 10-second client. An
+   MR **matches** when all hold:
+   - `source_project_id == target_project_id == id`;
+   - `author.id` equals the token user's id (G2: only the tool's own MR is adopted);
+   - the branch's `commit.id` equals the pushed head (`Pool.HeadSHA(ctx, wt)`, `automerge.go:18`). Comparing against
+     the branch, which the tool's own push just set, avoids GitLab's asynchronous refresh of the MR `sha`.
+
+**Outcome table** (POST result × lookup result):
+
+| POST result | Lookup | Result |
+|---|---|---|
+| 201 | not run | the built URL |
+| 409 | exactly one matching MR | adopt it: the built URL for its `iid` |
+| 409 | none, or one that does not match, or several | `ErrMROpenConflict` |
+| timeout, 5xx or transport error | up to **3 attempts**, at 0, 3 and 6 seconds after the failure (about 10 s in all); stop at the first attempt that finds a matching MR | that MR's URL |
+| timeout, 5xx or transport error | all attempts find nothing | `ErrGitHostUnreachable`, naming the branch |
+| timeout, 5xx or transport error | an MR exists but does not match | `ErrMROpenConflict` |
+| any | the lookup call itself fails | the §4.3 mapping of the lookup's own answer (`ErrGitHostUnreachable`, `ErrGitHostRedirected` or `ErrWriteTokenRejected`), naming the branch |
+| 3xx | not run | `ErrGitHostRedirected` |
+| 401, 403, 404 | not run | `ErrWriteTokenRejected` |
+| 422 or other 4xx | not run | `ErrMRRefused` with the status |
+
+Every job error from `OpenPR` is a `HostError` (§5.1) carrying the host, `qa-auto/<code>` and, for `ErrMRRefused`, the
+status.
 
 ### 4.3 Status mapping (both the gate and `OpenPR`)
 
@@ -287,20 +368,22 @@ write token expires <date>`.
 | 401, 403, 404, level/scope/state check failed | `ErrWriteTokenRejected` | `ErrWriteTokenRejected` |
 | MR feature disabled | `ErrWriteTokenRejected` (reason "merge requests are disabled for this project") | — |
 | 3xx | `ErrGitHostRedirected` | `ErrGitHostRedirected` |
-| 409 on POST | — | the adoption lookup (§4.2) |
-| 422 or other 4xx | `ErrWriteTokenRejected` | `errMRRefused` |
-| 429, 5xx, transport error, timeout, body > 1 MiB, malformed JSON on a 2xx | `ErrGitHostUnreachable` | `ErrGitHostUnreachable` (after the adoption lookup, for a POST timeout or 5xx) |
+| 409 on POST | — | the outcome table (§4.2) |
+| 422 or other 4xx | `ErrWriteTokenRejected` | `ErrMRRefused` |
+| 429, 5xx, transport error, timeout, body > 1 MiB, malformed JSON on a 2xx | `ErrGitHostUnreachable` | `ErrGitHostUnreachable` (for a POST, after the lookup attempts in §4.2) |
+| project archived or repository disabled | `ErrWriteTokenRejected` (reason "the project is archived or its repository is disabled") | — |
 
 ### 4.4 Gate
 
 ```go
 // githosts.go
-type gateEntry struct{ projectID int64; err error; at time.Time }
+type gateEntry struct{ projectID, userID int64; err error; at time.Time }
 var gateCache sync.Map            // key: strings.ToLower(host) + "/" + strings.Join(segs, "/") from parseHostURL, case-insensitive
 var now = time.Now                // tests override
 func PRWriteReady(ctx context.Context, repoURL string) error          // cached
 func PRWriteReadyFresh(ctx context.Context, repoURL string) error     // skips the cache, then stores
-func gitlabProjectID(ctx context.Context, repoURL string) (int64, error)
+func gitlabProjectID(ctx context.Context, repoURL string) (projectID, userID int64, err error) // cache, else the probe
+func resetGateCache(t testing.TB)                                                            // gitlab_test.go only: clears gateCache, restores now
 ```
 
 **`PRWriteReady` returns:**
@@ -310,10 +393,13 @@ func gitlabProjectID(ctx context.Context, repoURL string) (int64, error)
 - `ErrNoWriteToken` when the host's write variable is empty;
 - otherwise, the probe result (§4.2).
 
-**Caching.** A success is kept for 5 minutes. A failure is kept for 30 seconds, so an epic batch hits a revoked
-token or an outage at most once every 30 seconds. Expiry is judged with `now()`.
+**Caching.** A success is kept for 5 minutes, with the project id and the token user's id. A failure is kept for 30
+seconds, so an epic batch hits a revoked token or an outage at most once every 30 seconds. Expiry is judged with
+`now()`. **A failure caused by the caller's own context is never cached**: when `ctx.Err() != nil` after the probe,
+the error is returned and nothing is stored.
 
-**Timeout.** The probe runs under its own `context.WithTimeout(ctx, 10*time.Second)`, with a 10-second client.
+**Timeout.** The probe runs under `context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)`, with a 10-second
+client, so a caller that disconnects does not turn into a cached `ErrGitHostUnreachable` for everyone.
 
 **API seam.** `Router` gains a field:
 
@@ -348,7 +434,8 @@ The rules are written as Go literals, with `zw = "​"` (zero-width space, bytes
    (`Closes #1, #2 and #3`), the optional `issue`/`issues` word, URLs (`/-/issues/`, `/issues/`, `/-/work_items/`)
    and Jira keys:
    - Match `regexp.MustCompile("(?i)\\b(clos|fix|resolv|implement)(e[sd]?|es|ing|ed|s)?\\b")`.
-   - Replace with `"${1}" + zw + "${2}"` only when `${1}${2}` is one of GitLab's closing words:
+   - Replace with `"${1}" + zw + "${2}"` only when `strings.ToLower("${1}${2}")` is one of GitLab's default closing
+     words (the comparison is case-insensitive; the original case is kept in the output):
      `close`, `closes`, `closed`, `closing`, `fix`, `fixes`, `fixed`, `fixing`, `resolve`, `resolves`, `resolved`,
      `resolving`, `implement`, `implements`, `implemented`, `implementing`. Words such as `fixture` stay unchanged
      because of `\b`.
@@ -361,9 +448,11 @@ reaches the default branch.
 |---|---|
 | `"/approve"` | `"​/approve"` |
 | `"  /merge now"` | `"  ​/merge now"` |
-| `"a /close b"` | unchanged |
+| `"a /approve b"` | unchanged (the `/` is not at the start of the line) |
+| `"a /close b"` | `"a /clos​e b"` (rule 3 still breaks the keyword) |
 | `"ping @alice"` | `"ping @​alice"` |
 | `"Closes #12"` | `"Clos​es #12"` |
+| `"CLOSES #12"` | `"CLOS​ES #12"` |
 | `"closes #1, #2 and grp/p#3"` | `"clos​es #1, #2 and grp/p#3"` |
 | `"Fixes issue #4"` | `"Fix​es issue #4"` |
 | `"Resolves https://h/g/p/-/work_items/9"` | `"Resolv​es https://h/g/p/-/work_items/9"` |
@@ -376,25 +465,56 @@ auto-close on the default branch.
 
 ## 5. Errors and placement
 
-### 5.1 One table
+### 5.1 One table and one carrier type
 
-| Go value | `Error()` text | Where | HTTP | JSON `code` | API / job message |
-|---|---|---|---|---|---|
-| `ErrNotGitHub` (existing) | unchanged | gate, Push, OpenPR | 409 | `not_github` | `errPRNeedsGitHub` (unchanged) |
-| `ErrNoWriteToken` | `automation merge requests on this host need its write token` | gate, Push | 409 | `no_write_token` | "Automation merge requests on <host> need the write token QA_GIT_WRITE_TOKEN__<SLUG> (a GitLab Developer token with api and write_repository). If <host> is not a GitLab server, this tool cannot open merge requests there." |
-| `ErrWriteTokenRejected` | `the git host refused the write token for this repository` | gate, Push, OpenPR | 409 | `write_token_rejected` | "The write token for <host> cannot open merge requests on this repository (expired, revoked, missing scope, wrong project or role below Developer, or merge requests disabled)." |
-| `ErrGitHostRedirected` | `the git host redirected the API` | gate, OpenPR | 502 | `git_host_redirected` | "<host> redirected its API; a relative URL root or a proxy in front of GitLab is not supported." |
-| `ErrGitHostUnreachable` | `the git host could not be reached` | gate, OpenPR | 502 | `git_host_unreachable` | "<host> could not be reached; try again later." |
-| `errBranchExists` | `the branch already exists on the git host` | Push (job) | — | — | "qa-auto/<code> already exists on <host>. Delete that branch (and close its merge request, if any), then run the action again." |
-| `errMROpenConflict` | `an open merge request from this branch is not the tool's` | OpenPR (job) | — | — | "An open merge request from qa-auto/<code> on <host> does not match this push; the branch is left in place. Close that merge request and delete the branch, then run the action again." |
-| `errMRRefused` | `the git host refused the merge request` | OpenPR (job) | — | — | "<host> refused the merge request (<status>); the branch qa-auto/<code> is left in place." |
-| `errPushConfigUnsafe` | `the worktree's git config redirects pushes` | Push (job) | — | — | "The automation repo's git config sets pushurl, pushInsteadOf or extraHeader; refusing to push with the write token." |
-| `errNoOrigin` | `the worktree has no origin remote` | Push, OpenPR, Commit (job) | — | — | as `Error()` |
-| any other error from the gate | — | API | 500 | `internal` | "internal error" |
+```go
+// githosts.go — exported so internal/api can test them with errors.Is
+var (
+    ErrNoWriteToken       = errors.New("automation merge requests on this host need its write token")
+    ErrWriteTokenRejected = errors.New("the git host refused the write token for this repository")
+    ErrGitHostRedirected  = errors.New("the git host redirected the API")
+    ErrGitHostUnreachable = errors.New("the git host could not be reached")
+    ErrBranchExists       = errors.New("the branch already exists on the git host")
+    ErrMROpenConflict     = errors.New("an open merge request from this branch is not the tool's")
+    ErrMRRefused          = errors.New("the git host refused the merge request")
+)
+// ErrNoOrigin and ErrOriginUnsafe are declared in worktree.go (§3.2).
 
-Codes are mapped in one switch in `api/case_automation.go`, `gateErr(err) *caseErr`, using `errors.Is` in the order
-of the table and defaulting to 500 `internal`. In a job, the machine reports the "API / job message" text in its
-`fail` line.
+type HostError struct {
+    Kind   error  // one of the sentinels above (or ErrNotGitHub)
+    Host   string // the git host
+    Branch string // qa-auto/<code>, when known
+    Status int    // the HTTP status for ErrMRRefused, else 0
+}
+func (e *HostError) Unwrap() error { return e.Kind }
+func (e *HostError) Error() string // the "API / job message" column below, with <host>, <SLUG>, qa-auto/<code> and <status> filled in
+```
+
+Every error the GitLab path returns from `Push`, `OpenPR`, `Commit` and the gate is a `*HostError`, so
+`errors.Is(err, ErrWriteTokenRejected)` works and `err.Error()` is already the user-facing message.
+`Machine.publish` keeps its prefixes (`"commit failed: %v"`, `"push failed: %v"`, `"opening the pull request failed:
+%v"`, `machine.go:720,723,740`); the job's `fail` line therefore reads, for example, `push failed: qa-auto/TC-1 already
+exists on <host>. Delete that branch …`. No layer translates messages.
+
+| Kind | `Error()` of a `HostError` (= API / job message) | Where | HTTP | JSON `code` |
+|---|---|---|---|---|
+| `ErrNotGitHub` (existing) | `errPRNeedsGitHub` (unchanged) | gate, Push, OpenPR | 409 | `not_github` |
+| `ErrNoWriteToken` | "Automation merge requests on <host> need the write token QA_GIT_WRITE_TOKEN__<SLUG> (a GitLab Developer token with api and write_repository). If <host> is not a GitLab server, this tool cannot open merge requests there." | gate, Push | 409 | `no_write_token` |
+| `ErrWriteTokenRejected` | "The write token for <host> cannot open merge requests on this repository (expired, revoked, missing scope, wrong project, role below Developer, merge requests or repository disabled, project archived, or qa-auto/* protected)." | gate, Push, OpenPR | 409 | `write_token_rejected` |
+| `ErrGitHostRedirected` | "<host> redirected its API; a relative URL root or a proxy in front of GitLab is not supported." | gate, OpenPR | 502 | `git_host_redirected` |
+| `ErrGitHostUnreachable` | "<host> could not be reached; try again later." In a job, followed by " The branch qa-auto/<code> may be left in place." when a branch is known. | gate, OpenPR | 502 | `git_host_unreachable` |
+| `ErrBranchExists` | "qa-auto/<code> already exists on <host>. Delete that branch (and close its merge request, if any), then run the action again." | Push (job) | — | — |
+| `ErrMROpenConflict` | "An open merge request from qa-auto/<code> on <host> does not match this push; the branch is left in place. Close that merge request and delete the branch, then run the action again." | OpenPR (job) | — | — |
+| `ErrMRRefused` | "<host> refused the merge request (<status>); the branch qa-auto/<code> is left in place." | OpenPR (job) | — | — |
+| `ErrOriginUnsafe` | "The automation repo's git config is not safe for a write-token push (a key outside the allow-list, a second origin or url, or an origin that does not match the product repo). Fix the clone's .git/config or re-clone it." | Push, OpenPR, Commit (job) | — | — |
+| `ErrNoOrigin` | "The automation worktree has no origin remote." | Push, OpenPR, Commit (job) | — | — |
+| any other error from the gate | "internal error" | API | 500 | `internal` |
+
+**API mapping.** One function in `api/case_automation.go`:
+
+```go
+func gateErr(err error, repoURL string) *caseErr // errors.Is in table order; Msg = err.Error() for a *HostError, else the table text with <host> from repoURL; default 500 internal
+```
 
 ### 5.2 Placement
 
@@ -404,16 +524,36 @@ of the table and defaulting to 500 `internal`. In a job, the machine reports the
 - **Coded HTTP answers.** `handleCaseAction` (`case_automation.go:181-189`) and `gaosAutomation`
   (`gaos_automation.go:219-231`) now answer refusals with `writeCodedError(w, e.Status, e.Code, e.Msg)`, so GAOS
   gets the code. The `ActiveJobID` branch keeps its JSON shape and adds `"code"`.
-- **Epic driver** (`epic_batches.go:599-606`). `git_host_unreachable`, `git_host_redirected`,
-  `write_token_rejected` and `no_write_token` join the "nothing more this tick" branch. Each also sets the batch note
-  to the message (one write per tick).
+- **Epic driver** (`epic_batches.go:599-606`):
+  - `git_host_unreachable` and `git_host_redirected` join the "nothing more this tick" branch: the batch stays
+    `running` and the next tick tries again.
+  - `no_write_token` and `write_token_rejected` need a person (a new token and a redeploy). They end the batch with
+    the existing terminal status: `setBatchStatus(ctx, d, id, epicauto.BatchStopped, msg)` (`epic_batches.go:226`,
+    `epicauto.go:24`), with the §5.1 message as the note. After fixing the token, the operator starts the epic batch
+    again; cases that already have a spec are skipped by the existing eligibility rule.
+  - The note for the retried codes is written with a new helper that only touches running rows and only when the note
+    changes:
 
-### 5.3 Re-check before publish
+    ```go
+    func setBatchNote(ctx context.Context, d *db.DB, id int64, note string) error
+    // UPDATE epic_batches SET note = ? WHERE id = ? AND status = 'running' AND note <> ?
+    ```
 
-`poolRepo.Commit` (`case_automation.go:914`) first calls `r.gate(ctx, p.repo.RepoURL, true)`, uncached. If that fails,
-the job fails at `StepPush` with the §5.1 message, before anything is committed or pushed. `Machine.publish`
-(`machine.go:700-741`) calls Commit, then Push, then OpenPR, so a token that expired or was revoked while waiting
-for approval is caught before any remote change.
+  - The first successful enqueue after a gate error calls `setBatchNote(ctx, d, id, "")`, which clears it.
+
+### 5.3 The gate at approval and before publish
+
+- **At approval.** The two places that record an *approve* decision call `r.gate(ctx, repoURL, true)` (uncached) for
+  a job on a non-GitHub repo **before** recording it: the dashboard door `handleJobApproval`
+  (`POST /api/jobs/{id}/approval`, `job_events.go:228`) and the GAOS door `applyGaosAnswer` (`approval_relay.go:105`,
+  reached from `gaos_inbox_inbound.go:80` and the relay at `approval_relay.go:185,201`). Reject and changes decisions
+  are not gated.
+  If it fails, the dashboard request answers the §5.1 status and code; the GAOS door returns the error to its caller,
+  which keeps the Inbox item open. In both cases the approval is **not** recorded and the job keeps waiting. An operator can fix the token and approve again; no AI generation, staging run or review is lost.
+- **Before publish.** `poolRepo.Commit` (`case_automation.go:914`) first calls `r.gate(ctx, p.repo.RepoURL, true)`,
+  uncached. If that fails, the job fails at `StepPush` with the §5.1 message, before anything is committed or pushed.
+  `Machine.publish` (`machine.go:700-741`) calls Commit, then Push, then OpenPR, so a token that expired or was
+  revoked in the seconds between approval and publish is caught before any remote change.
 
 ## 6. Tests
 
@@ -422,8 +562,8 @@ Commands, run from `ai-backend/`:
 ```
 gofmt -l internal/services/repopool internal/api     # prints nothing
 go vet -mod=mod ./internal/services/repopool/... ./internal/api/...
-go test -mod=mod ./internal/services/repopool/ -run 'GitLab|WriteToken|PRWriteReady|Origin|GlSafe|RunWrite|Push|OpenPRRefusesNonGitHubOrigin'
-go test -mod=mod ./internal/api/ -run 'CaseCreateOnNonGitHub|CaseGate|EpicBatchGitLab|EpicDriverStops|SpecAutoMergeGitLab|GaosAutomationGate'
+go test -mod=mod ./internal/services/repopool/ -run 'GitLab|WriteToken|WriteEnv|PRWriteReady|Gate|Origin|Config|GlSafe|RunWrite|Push|OpenPRRefusesNonGitHubOrigin'
+go test -mod=mod ./internal/api/ -run 'CaseCreateOnNonGitHub|CaseGate|ApprovalGate|EpicBatchGitLab|EpicDriver|SpecAutoMergeGitLab|GaosAutomationGate'
 go test -mod=mod ./...
 ```
 
@@ -436,11 +576,13 @@ go test -mod=mod ./...
 - `TestGitLabClientRefusesUnknownHostAndHTTP`.
 - `TestGitLabClientCapsBody`.
 - `TestGitLabClientKeepsEscapedPath`: the server sees `%2F`.
-- `TestGitLabOpenPRCreates`: body fields, the numeric id in the path, the URL per G5.
-- `TestGitLabOpenPRAdoptsOwnOn409`.
-- `TestGitLabOpenPRAdoptsAfterPostTimeout`.
+- `TestGitLabOpenPRCreates`: body fields, the numeric id from `repoURL`'s probe in the path, the URL per G5.
+- `TestGitLabOpenPROutcomeTable`: one case per row of the §4.2 outcome table, including 409 with a matching MR,
+  409 with a foreign-author MR, a POST timeout where the MR appears on the third lookup attempt, a POST timeout with
+  zero results (`ErrGitHostUnreachable` naming the branch), and a lookup that itself returns 502.
 - `TestGitLabOpenPRRefusesForkOrOtherBranchHead`.
-- `TestGitLabOpenPRStatusMessages`: 3xx, 401, 403, 404, 422, 429, 500 and timeout map as §4.3.
+- `TestGitLabOpenPRStatusMessages`: 3xx, 401, 403, 404, 422, 429, 500 and timeout map as §4.3; every error is a
+  `*HostError` whose `Error()` is the §5.1 message.
 
 **New tests in `repopool/githosts_test.go`:**
 
@@ -456,32 +598,46 @@ go test -mod=mod ./...
   - MR feature disabled;
   - 429;
   - 3xx;
-  - ok-then-cached for 5 minutes (via `now`);
+  - project archived; repository disabled;
+  - `autoclose_referenced_issues: true` logs the warning and still passes;
+  - ok-then-cached for 5 minutes (via `now`), with project and user id;
   - failure cached for 30 seconds;
+  - a caller context cancelled during the probe: error returned, nothing cached;
   - `PRWriteReadyFresh` bypassing the cache.
+  Each case starts with `resetGateCache(t)`.
 
 **New tests in `repopool/worktree_test.go`:**
 
+- `TestReadWorktreeConfigGrammar`: sections and subsections, quoted subsections with escapes, `#`/`;` and inline
+  comments, case-folded keys, a bare key, quoted values with escapes, and the refusals (a continuation line, a key
+  outside a section, a malformed header).
 - `TestOriginURLFromWorktreeFiles`, covering:
   - a `.git` directory;
   - a `.git` file with a relative `gitdir`;
   - absolute and relative `commondir`;
-  - quoted and spaced values;
-  - first `url` wins;
-  - missing origin (`errNoOrigin`);
-  - `[include` refused;
-  - `pushurl` refused.
-- `TestOriginKindTable`: one case per row of §3.2.
+  - missing origin (`ErrNoOrigin`);
+  - two `url` keys, and two `[remote "origin"]` sections (`ErrOriginUnsafe`).
+- `TestOriginKindTable`: one case per row of §3.2, run after the existing validations.
+- `TestRunWriteAllowList`: refused (`ErrOriginUnsafe`, no git run) for `http.sslVerify=false`, `http.proxy`,
+  `http.<url>.sslCAInfo`, `http.curloptResolve`, `url.*.insteadOf`, `url.*.pushInsteadOf`, `http.*.extraHeader`,
+  `credential.*`, `core.fsmonitor`, `core.hooksPath`, `remote.origin.pushurl` other than `DISABLED`, `[include`, and
+  any of these in `config.worktree`; accepted for a plain clone and for `pushurl = DISABLED`.
+- `TestPushRepoTargetIsRepoURL`: the push argv names `fetchURL(repoURL)`; an origin whose host or path differs from
+  `repoURL` (case-insensitively) gives `ErrOriginUnsafe`; an empty `repoURL` on a GitLab origin gives
+  `ErrOriginUnsafe`.
 - `TestPushGitLabNoWriteTokenRunsNoGit`.
-- `TestRunWriteEnvGitSeesOnlyWriteHelper`: runs a real `git config --get-all credential.https://example.com.helper`
-  with the `runWrite` environment and expects exactly one, non-empty, value that names the write variable. It also
-  checks that `GIT_CONFIG_KEY_0…COUNT-1` are contiguous and the token is not in argv.
-- `TestPushIgnoresPrePushHook`: plants a failing `pre-push` hook through `core.hooksPath` in the repo config, pushes
-  to a local bare remote through `runWrite`'s argv, and expects success with the hook not run.
-- `TestPushRefusesUnsafeConfig`: `pushurl`, `pushInsteadOf` and `extraHeader`.
-- `TestPushMapsNonFastForwardAndAuth`.
+- `TestWriteEnvGitSeesOnlyWriteHelper`: runs a real `git config --get-all credential.https://example.com.helper` with
+  `writeEnv("example.com")` and expects exactly one, non-empty value that names the write variable. It also checks
+  that `GIT_CONFIG_KEY_0…COUNT-1` are contiguous, that exactly one `GIT_CONFIG_COUNT` entry exists, that
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `LC_ALL=C` are set, and that the token is not in argv.
+- `TestRunWriteIgnoresPrePushHook`: plants a failing `pre-push` hook in the repo's `.git/hooks`, then calls
+  `runWrite(ctx, dir, nil, "example.com", <path of a local bare repo>, branch)` directly. It expects success with the
+  hook not run.
+- `TestPushRejectionMapping`: one case per row of the §3.3 table, in its order of precedence, from recorded git
+  output.
 - `TestCommitGitLabAppliesGlSafeCommit`: a GitLab origin is neutralised; a GitHub origin is unchanged.
-- `TestPushOpenPRGitHubUnchanged`: the GitHub origin still goes through `run` and `gh`.
+- `TestPushOpenPRGitHubUnchanged`: the GitHub origin still goes through `run` and `gh`, through both the old and the
+  `…Repo` methods.
 
 **New tests in `api/`:**
 
@@ -491,7 +647,12 @@ go test -mod=mod ./...
   `code`.
 - `TestEpicBatchGitLabGate` (`epic_batches_test.go`): 409 `no_write_token` without a token; accepted with an ok
   fake gate.
-- `TestEpicDriverStopsOnGateError` (`epic_batches_test.go`): one enqueue attempt per tick, and the batch note is set.
+- `TestEpicDriverGateErrors` (`epic_batches_test.go`): `git_host_unreachable` stops the tick, keeps the batch
+  running and sets the note once (a second tick with the same error writes nothing); the next successful enqueue
+  clears the note; `write_token_rejected` and `no_write_token` end the batch as `stopped` with the message.
+- `TestApprovalGate` (`job_events_test.go`, new, and `approval_relay_test.go`): an *approve* on a GitLab job with a failing fake
+  gate answers the §5.1 code, records nothing and leaves the job waiting, on both the dashboard and the GAOS door;
+  reject and changes are not gated; with an ok gate the approval is recorded.
 - `TestSpecAutoMergeGitLabRefusedFirst` (`spec_auto_merge_test.go`): `refused:gitlab-no-branch-guard`, with no GAOS
   call and no git call. Also, `refused:disabled` still wins when the switch is off.
 
@@ -513,11 +674,12 @@ go test -mod=mod ./...
 - Create `gitlab.go`: `glClient`, the calls, the gate probe, the `OpenPR` GitLab path, `glSafe`, `glSafeCommit`,
   `clip`.
 - Create `gitlab_test.go`.
-- Modify `githosts.go`: `WriteTokenEnvName`, the errors, `TokenValues`, `PRWriteReady`, `PRWriteReadyFresh`,
-  `gateCache`, `now`.
+- Modify `githosts.go`: `WriteTokenEnvName`, the exported errors, `HostError`, `TokenValues`, `PRWriteReady`,
+  `PRWriteReadyFresh`, `gitlabProjectID`, `gateCache`, `now`.
 - Modify `githosts_test.go`.
-- Modify `repopool.go`: `runEnv`, `childEnvFor`, `credentialHelper(host, varName)`, `runWrite`.
-- Modify `worktree.go`: `originURL`, `originKind`, `Push`, `OpenPR` and `Commit` dispatch.
+- Modify `repopool.go`: `runEnv`, `childEnvFor`, `credentialHelper(host, varName)`, `writeEnv`, `runWrite`.
+- Modify `worktree.go`: the config reader, `originURL`, `originKind`, the allow-list, `PushRepo`, `OpenPRRepo`, the
+  `Push`/`OpenPR` wrappers and the `Commit` dispatch.
 - Modify `worktree_test.go`.
 - Modify `probe.go`: the `credentialHelper` call site gets the read variable name.
 - Modify `README.md`.
@@ -526,12 +688,15 @@ go test -mod=mod ./...
 
 - Modify `router.go`: the `prWriteReady` field and `gate` helper.
 - Modify `case_automation.go`: the gate row, `gateErr`, `handleCaseAction` using `writeCodedError`, `poolRepo.Commit`
-  re-check, the codes in the `caseErr.Code` comment at `:216`.
+  re-check, `poolRepo.Push`/`OpenPR` calling `PushRepo`/`OpenPRRepo`, the codes in the `caseErr.Code` comment at
+  `:216`.
+- Modify `job_events.go` (`handleJobApproval`) and `approval_relay.go` (`applyGaosAnswer`): the gate on approve.
 - Modify `gaos_automation.go`: `writeCodedError` on refusals.
-- Modify `epic_batches.go`: the gate and the driver switch.
+- Modify `epic_batches.go`: the gate, the driver switch and `setBatchNote`.
 - Modify `spec_auto_merge.go`: check 1a.
 - Modify `case_automation_test.go`, `gaos_automation_test.go`, `epic_batches_test.go`, `spec_auto_merge_test.go`,
-  `monorepo_test.go`.
+  `monorepo_test.go`, `approval_relay_test.go`.
+- Create `job_events_test.go` (the dashboard-door half of `TestApprovalGate`).
 - Modify `README.md`: the `not_github` row and the new codes.
 
 **Other ai-backend files:**
@@ -572,13 +737,16 @@ No schema change, no dashboard change, no config-store change, no `services/know
    - Leave `qa-auto/*` unprotected, so the token can push.
    - Keep secret CI/CD variables Protected.
    - Protect tags.
-   - Turn off **Settings → Repository → "Auto-close referenced issues on default branch"**.
+   - Turn off **Settings → Repository → "Auto-close referenced issues on default branch"**. The gate logs a warning
+     while it is on.
    - Make sure jobs on unprotected branches run only on isolated runners.
 4. **Live check.**
    - `create-automation` on one case gives an MR from `qa-auto/<case>`, with the URL the tool built.
    - An MR whose title or description contains `/approve`, `@all`, `Closes #1`, `Closes issue #1` and `Fixes ABC-1`
      (put there through the case title) runs nothing, notifies nobody and links nothing.
    - Without the token, the action answers 409 `no_write_token`.
+   - The startup and gate logs show no `auto-closes referenced issues` warning for the project.
+   - Approving a job after the token is revoked answers `write_token_rejected` and leaves the job waiting.
 
 ## 9. Non-goals and what keeps refusing
 
@@ -603,24 +771,27 @@ No schema change, no dashboard change, no config-store change, no `services/know
 - **R1. Write token rights.** The write token (Developer + `api`) can push to any unprotected branch, approve MRs,
   start pipelines on unprotected refs, play manual jobs and create unprotected tags. A group token can do this in
   every project of its group.
-  - The code pushes only `qa-auto/*`, with hooks off and with push redirects refused.
+  - The code pushes only `qa-auto/*`, to `repo_url` given explicitly, with hooks, global/system config, proxies and
+    redirects off, TLS forced on, and any repository config outside the allow-list refused (G10, §3.2).
   - It calls only the endpoints in §4.2.
   - `glSafe` keeps generated text from acting.
   - §8 step 3 bounds the rest: protected default branch, protected variables, protected tags and isolated runners.
 - **R2. Manual merges.** Every spec MR on GitLab needs a person to merge it (G6). Accepted.
-- **R3. Token expiry or revocation.** The token can expire or be revoked between enqueue and approval. Publish
-  re-checks it uncached before committing (§5.3), so the job fails with `write_token_rejected` before any remote
-  change. Within one publish (a few seconds), a revocation between push and POST leaves the branch. The job message
+- **R3. Token expiry or revocation.** The token can expire or be revoked between enqueue and approval. The approval
+  itself is gated uncached (§5.3), so it is refused and the job keeps waiting with no work lost. Publish re-checks it
+  again before committing, which covers the seconds between approval and publish. Within one publish (a few seconds), a revocation between push and POST leaves the branch. The job message
   names it and the recovery step.
 - **R4. Push rejected.** On CE, a push of `qa-auto/<code>` can be rejected for three reasons:
-  - The branch already exists, from an earlier MR. This gives `errBranchExists` with a recovery step.
-  - Someone protected `qa-auto/*`. This gives an authentication or permission error, `write_token_rejected`.
-  - A file is over the size limit. Git's sanitised error passes through.
+  - The branch already exists, from an earlier MR. This gives `ErrBranchExists` with a recovery step.
+  - Someone protected `qa-auto/*`. GitLab answers `[remote rejected] … You are not allowed to push code to protected
+    branches`, which §3.3 row 1 maps to `write_token_rejected`.
+  - A file is over the size limit (`[remote rejected] … pre-receive hook declined` without `protected branch`). Git's
+    sanitised error passes through (§3.3 row 4).
 
   Push rules, such as checking the commit email, are an EE feature and are not considered.
 - **R5. Half-done publish.** If the push succeeds and the MR cannot be created or adopted (422, a conflict, or
-  unreachable after the adoption lookup), the branch stays on the remote. The job fails with a message that names
-  `qa-auto/<code>` and the recovery step. A later attempt then hits `errBranchExists` until the branch is deleted.
+  unreachable after the lookup attempts of §4.2), the branch stays on the remote. The job fails with a message that names
+  `qa-auto/<code>` and the recovery step. A later attempt then hits `ErrBranchExists` until the branch is deleted.
   The branch is not deleted automatically, because that would need a second write call while the host may be failing.
 
 ## 11. Changes since rev 1
@@ -757,6 +928,11 @@ is the finding's number in that report. Severities are as reported.
 - GitLab does not act on `@` followed by U+200B, or on a closing keyword broken by U+200B.
 - `GET /projects/:id/members/all/:user_id` returns the token user's effective level for project and group access
   tokens on CE 19.x.
+- Rule 3 of §4.5 uses GitLab's **default** closing pattern. A self-managed instance can change it
+  (`gitlab_rails['gitlab_issue_closing_pattern']`); then the word list protects nothing, and the only safeguard left is
+  the auto-close setting of §8 step 3, which the gate checks and warns about (§4.2 call 3).
+- GitLab's push rejection texts used in §3.3 (`[remote rejected]`, `protected branch`, `HTTP Basic: Access denied`)
+  are those of CE 19.x with `LC_ALL=C`.
 
 If any of these fails, §4.5 or §4.2 changes before the implementation PR merges.
 
@@ -769,7 +945,7 @@ its report. Severities are as the reviewers reported them.
 |---|---|---|---|
 | rd-1 `runWrite` index gap | Blocker | PROPOSE FIX | §3.3 `childEnvFor`, contiguous; `TestRunWriteEnvGitSeesOnlyWriteHelper` runs git |
 | rd-2 origin dispatch incomplete | Major | PROPOSE FIX | §3.2 `originKind` table, fail closed |
-| rd-3 `originURL` underspecified | Major | PROPOSE FIX | §3.2 algorithm, `readRegular`, `errNoOrigin`, cases in §6 |
+| rd-3 `originURL` underspecified | Major | PROPOSE FIX | §3.2 algorithm, `readRegular`, `ErrNoOrigin`, cases in §6 |
 | rd-4 gate state and seams | Major | PROPOSE FIX | §4.4 `gateCache`, key, `now`, `Router.prWriteReady` |
 | rd-5 test hook bypasses client; TLS name | Major | PROPOSE FIX | §4.1 inject `dial` and `rootCAs` only; test host `example.com` |
 | rd-6 job error contract | Major | PROPOSE FIX | §5.1 one table; push auth and non-fast-forward mapped |
@@ -787,7 +963,7 @@ its report. Severities are as the reviewers reported them.
 | des-2 index gap | Major | PROPOSE FIX | as rd-1 |
 | des-3 gate only at enqueue; R3/R5 | Major | PROPOSE FIX | §5.3 uncached re-check before Commit; R3 and R5 rewritten |
 | des-4 scopes and MR feature not checked | Major | PROPOSE FIX | §4.2 calls 1 and 3 |
-| des-5 409 async race; non-fast-forward | Major | PROPOSE FIX | §4.2 branch head; §3.3 `errBranchExists` |
+| des-5 409 async race; non-fast-forward | Major | PROPOSE FIX | §4.2 branch head; §3.3 `ErrBranchExists` |
 | des-6 POST timeout leaves an unrecorded MR | Major | PROPOSE FIX | §4.2 adoption lookup on a timeout or 5xx too |
 | des-7 epic driver re-probes | Major | PROPOSE FIX | §5.2 stop the tick plus a note; failures cached |
 | des-8 one token per host | Major | PROPOSE FIX | G3 stated plainly; §8 step 1; R1 |
@@ -820,3 +996,46 @@ its report. Severities are as the reviewers reported them.
 | cb-18 neutralised text vs limits | Nit | PROPOSE FIX | §4.5 order and clip |
 
 No finding is contested.
+
+## 16. Round 3 triage
+
+Prefixes: **rd** readiness, **des** design (`GITLAB_MERGE_REQUESTS-review-3-*.md`). Severities are as reported.
+
+| Finding | Sev | Disposition | Note |
+|---|---|---|---|
+| des-1 local git config can turn off TLS or reroute the push | Blocker | PROPOSE FIX | G10; `writeEnv` ignores global/system config; `-c http.sslVerify=true -c http.proxy= -c http.followRedirects=false`; allow-list over the shared config and `config.worktree` (§3.2); `TestRunWriteAllowList` |
+| des-2 push target comes from the worktree | Major | PROPOSE FIX | G2: push to `fetchURL(repo_url)`, MR on the gate's project id; origin only a consistency guard; one origin, one `url`, no `insteadOf` |
+| des-3 lookup after timeout disagrees with the table | Major | PROPOSE FIX | §4.2 outcome table; 3 attempts over about 10 s; zero → `ErrGitHostUnreachable` naming the branch |
+| des-4 adoption ignores the author | Major | PROPOSE FIX | `author.id` must equal the token user's id, cached with the project id |
+| des-5 publish re-check throws away approved work | Major | PROPOSE FIX | §5.3 gate at approval on both doors; Commit re-check stays |
+| des-6 sentinels cannot carry the message | Nit | PROPOSE FIX | `HostError` (§5.1); `Error()` is the message; prefixes kept |
+| des-7 push-rejection mapping; locale | Nit | PROPOSE FIX | §3.3 table with precedence; `LC_ALL=C`; R4 fixed |
+| des-8 caller cancel cached | Nit | PROPOSE FIX | §4.4 `context.WithoutCancel`; caller-context errors not cached |
+| des-9 `pushurl=DISABLED` marker breaks Commit | Nit | PROPOSE FIX | §3.2: recognised as the tool's marker; GitHub path reads no extra config |
+| des-10 epic retries person-only errors forever | Nit | PROPOSE FIX | §5.2: `no_write_token`/`write_token_rejected` end the batch as `stopped` |
+| des-11 archived / repository disabled / protected `qa-auto/*` | Nit | PROPOSE FIX | §4.2 call 3; protected branch mapped at push (§3.3 row 1) |
+| des-12 custom closing pattern | Nit | PROPOSE FIX | §14; gate warns on `autoclose_referenced_issues` |
+| rd-1 job/API message cannot be produced | Major | PROPOSE FIX | `HostError`, exported sentinels, `gateErr(err, repoURL)` |
+| rd-2 golden row contradicts rule 3 | Major | PROPOSE FIX | `"a /approve b"` unchanged; `"a /close b"` row shows the break; case-insensitive comparison stated |
+| rd-3 adoption-lookup failure cases | Major | PROPOSE FIX | §4.2 outcome table; OpenPR timeouts (30 s POST, 10 s lookups) |
+| rd-4 push failure mapping vs R4 | Major | PROPOSE FIX | §3.3 table with exact substrings and precedence; R4 |
+| rd-5 `runWrite` signature vs behaviour and tests | Major | PROPOSE FIX | `writeEnv(host, safeDirs...)`, `runWrite(ctx, dir, safeDirs, host, pushURL, branch)`, `childEnvFor` returns `(env, n)`; the allow-list check lives in `runWrite`; hook test calls `runWrite` directly |
+| rd-6 redirect config incomplete; parser grammar | Major | PROPOSE FIX | allow-list replaces the block-list; `config.worktree` read; full grammar table; §3.2 row 4 requires `parseHostURL` |
+| rd-7 batch note write | Major | PROPOSE FIX | `setBatchNote` SQL; written only on change; cleared on the next success |
+| rd-8 OpenPR needs the project id | Nit | PROPOSE FIX | `gitlabProjectID(ctx, repoURL)`; `resetGateCache(t)` |
+| rd-9 unnamed origin errors; check order | Nit | PROPOSE FIX | `ErrOriginUnsafe` named and in §5.1; `originKind` after the existing validations |
+
+## 17. Changes since rev 3
+
+- **Push target** is `product_repos.repo_url` (G2): new `PushRepo`/`OpenPRRepo` take it, the old `Push`/`OpenPR` stay
+  as wrappers for the GitHub-only callers, and only `poolRepo` switches.
+- **Git config hardening** (G10): global and system config ignored, TLS forced on, no proxy or redirects, `LC_ALL=C`,
+  and an allow-list over the shared config and `config.worktree`; a full parser grammar.
+- **Errors**: one `HostError` carrier with exported sentinels; `Error()` is the user-facing message.
+- **OpenPR**: an outcome table for POST × lookup, three lookup attempts after a timeout or 5xx, adoption only of the
+  token user's own MR, and stated timeouts.
+- **Gate**: also at approval on both doors; probe under `context.WithoutCancel`; caller-cancel errors not cached;
+  archived and repository-disabled projects refused; auto-close warning.
+- **Push rejections**: an exact mapping table with precedence.
+- **Epic driver**: `setBatchNote`; person-only errors end the batch as `stopped`.
+- **Golden table** corrected; keyword comparison case-insensitive.
