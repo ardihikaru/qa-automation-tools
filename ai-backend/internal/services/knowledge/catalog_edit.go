@@ -199,8 +199,29 @@ type mdTable struct {
 	rows       [][]string
 }
 
+// splitRow splits a table row into its raw cells (trimmed, escapes kept): a '|' after an odd run of
+// backslashes is part of the cell, as in GFM and prettier.
 func splitRow(line string) []string {
-	parts := strings.Split(strings.TrimSpace(line), "|")
+	line = strings.TrimSpace(line)
+	var parts []string
+	var cur strings.Builder
+	run := 0
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case c == '\\':
+			run++
+			cur.WriteByte(c)
+		case c == '|' && run%2 == 0:
+			parts = append(parts, cur.String())
+			cur.Reset()
+			run = 0
+		default:
+			run = 0
+			cur.WriteByte(c)
+		}
+	}
+	parts = append(parts, cur.String())
 	if len(parts) < 3 {
 		return nil
 	}
@@ -303,8 +324,13 @@ func (t *mdTable) format() []string {
 		return s + strings.Repeat(" ", gap)
 	}
 	line := func(r []string) string {
-		cells := make([]string, n)
-		for i := 0; i < n; i++ {
+		// A row shorter than the header stays short (prettier does not add cells).
+		m := n
+		if len(r) > 0 && len(r) < n {
+			m = len(r)
+		}
+		cells := make([]string, m)
+		for i := 0; i < m; i++ {
 			v := ""
 			if i < len(r) {
 				v = r[i]

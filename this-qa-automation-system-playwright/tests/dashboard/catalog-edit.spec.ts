@@ -12,6 +12,9 @@
  *     1. its status changes, then reverts;
  *     2. its notes are typed in Indonesian (converted to English for the repo), then restored.
  *   Never set this in CI.
+ * - E2E_PUBLISH_EPIC=<epic> only: REAL "Publish drafts" of that epic. It opens a pull request with the
+ *   epic's local drafts on the automation repo and leaves it open for review (story-less cases go
+ *   under a new unmapped story). Not reverted: merge or close the PR. Never set this in CI.
  */
 
 import { test, expect, Page } from '@playwright/test';
@@ -22,6 +25,7 @@ const productName = process.env.QA_PRODUCT_NAME || 'SUT';
 const featureCode = process.env.E2E_CATALOG_FEATURE || 'A01.18';
 const write = process.env.E2E_CATALOG_WRITE === '1';
 const shots = process.env.E2E_SCREENSHOT_DIR;
+const publishEpic = process.env.E2E_PUBLISH_EPIC || '';
 
 const EDIT_TIMEOUT = 6 * 60_000;
 
@@ -211,6 +215,49 @@ test.describe('Catalog editing on the Knowledge page', () => {
       expect(final.release_status).toBe(from);
       expect(final.status_as_of || '').toBe(orig.status_as_of || '');
       expect(final.notes || '').toBe(orig.notes || '');
+    } finally {
+      await cleanup(page);
+    }
+  });
+
+  test('publish drafts of one epic opens a pull request', async ({ page }) => {
+    test.skip(!publishEpic, 'set E2E_PUBLISH_EPIC to publish that epic\'s drafts to the automation repo');
+    test.setTimeout(15 * 60_000);
+    try {
+      const pid = await login(page);
+      const preview = await (await page.request.get(`${kb(pid)}/publish/preview?epic=${publishEpic}`)).json();
+      expect(preview.publishable, 'publishable drafts').toBeGreaterThan(0);
+      const drafts: string[] = preview.drafts.filter((d: any) => d.publishable).map((d: any) => d.code);
+      console.log(`${publishEpic}: ${drafts.length} drafts, ${preview.auto_stories.length} new stories`);
+
+      await page.goto(`${config.dashboardUrl}/products/${pid}/knowledge`);
+      const panel = page.getByRole('region', { name: 'Local drafts and publishing' });
+      await expect(panel).toBeVisible({ timeout: 20000 });
+      await panel.getByText(/^Local drafts/).first().click();
+      const row = panel.locator('div').filter({ has: page.getByRole('heading', { name: new RegExp(`^Epic ${publishEpic}\\b`) }) }).last();
+      await expect(row.getByText(/ready/).first()).toBeVisible({ timeout: 20000 });
+      await row.getByRole('button', { name: 'Publish drafts' }).click();
+
+      let pub: any;
+      await expect
+        .poll(
+          async () => {
+            const list = (await (await page.request.get(`${kb(pid)}/publications`)).json()).publications ?? [];
+            pub = list.find((p: any) => p.epic_code === publishEpic);
+            return pub?.state ?? 'none';
+          },
+          { timeout: 10 * 60_000, intervals: [3000] },
+        )
+        .toMatch(/pr_open|merged|failed/);
+      expect(pub.state, `publication: ${pub.error ?? ''}`).toBe('pr_open');
+      expect(pub.pr_url).toMatch(/\/pull\/\d+$/);
+      for (const d of drafts) expect(pub.codes?.[d], `repo code of ${d}`).toMatch(new RegExp(`^TC-${publishEpic}-\\d{3}$`));
+      console.log(`published ${publishEpic}: ${pub.pr_url} codes ${JSON.stringify(pub.codes)}`);
+      // The panel shows the open PR.
+      await page.reload();
+      await panel.getByText(/^Local drafts/).first().click();
+      await expect(panel.getByRole('link', { name: /PR open/ }).first()).toBeVisible({ timeout: 20000 });
+      if (shots) await page.screenshot({ path: `${shots}/published.png`, fullPage: true });
     } finally {
       await cleanup(page);
     }
