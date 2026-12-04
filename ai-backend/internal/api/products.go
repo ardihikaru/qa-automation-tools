@@ -17,6 +17,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/auth"
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/models"
+	"github.com/qa-automation/ai-backend/internal/services/configstore"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
 	"github.com/qa-automation/ai-backend/internal/services/knowledge"
 	"github.com/qa-automation/ai-backend/internal/services/repopool"
@@ -483,6 +484,9 @@ func (r *Router) handleProducts(w http.ResponseWriter, req *http.Request) {
 	}
 
 	switch {
+	case len(parts) >= 2 && parts[1] == "runner-env":
+		// CONFIGURATION_AND_SECRETS.md section 7 (its own role checks).
+		r.handleRunnerEnv(w, req, id, parts[2:])
 	case len(parts) == 1:
 		switch req.Method {
 		case http.MethodGet:
@@ -502,6 +506,10 @@ func (r *Router) handleProducts(w http.ResponseWriter, req *http.Request) {
 			if _, err := d.Exec(req.Context(), `DELETE FROM products WHERE id=?`, id); err != nil {
 				writeOpError(w, "delete", err)
 				return
+			}
+			// The product's sealed runner env goes with it (no FK: config_values is keyed by scope).
+			if _, err := d.Exec(req.Context(), `DELETE FROM config_values WHERE scope = ?`, configstore.ProductScope(id)); err != nil {
+				log.Printf("products: delete runner env of %d: %v", id, err)
 			}
 			w.WriteHeader(http.StatusNoContent)
 		default:

@@ -53,6 +53,8 @@ func TestGuardedMigrationsAreKnown(t *testing.T) {
 		"ALTER TABLE kb_syncs ADD COLUMN sub_dir",                // MONOREPO_AND_GIT_HOSTS.md
 		"ALTER TABLE kb_catalog_edits MODIFY COLUMN entity_type", // KNOWLEDGE_AUTHORING.md
 		"ALTER TABLE kb_stories ADD COLUMN description",          // KNOWLEDGE_AUTHORING.md
+		"CREATE TABLE IF NOT EXISTS config_values",               // CONFIGURATION_AND_SECRETS.md
+		"CREATE TABLE IF NOT EXISTS config_audit",                // CONFIGURATION_AND_SECRETS.md
 	}
 	var got []string
 	for _, m := range migrations {

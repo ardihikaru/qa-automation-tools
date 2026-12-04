@@ -18,6 +18,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/seed"
 	"github.com/qa-automation/ai-backend/internal/services/ai"
+	"github.com/qa-automation/ai-backend/internal/services/configstore"
 	"github.com/qa-automation/ai-backend/internal/services/conversations"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
@@ -42,7 +43,6 @@ func main() {
 
 	// Check for database connection - make optional for deployment without DB
 	var database *db.DB
-	aiService := ai.NewFromConfig(cfg.Backend.AI)
 	var learningService *learning.Service
 	var skillsService *skills.Service
 
@@ -58,24 +58,44 @@ func main() {
 		} else {
 			defer database.Close()
 			log.Println("   Database: Connected ✓")
-
-			// Initialize DB-backed services (MySQL-backed *db.DB wrapper).
-			aiService.SetRecorder(&ai.SQLRecorder{DB: database.SQL})
-			learningService = learning.NewService(database)
-			skillsService = skills.NewService(database, aiService)
-
-			// Ensure built-in skills exist
-			ctx := context.Background()
-			if err := skillsService.EnsureBuiltinSkills(ctx); err != nil {
-				log.Printf("Warning: Failed to ensure builtin skills: %v", err)
-			}
 		}
 	} else {
 		log.Println("   Database: Not configured (running in standalone mode)")
 	}
 
+	// CONFIGURATION_AND_SECRETS.md 4.5: values saved in the dashboard (sealed under QATOOL_CONFIG_KEY)
+	// are set over the deploy env, then the config is read again. Everything below, including the
+	// AI client, repopool's env reads and the redaction lists, sees the result. Only key names are logged.
+	configStore := &configstore.Store{DB: database}
+	bootState := configstore.Boot(context.Background(), configStore)
+	config.ClearCache()
+	cfg = config.LoadConfig()
+
+	aiService := ai.NewFromConfig(cfg.Backend.AI)
+	if database != nil {
+		// Initialize DB-backed services (MySQL-backed *db.DB wrapper).
+		aiService.SetRecorder(&ai.SQLRecorder{DB: database.SQL})
+		learningService = learning.NewService(database)
+		skillsService = skills.NewService(database, aiService)
+
+		// Ensure built-in skills exist
+		ctx := context.Background()
+		if err := skillsService.EnsureBuiltinSkills(ctx); err != nil {
+			log.Printf("Warning: Failed to ensure builtin skills: %v", err)
+		}
+	}
+
 	// Initialize router with possibly nil database
 	router := api.NewRouter(database, aiService, learningService, skillsService)
+	router.SetConfigStore(configStore, bootState)
+	// POST /api/admin/restart wakes the shutdown path below (buffered, never blocks the handler).
+	restartCh := make(chan struct{}, 1)
+	router.SetRestartHook(func() {
+		select {
+		case restartCh <- struct{}{}:
+		default:
+		}
+	})
 
 	// Playwright jobs run in playwright-executor (systemd service on app-host).
 	// Without PLAYWRIGHT_EXECUTOR_URL, case_run jobs fail fast (no executor).
@@ -123,7 +143,7 @@ func main() {
 	router.StartProductVerifier(context.Background(), time.Duration(cfg.Backend.Products.VerifyIntervalMinutes)*time.Minute)
 	router.SetCaseAutomation(api.CaseAutomationConfig{
 		PoolHostDir: cfg.Backend.Products.PoolHostDir,
-		Secrets: append([]string{os.Getenv("GH_TOKEN"), cfg.Backend.GAOS.APIToken, cfg.Backend.GAOS.InboundToken, cfg.Backend.GAOS.ResultsToken,
+		Secrets: append([]string{os.Getenv("GH_TOKEN"), os.Getenv(configstore.EnvKey), cfg.Backend.GAOS.APIToken, cfg.Backend.GAOS.InboundToken, cfg.Backend.GAOS.ResultsToken,
 			cfg.Backend.Executor.Token, cfg.Backend.AI.ManagerSecretKey,
 			cfg.Backend.ObjectStore.AccessKey, cfg.Backend.ObjectStore.SecretKey}, repopool.TokenValues()...),
 	})
@@ -131,7 +151,7 @@ func main() {
 	// with the case-automation secrets plus the other server secrets.
 	if database != nil && aiService != nil {
 		aiService.SetConversationStore(&conversations.Store{DB: database, Screen: conversations.NewScreen(append([]string{
-			os.Getenv("GH_TOKEN"), cfg.Backend.GAOS.APIToken, cfg.Backend.GAOS.InboundToken, cfg.Backend.GAOS.ResultsToken,
+			os.Getenv("GH_TOKEN"), os.Getenv(configstore.EnvKey), cfg.Backend.GAOS.APIToken, cfg.Backend.GAOS.InboundToken, cfg.Backend.GAOS.ResultsToken,
 			cfg.Backend.Executor.Token, cfg.Backend.AI.ManagerSecretKey, cfg.Backend.ObjectStore.AccessKey, cfg.Backend.ObjectStore.SecretKey,
 			os.Getenv("DB_PASSWORD"), os.Getenv("ADMIN_PASSWORD"), os.Getenv("AI_SERVICE_PASSWORD"),
 			os.Getenv("RESULTS_INGEST_TOKEN"), os.Getenv("PLAYWRIGHT_EXECUTOR_TOKEN")}, repopool.TokenValues()...)...)})
@@ -280,10 +300,16 @@ func main() {
 	defer stopSignals()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
+	restarting := false
 	select {
 	case err := <-serveErr:
 		log.Fatal(err)
 	case <-sigCtx.Done():
+	case <-restartCh:
+		// CONFIGURATION_AND_SECRETS.md 6.3: same drain as SIGTERM, then main returns (exit 0) and
+		// Docker's restart policy starts the process again; the overlay applies the saved values.
+		restarting = true
+		log.Printf("restart requested from the dashboard: draining, then exiting so the container restarts")
 	}
 	// Graceful drain: refuse new case jobs, let in-flight HTTP finish (at most DrainTimeout).
 	// Running case jobs are not awaited: the next start retries them (ResumeOrphanedJobs).
@@ -295,6 +321,9 @@ func main() {
 		log.Printf("shutdown: %v", err)
 	}
 	stopServer()
+	if restarting {
+		log.Printf("exiting for the requested restart")
+	}
 }
 
 func getEnv(key, fallback string) string {

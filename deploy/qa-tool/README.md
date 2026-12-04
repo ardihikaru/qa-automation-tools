@@ -17,7 +17,7 @@ Everything private travels over the WireGuard mesh `10.8.0.0/24` (hub: `edge-hos
 
 ## Interface
 - `docker-compose.prod.yml`: the stack. The port is bound to the WG IP only (`QATOOL_BIND_IP`).
-- `nginx.dashboard.conf`: the in-container nginx (SPA + reverse proxy to `backend:8080`).
+- `nginx.dashboard.conf`: the in-container nginx (SPA + reverse proxy to `backend:8080`). It resolves `backend` through Docker's DNS per request (`resolver 127.0.0.11`, a variable `proxy_pass`), so a backend-only restart from the dashboard is reached again even on a new address.
 - `nginx-edge.conf`: a mirror of the edge-host vhost. The repo copy is the source of truth for content; the live file must stay byte-identical to it.
 - `.env.prod.example`: template for `.env.prod`, which lives only on app-host with mode 600 and is gitignored.
 - `deploy.sh [<sha> | --branch <b>]`: pulls the current branch, or checks out `<sha>` to roll back, or returns to branch `<b>` to roll forward. Then it runs `up -d --build` and gates on `database: connected` plus an anonymous `/api/auth/me` returning 401. Every run is appended to `deploys.log`.
@@ -33,6 +33,12 @@ Everything private travels over the WireGuard mesh `10.8.0.0/24` (hub: `edge-hos
 - **AI service account.** `AI_SERVICE_USERNAME` (`ai-service`) and `AI_SERVICE_PASSWORD` (at least 32 random characters) live in `.env.prod`, and the same credentials are in the owner's `~/.config/qa-automation/ai-service.env`. The user is seeded on the first start after they are set. The password is never overwritten afterwards, so rotate it through `POST /api/auth/change-password` while logged in as the service account, then update both files. The account can impersonate any user, Admins included, so treat it as an admin credential.
 - `deploy.sh` doesn't touch playwright-executor. When `playwright-executor/` changes, also run `deploy/playwright-executor/install.sh` (use `SKIP_DEPS=1` once the apt deps are installed).
 - The backend's cookie auth is enabled **only if the DB connects**. If `/health` shows `"database":"disconnected"`, the API is open. Treat that as an incident.
+
+- **Configuration storage** ([CONFIGURATION_AND_SECRETS.md](../../docs/designs/CONFIGURATION_AND_SECRETS.md)). Settings an Admin saves in the dashboard are AES-256-GCM sealed in `config_values` under `QATOOL_CONFIG_KEY` and set over this env file at every start; the env file stays the fallback.
+  - **Enable it** (once per instance): migrate (`config_values`, `config_audit`), then on app-host `umask 077; openssl rand -base64 32` into `QATOOL_CONFIG_KEY=` of that instance's env file (each instance its own key; back it up with the env file), then redeploy. Redeploy playwright-executor (`SKIP_DEPS=1 deploy/playwright-executor/install.sh`) **before** a backend that sends runner envs: an older executor refuses `params.env`.
+  - **Apply a saved server setting**: Configuration > Integrations & secrets > Restart to apply. The backend drains (`DrainTimeout`) and exits 0; `restart: unless-stopped` starts the same container again with the env it was created with (an edit of the env file itself still needs `deploy.sh`). Running case runs re-attach to the executor.
+  - **Recover from a bad saved value** when the UI is unreachable: from the workstation, `DELETE FROM config_values WHERE scope = 'server' AND k = '<KEY>';` on that instance's schema (credentials piped, never printed), then `docker compose ... restart backend`. The env file value applies again.
+  - Product runner envs saved in the app are sent with each case run; without one the executor reads `automation-<prefix>-<id>.env` as before.
 
 ## Side Effects
 - Writes to MySQL `qa_automation` on db-host.

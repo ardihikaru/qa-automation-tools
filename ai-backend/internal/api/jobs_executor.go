@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
 )
 
@@ -109,6 +110,9 @@ func (r *Router) runExecutorJob(id, jobType string, payload map[string]interface
 	}
 
 	params := caseRunParams(payload)
+	// CONFIGURATION_AND_SECRETS.md 7.1: the stored runner env rides in the executor params only,
+	// never in the job payload (job_runs).
+	r.withRunnerEnv(ctx, intFrom(payload["product_id"]), params, func(msg string) { r.addJobEvent(id, "warn", caseauto.StepRun, msg) })
 	run, err := r.submitOrReattach(ctx, id, runType, params)
 	if err != nil {
 		fail(err)

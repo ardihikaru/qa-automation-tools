@@ -72,6 +72,8 @@ type Router struct {
 
 	// Non-secret config snapshot for GET /api/settings. See settings.go.
 	settings SettingsInfo
+	// config is the sealed configuration storage and the restart hook (CONFIGURATION_AND_SECRETS.md).
+	config configState
 
 	// Auth wiring — nil when the database is unavailable. When set, all /api/*
 	// routes outside the allow-list go through requireAuth.
@@ -748,6 +750,16 @@ func (r *Router) dispatchAuthenticated(w http.ResponseWriter, req *http.Request)
 	// AI_CONVERSATIONS.md: /api/conversations[/{id}[/archive|unarchive]|/prune|/prunes].
 	if req.URL.Path == "/api/conversations" || strings.HasPrefix(req.URL.Path, "/api/conversations/") {
 		r.handleConversations(w, req)
+		return
+	}
+
+	// CONFIGURATION_AND_SECRETS.md: /api/config[/{key}|/audit|/test/{group}] and /api/admin/restart[/preview].
+	if req.URL.Path == "/api/config" || strings.HasPrefix(req.URL.Path, "/api/config/") {
+		r.handleConfig(w, req)
+		return
+	}
+	if req.URL.Path == "/api/admin/restart" || req.URL.Path == "/api/admin/restart/preview" {
+		r.handleAdminRestart(w, req)
 		return
 	}
 

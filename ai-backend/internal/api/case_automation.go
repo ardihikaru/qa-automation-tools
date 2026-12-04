@@ -955,6 +955,8 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 		"repo_dir": hostDir, "case_code": req.CaseCode, "spec_paths": []string{req.SpecPath},
 		"env_file": executorEnvFile(e.r.executorEnvPrefix, e.pid), "repair": req.Repair,
 	}
+	// CONFIGURATION_AND_SECRETS.md 7.1: same as runExecutorJob, so both submit paths send the env.
+	e.r.withRunnerEnv(ctx, e.pid, params, func(msg string) { emit("warn", caseauto.StepRun, msg) })
 	rctx, cancel := context.WithTimeout(ctx, e.r.executorTimeout)
 	defer cancel()
 	run, err := e.r.executor.Submit(rctx, executor.SubmitRequest{JobID: e.jobID, Type: "case_run", Params: params})

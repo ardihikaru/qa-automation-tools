@@ -6,6 +6,7 @@ import SubmitButton from '../../components/SubmitButton';
 import RepoCard, { BranchesField, RepoAction } from './RepoCard';
 import KnowledgeCard from '../knowledge/KnowledgeCard';
 import GaosCard from './GaosCard';
+import RunnerEnvCard from './RunnerEnvCard';
 import CaseResultsCard from './CaseResultsCard';
 import {
   ApiError,
@@ -416,6 +417,9 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
       <KnowledgeCard product={product} canWrite={canVerify} canSetFormat={canToggle} onProductChange={onChange} />
 
       <GaosCard product={product} gaosConfigured={gaosConfigured} canToggle={canToggle} onChange={onChange} />
+
+      {/* CONFIGURATION_AND_SECRETS.md 8.4: Admin and DevOps (the server checks too). */}
+      {canToggle && <RunnerEnvCard product={product} />}
 
       <CaseResultsCard product={product} />
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import SubmitButton from '../../components/SubmitButton';
 import GaosDecisions from './GaosDecisions';
 import { ApiError, GAOS_ID_RE, GaosPushResult, Product, api } from './api';
@@ -66,12 +67,12 @@ export default function GaosCard({ product, gaosConfigured, canToggle, onChange 
   const toggleBlockedWhy = !canToggle
     ? 'Only Admin and DevOps can change this.'
     : !gaosConfigured && !g.integrated
-      ? 'Not configured on this server: set GAOS_API_URL and GAOS_API_TOKEN in the backend environment.'
+      ? 'Not configured on this server: set the GAOS API URL and token under Configuration → Integrations & secrets, then restart.'
       : null;
   const inputBlockedWhy = !canToggle
     ? 'Only Admin and DevOps can change this.'
     : !gaosConfigured
-      ? 'Not configured on this server: set GAOS_API_URL and GAOS_API_TOKEN in the backend environment.'
+      ? 'Not configured on this server: set the GAOS API URL and token under Configuration → Integrations & secrets, then restart.'
       : null;
 
   async function run(kind: 'toggle' | 'save' | 'sync', fn: () => Promise<void>) {
@@ -149,7 +150,17 @@ export default function GaosCard({ product, gaosConfigured, canToggle, onChange 
       </div>
 
       {toggleBlockedWhy && (
-        <p role="note" className="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded px-2 py-1">{toggleBlockedWhy}</p>
+        <p role="note" className="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded px-2 py-1">
+          {toggleBlockedWhy}
+          {!gaosConfigured && canToggle && (
+            <>
+              {' '}
+              <Link to="/settings?tab=integrations" className="underline font-medium">
+                Open configuration
+              </Link>
+            </>
+          )}
+        </p>
       )}
 
       <div className="flex flex-wrap items-end gap-2">

@@ -8,6 +8,7 @@ GAOS integration (spec: [GAOS_INTEGRATION.md](../../../../docs/designs/GAOS_INTE
 - `Start(productID) (*Run, error)`: a manual push in the background. Errors: `ErrNotConfigured`, `ErrNotIntegrated`, `ErrBusy`. `Run.Done` closes at the end; `Run.Result()` is the last pass's `Result` (`status` ok/partial/failed, `note`, counts, `rejected_sample`).
 - `Trigger(productID)`: automatic start (never blocks, never errors, ignores a product that is not integrated); a trigger during a push makes the running push run once more. `Retry(productID)`: `Trigger` only when the last outcome is not `ok`.
 - `StartSweeper(ctx, interval)`: the outbox sweeper (`sweeper.go`), started by `cmd/server/main.go` with a 1 minute interval; first sweep 5 s after start.
+- `Probe(ctx, apiURL, token, timeout)` (`probe.go`): one read-only `GET /products` with a candidate URL and token for the configuration test endpoint (CONFIGURATION_AND_SECRETS.md 6.2); stores nothing, the note never holds the token, URL or body.
 - `Derive(ctx, productID)` (`derived.go`) returns the planning fields the push derives per case; the decisions view compares them with `gaos_decisions`.
 - Wired by `cmd/server/main.go` to `knowledge.Syncer.OnSucceeded` and `OnUnchanged`, and (as `Trigger`) to `Router.SetOnResultsStored`, so an upload that stored results starts a push, and to the products API (`internal/api/products_gaos.go`).
 
