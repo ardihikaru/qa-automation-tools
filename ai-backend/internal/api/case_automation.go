@@ -105,6 +105,7 @@ func (r *Router) loadCase(ctx context.Context, d *db.DB, pid int, code string) (
 
 type automationRepo struct {
 	ID      int
+	Name    string // product_repos.name (CASE_AUTOMATION_AGENT.md: manifest repos.automation)
 	RepoURL string
 	RootDir string // the git checkout (fetch, worktrees, push)
 	// SubDir is the automation project inside the checkout (a monorepo; "" = RootDir). Spec paths,
@@ -122,7 +123,7 @@ const errPRNeedsGitHub = "automation PRs need a GitHub repository; this automati
 func loadAutomationRepo(ctx context.Context, d *db.DB, pid int) (*automationRepo, error) {
 	var a automationRepo
 	var legacy string
-	err := d.QueryRow(ctx, `SELECT r.id, r.repo_url, r.root_dir, r.sub_dir, p.branch FROM product_repos r JOIN products p ON p.id = r.product_id WHERE r.product_id = ? AND r.is_automation = 1`, pid).Scan(&a.ID, &a.RepoURL, &a.RootDir, &a.SubDir, &legacy)
+	err := d.QueryRow(ctx, `SELECT r.id, r.name, r.repo_url, r.root_dir, r.sub_dir, p.branch FROM product_repos r JOIN products p ON p.id = r.product_id WHERE r.product_id = ? AND r.is_automation = 1`, pid).Scan(&a.ID, &a.Name, &a.RepoURL, &a.RootDir, &a.SubDir, &legacy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -328,6 +329,9 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		payload["env_file"] = executorEnvFile(r.executorEnvPrefix, pid)
 	} else {
 		jobType = "case_create"
+		// CASE_AUTOMATION_AGENT.md decision 2: the machine version is decided now, from the
+		// automation repo's default branch in the pool; a job without it runs v1.
+		payload["agent_version"] = r.agentVersionFor(ctx, repo, action)
 		payload["spec_paths"] = []string{}
 		payload["branch"] = repopool.AutoBranch(code)
 		payload["pr_url"] = ""
@@ -665,7 +669,7 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 	job = caseauto.Job{
 		ID: jobID, ProductID: pid, ProductName: name, DefaultBranch: repo.DefaultBranch, AllowedHosts: hosts,
 		Branch: repopool.AutoBranch(code),
-		Case:   caseauto.Case{Code: code, Scenario: c.Scenario, StoryCode: c.StoryCode, StoryText: storyText.String, Features: features},
+		Case:   caseauto.Case{Code: code, Scenario: c.Scenario, StoryCode: c.StoryCode, StoryText: storyText.String, Features: features, Level: c.Level},
 	}
 	job.GaosProductID = r.gaosProductFor(ctx, d, pid)
 	job.Kind, _ = payload["kind"].(string)
@@ -685,6 +689,15 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 		}
 	}
 	job.UpdateNote, _ = payload["update_note"].(string)
+	// CASE_AUTOMATION_AGENT.md: a job enqueued before the field existed has none and runs v1.
+	if intFrom(payload["agent_version"]) == caseauto.AgentVersion2 && job.UpdateNote == "" {
+		job.AgentVersion = caseauto.AgentVersion2
+		job.V2 = caseauto.V2StateFromPayload(payload)
+		job.AutomationRepo = repo.Name
+		if job.ProductRepos, err = r.productRepoNames(ctx, d, pid); err != nil {
+			return job, nil, err
+		}
+	}
 	return job, repo, nil
 }
 
@@ -723,6 +736,10 @@ func (r *Router) newMachine(d *db.DB, jobID string, pid int, repo *automationRep
 	if r.repoPool != nil {
 		m.AutoMerge = r.newSpecAutoMerger(d, jobID, repo.ID, repo.SubDir) // GAOS_RELEASE_B.md §4
 	}
+	// CASE_AUTOMATION_AGENT.md (v2 only; v1 never reads them).
+	m.Catalog = catalogRenderer{}
+	m.Routes = navRoutes{d: d}
+	m.Queue = productQueue{d: d}
 	return m
 }
 
@@ -914,7 +931,11 @@ func (p *poolRepo) WriteFile(ws caseauto.Workspace, rel string, data []byte) err
 	if !runnableSpec(rel) || !strings.Contains(rel, "/") {
 		return errors.New("refusing to write outside tests/web or tests/api/rest")
 	}
-	ws = p.project(ws)
+	return writeConfinedFile(p.project(ws), rel, data)
+}
+
+// writeConfinedFile writes rel inside ws (created with its directories), never through a symlink.
+func writeConfinedFile(ws caseauto.Workspace, rel string, data []byte) error {
 	abs, err := confined(ws, rel)
 	if err != nil {
 		return err
@@ -990,6 +1011,9 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 		"repo_dir": hostDir, "case_code": req.CaseCode, "spec_paths": []string{req.SpecPath},
 		"env_file": executorEnvFile(e.r.executorEnvPrefix, e.pid), "repair": req.Repair,
 	}
+	if req.RepeatEach > 0 {
+		params["repeat_each"] = req.RepeatEach // CASE_AUTOMATION_AGENT.md §8 (v2 only)
+	}
 	// CONFIGURATION_AND_SECRETS.md 7.1: same as runExecutorJob, so both submit paths send the env.
 	e.r.withRunnerEnv(ctx, e.pid, params, func(msg string) { emit("warn", caseauto.StepRun, msg) })
 	rctx, cancel := context.WithTimeout(ctx, e.r.executorTimeout)
@@ -1018,7 +1042,7 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 		e.r.recordRun(ctx, runhistory.RunIn{ProductID: e.pid, Source: runhistory.SourceCaseCreate, RunRef: e.jobID, JobID: e.jobID, CaseCode: req.CaseCode, RunIndex: &idx}, v.Report)
 	}
 	tail, _ := final.Result["tail"].(string)
-	return caseauto.RunResult{Pass: v.Pass, Message: v.Message, Tail: tail, Passed: v.Passed, Failed: v.Failed, Skipped: v.Skipped}, nil
+	return caseauto.RunResult{Pass: v.Pass, Message: v.Message, Tail: tail, Passed: v.Passed, Failed: v.Failed, Skipped: v.Skipped, Report: final.Result}, nil
 }
 
 // answerBy names the caller for the event log.

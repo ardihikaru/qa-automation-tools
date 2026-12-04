@@ -12,7 +12,10 @@ import (
 
 // Job type -> playwright-executor run type.
 var executorRunTypes = map[string]string{
-	"case_run": "case_run", // CASE_AUTOMATION.md
+	"case_run": executor.RunTypeCaseRun, // CASE_AUTOMATION.md
+	// CASE_AUTOMATION_AGENT.md §8: static checks; submitted only inside a v2 case_create job
+	// (executorRunner.Check), never as a job of its own.
+	"case_check": executor.RunTypeCaseCheck,
 }
 
 // SetExecutor makes case_run jobs dispatch to playwright-executor. timeout bounds queueing + execution per job.
@@ -104,7 +107,7 @@ func (r *Router) runExecutorJob(id, jobType string, payload map[string]interface
 	}
 
 	runType, ok := executorRunTypes[jobType]
-	if !ok {
+	if !ok || jobType == "case_check" {
 		fail(fmt.Errorf("job type %q is not supported by playwright-executor", jobType))
 		return
 	}

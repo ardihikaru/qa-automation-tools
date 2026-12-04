@@ -57,7 +57,14 @@ func Fingerprint(s string) string {
 const (
 	PrefixRefused = "the reply was refused: "
 	PrefixNotPass = "the spec did not pass: "
+	// The v2 machine (caseauto/machine_v2.go, CASE_AUTOMATION_AGENT.md §9): a reviewer's
+	// CHANGES_REQUIRED findings and new static check errors.
+	PrefixReviewChanges = "the review asked for changes: "
+	PrefixCheckErrors   = "the check found new errors: "
 )
+
+// failurePrefixes are every prefix a failure event starts with.
+var failurePrefixes = []string{PrefixRefused, PrefixNotPass, PrefixReviewChanges, PrefixCheckErrors}
 
 // IsHumanOutcome reports whether a job error records a human decision (epicauto.HumanOutcome) or
 // an approval wait that ended; the repeated-failure source ignores those.
@@ -77,7 +84,7 @@ var genericRe = regexp.MustCompile(`^(?:<code> )?(?:failed|passed|was skipped)$`
 // excerpt is the signature.
 func Signature(msg string) (string, bool) {
 	s := strings.TrimSpace(msg)
-	for _, p := range []string{PrefixRefused, PrefixNotPass} {
+	for _, p := range failurePrefixes {
 		if strings.HasPrefix(strings.ToLower(s), p) {
 			s = strings.TrimSpace(s[len(p):])
 			break
