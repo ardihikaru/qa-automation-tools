@@ -24,6 +24,7 @@ import FeaturePicker from './FeaturePicker';
 import { epicOptions, storyOptions, withCurrent } from './pickerOptions';
 import { LangToggle, TranslateHint } from './TypingLang';
 import DraftInfoTip from './DraftInfo';
+import CaseFields from './CaseFields';
 import type { KbLang } from './lang';
 
 export type DraftKind = 'story' | 'test_case';
@@ -268,27 +269,14 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
               <AutoGrowTextarea value={scenario} onChange={(e) => setScenario(e.target.value)} onSubmitKey={() => void submit()} minRows={4} className={`${areaCls} font-mono`} />
               <span className="block text-xs text-gray-500 mt-1">{NEWLINE_HINT}</span>
             </label>
-            <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-              {(
-                [
-                  ['Polarity', polarity, setPolarity, enums.polarity],
-                  ['Level', level, setLevel, enums.level],
-                  ['Priority', priority, setPriority, enums.priority],
-                  ['Status', status, setStatus, enums.status],
-                ] as [string, string, (v: string) => void, string[]][]
-              ).map(([label, v, set, opts]) => (
-                <label key={label} className="block">
-                  <span className={labelCls}>{label}</span>
-                  <select value={v} onChange={(e) => set(e.target.value)} className={`${selectCls} w-full`}>
-                    {opts.map((o) => (
-                      <option key={o} value={o}>
-                        {o}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-            </div>
+            <CaseFields
+              fields={{
+                polarity: { value: polarity, set: setPolarity, options: enums.polarity },
+                level: { value: level, set: setLevel, options: enums.level },
+                priority: { value: priority, set: setPriority, options: enums.priority },
+                status: { value: status, set: setStatus, options: enums.status },
+              }}
+            />
             <label className="block">
               <span className={labelCls}>Spec paths {status === 'automated' && <span className="text-red-600">*</span>}</span>
               <textarea value={specs} onChange={(e) => setSpecs(e.target.value)} rows={2} className={`${areaCls} font-mono`} placeholder="tests/outreg/register.spec.ts (one per line)" />

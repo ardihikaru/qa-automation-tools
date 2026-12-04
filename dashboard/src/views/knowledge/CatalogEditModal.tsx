@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import { Check, Circle, ExternalLink, GitPullRequest, Loader2, X } from 'lucide-react';
 import Modal from '../../components/Modal';
 import SubmitButton from '../../components/SubmitButton';
+import CaseFields from './CaseFields';
 import AutoGrowTextarea from '../../components/AutoGrowTextarea';
 import { useAuth } from '../../auth/AuthContext';
 import {
@@ -621,28 +622,15 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
                   <span className={labelCls}>Scenario (Given / When / Then)</span>
                   <AutoGrowTextarea value={scenario} onChange={(e) => setScenario(e.target.value)} minRows={4} maxHeight={320} className={`${areaCls} font-mono`} />
                 </label>
-                <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-                  {(
-                    [
-                      ['Polarity', polarity, setPolarity, CASE_POLARITIES],
-                      ['Level', level, setLevel, CASE_LEVELS],
-                      ['Priority', priority, setPriority, CASE_PRIORITIES],
-                      ['Status', caseStatus, setCaseStatus, CASE_STATUSES],
-                    ] as [string, string, (v: string) => void, string[]][]
-                  ).map(([label, v, set, opts]) => (
-                    <label key={label} className="block">
-                      <span className={labelCls}>{label}</span>
-                      <select value={v} onChange={(e) => set(e.target.value)} className={`${selectCls} w-full`}>
-                        {!opts.includes(v) && <option value={v}>{v}</option>}
-                        {opts.map((o) => (
-                          <option key={o} value={o}>
-                            {o}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ))}
-                </div>
+                <CaseFields
+                  keepUnknown
+                  fields={{
+                    polarity: { value: polarity, set: setPolarity, options: CASE_POLARITIES },
+                    level: { value: level, set: setLevel, options: CASE_LEVELS },
+                    priority: { value: priority, set: setPriority, options: CASE_PRIORITIES },
+                    status: { value: caseStatus, set: setCaseStatus, options: CASE_STATUSES },
+                  }}
+                />
                 <label className="block">
                   <span className={labelCls}>Spec paths {caseStatus === 'automated' && <span className="text-red-600">*</span>}</span>
                   <textarea value={specs} onChange={(e) => setSpecs(e.target.value)} rows={2} className={`${areaCls} font-mono`} placeholder="tests/outreg/register.spec.ts (one per line)" />
