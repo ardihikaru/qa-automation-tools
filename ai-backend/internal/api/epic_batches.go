@@ -19,7 +19,6 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/epicauto"
-	"github.com/qa-automation/ai-backend/internal/services/repopool"
 )
 
 // EPIC_AUTOMATION.md: "Automate epic". A batch is a snapshot list of an epic's eligible cases;
@@ -231,6 +230,13 @@ func setBatchStatus(ctx context.Context, d *db.DB, id, status, note string) (boo
 	return res.RowsAffected() == 1, nil
 }
 
+// setBatchNote writes the note of a running batch, only when it changes (GITLAB_MERGE_REQUESTS.md §5.2).
+func setBatchNote(ctx context.Context, d *db.DB, id, note string) error {
+	note = clip(note, 300)
+	_, err := d.Exec(ctx, `UPDATE epic_batches SET note = ? WHERE id = ? AND status = 'running' AND note <> ?`, note, id, note)
+	return err
+}
+
 // isDupKey reports a MySQL duplicate-key error (1062).
 func isDupKey(err error) bool {
 	var me *mysql.MySQLError
@@ -407,8 +413,10 @@ func (r *Router) epicStart(ctx context.Context, w http.ResponseWriter, req *http
 		writeCodedError(w, http.StatusConflict, "no_repo", "the product has no automation repo")
 		return
 	}
-	if !repopool.IsGitHub(repo.RepoURL) {
-		writeCodedError(w, http.StatusConflict, "not_github", errPRNeedsGitHub)
+	// GITLAB_MERGE_REQUESTS.md §5.2: the write gate (GitHub passes; a GitLab host needs its write token).
+	if err := r.gate(ctx, repo.RepoURL, false); err != nil {
+		e := gateErr(err, repo.RepoURL)
+		writeCodedError(w, e.Status, e.Code, e.Msg)
 		return
 	}
 	codes, err := eligibleCodes(ctx, d, pid, epic)
@@ -594,11 +602,26 @@ func (r *Router) epicStep(ctx context.Context, d *db.DB, b *epicBatch) {
 		})
 		if res.Err == nil {
 			log.Printf("epic batch %s %s: enqueued %s job %s", b.ID, b.Epic, code, res.JobID)
+			if err := setBatchNote(ctx, d, b.ID, ""); err != nil { // a gate error's note is cleared on success
+				log.Printf("epic batch %s: clearing the note: %v", b.ID, err)
+			}
 			continue
 		}
 		switch res.Err.Code {
 		case "draining", "unconfigured", "batch_not_running":
 			return // nothing more this tick; not a failure of the case
+		case "git_host_unreachable", "git_host_redirected":
+			// GITLAB_MERGE_REQUESTS.md §5.2: retried next tick; the note says why.
+			if err := setBatchNote(ctx, d, b.ID, res.Err.Msg); err != nil {
+				log.Printf("epic batch %s: note: %v", b.ID, err)
+			}
+			return
+		case "no_write_token", "write_token_rejected":
+			// Needs a person (a token and a redeploy): the batch ends as stopped with the message.
+			if _, err := setBatchStatus(ctx, d, b.ID, epicauto.BatchStopped, res.Err.Msg); err != nil {
+				log.Printf("epic batch %s: stop: %v", b.ID, err)
+			}
+			return
 		case "case_active", "has_spec", "not_found", "not_runnable":
 			// shows as active or skipped on the next look
 		default:

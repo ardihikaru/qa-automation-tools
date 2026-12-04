@@ -183,13 +183,38 @@ func (r *Router) handleCaseAction(w http.ResponseWriter, req *http.Request, pid 
 			w.Header().Set("Retry-After", "30")
 		}
 		if res.ActiveJobID != "" {
-			writeJSON(w, e.Status, map[string]any{"error": e.Msg, "job_id": res.ActiveJobID})
+			writeJSON(w, e.Status, map[string]any{"error": e.Msg, "code": e.Code, "job_id": res.ActiveJobID})
 			return
 		}
-		writeJSONError(w, e.Status, e.Msg)
+		writeCodedError(w, e.Status, e.Code, e.Msg)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": res.JobID})
+}
+
+// gateErr maps a write-gate error to a refusal (GITLAB_MERGE_REQUESTS.md §5.1): errors.Is in table
+// order; the message is the HostError's own text, else the table text; anything else is 500.
+func gateErr(err error, repoURL string) *caseErr {
+	host := repopool.RepoHost(repoURL)
+	msg := err.Error()
+	var he *repopool.HostError
+	if !errors.As(err, &he) {
+		msg = (&repopool.HostError{Kind: err, Host: host}).Error()
+	}
+	switch {
+	case errors.Is(err, repopool.ErrNotGitHub):
+		return &caseErr{Status: http.StatusConflict, Code: "not_github", Msg: errPRNeedsGitHub}
+	case errors.Is(err, repopool.ErrNoWriteToken):
+		return &caseErr{Status: http.StatusConflict, Code: "no_write_token", Msg: msg}
+	case errors.Is(err, repopool.ErrWriteTokenRejected):
+		return &caseErr{Status: http.StatusConflict, Code: "write_token_rejected", Msg: msg}
+	case errors.Is(err, repopool.ErrGitHostRedirected):
+		return &caseErr{Status: http.StatusBadGateway, Code: "git_host_redirected", Msg: msg}
+	case errors.Is(err, repopool.ErrGitHostUnreachable):
+		return &caseErr{Status: http.StatusBadGateway, Code: "git_host_unreachable", Msg: msg}
+	}
+	log.Printf("write gate: %v", err)
+	return &caseErr{Status: http.StatusInternalServerError, Code: "internal", Msg: "internal error"}
 }
 
 // caseEnqueueIn is what enqueueCaseAction needs. BatchID is set only by the epic driver
@@ -213,7 +238,7 @@ type caseEnqueueIn struct {
 // caseErr is a refusal, typed so a non-HTTP caller (the epic driver) can act on it.
 type caseErr struct {
 	Status     int
-	Code       string // unconfigured | draining | no_repo | not_found | not_runnable | not_github | has_spec | no_spec | case_active | batch_not_running | bad_spec | internal
+	Code       string // unconfigured | draining | no_repo | not_found | not_runnable | not_github | no_write_token | write_token_rejected | git_host_redirected | git_host_unreachable | has_spec | no_spec | case_active | batch_not_running | bad_spec | internal
 	Msg        string
 	RetryAfter bool
 }
@@ -269,8 +294,12 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		return refuse(http.StatusConflict, "no_spec", "the case has no automation spec to update")
 	case repo == nil:
 		return refuse(http.StatusConflict, "no_repo", "the product has no automation repo")
-	case action != "run" && !repopool.IsGitHub(repo.RepoURL):
-		return refuse(http.StatusConflict, "not_github", errPRNeedsGitHub)
+	}
+	if action != "run" {
+		// GITLAB_MERGE_REQUESTS.md §5.2: the write gate (GitHub passes; a GitLab host needs its write token).
+		if err := r.gate(ctx, repo.RepoURL, false); err != nil {
+			return caseEnqueue{Err: gateErr(err, repo.RepoURL)}
+		}
 	}
 	payload := map[string]interface{}{"product_id": pid, "case_code": code, "triggered_by": in.TriggeredBy}
 	jobType := "case_run"
@@ -912,6 +941,12 @@ func (p *poolRepo) DiffStat(ctx context.Context, ws caseauto.Workspace, rel stri
 }
 
 func (p *poolRepo) Commit(ctx context.Context, ws caseauto.Workspace, message, rel string) error {
+	// GITLAB_MERGE_REQUESTS.md §5.3: the gate again, uncached, before anything is committed or pushed.
+	if !repopool.IsGitHub(p.repo.RepoURL) {
+		if err := p.r.gate(ctx, p.repo.RepoURL, true); err != nil {
+			return err
+		}
+	}
 	return p.r.repoPool.Commit(ctx, ws.Dir, message, []string{p.repoPath(rel)})
 }
 
@@ -919,7 +954,7 @@ func (p *poolRepo) Push(ctx context.Context, ws caseauto.Workspace) error {
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpPush); err != nil {
 		return err
 	}
-	return p.r.repoPool.Push(ctx, ws.Dir, ws.Branch)
+	return p.r.repoPool.PushRepo(ctx, ws.Dir, ws.Branch, p.repo.RepoURL)
 }
 
 // HeadSHA implements caseauto.HeadReader (GAOS_RELEASE_B.md §3.3).
@@ -931,7 +966,7 @@ func (p *poolRepo) OpenPR(ctx context.Context, ws caseauto.Workspace, title, bod
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
 		return "", err
 	}
-	return p.r.repoPool.OpenPR(ctx, ws.Dir, ws.Base, ws.Branch, title, body)
+	return p.r.repoPool.OpenPRRepo(ctx, ws.Dir, ws.Base, ws.Branch, title, body, p.repo.RepoURL)
 }
 
 // executorRunner is caseauto.Executor over playwright-executor (case_run on the worktree).

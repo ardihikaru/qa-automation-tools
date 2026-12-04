@@ -127,6 +127,12 @@ func main() {
 			state = "token set"
 		}
 		log.Printf("   Git host %s allowed: %s=%s", h, repopool.TokenEnvName(h), state)
+		// GITLAB_MERGE_REQUESTS.md §3.1: the write token for spec merge requests (never its value).
+		wstate := "unset"
+		if os.Getenv(repopool.WriteTokenEnvName(h)) != "" {
+			wstate = "token set"
+		}
+		log.Printf("   Git host %s write: %s=%s", h, repopool.WriteTokenEnvName(h), wstate)
 	}
 	pool := repopool.New(cfg.Backend.Products.PoolDir)
 	if pool != nil {

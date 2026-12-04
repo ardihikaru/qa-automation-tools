@@ -184,7 +184,7 @@ func TestCredentialHelperRuns(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
-	script := strings.TrimPrefix(credentialHelper("git.example.com"), "!")
+	script := strings.TrimPrefix(credentialHelper("git.example.com", TokenEnvName("git.example.com")), "!")
 	run := func(op string) string {
 		cmd := exec.Command("sh", "-c", script+` "$@"`, "helper", op)
 		cmd.Env = []string{"QA_GIT_TOKEN__GIT_EXAMPLE_COM=" + fakeToken}
@@ -306,6 +306,22 @@ func TestOpenPRRefusesNonGitHubOrigin(t *testing.T) {
 	// An origin on another host: refused before gh is started.
 	gitT(t, wt, "remote", "set-url", "origin", "https://git.example.com/group/monorepo.git")
 	if _, err := p.OpenPR(context.Background(), wt, "main", "qa-auto/tc-a-002", "title", "body"); !errors.Is(err, ErrNotGitHub) {
+		t.Fatalf("want ErrNotGitHub, got %v", err)
+	}
+	// GITLAB_MERGE_REQUESTS.md: on an allowed host the GitLab path runs. Without a write token it is
+	// ErrNoWriteToken; without the product repo URL (the old OpenPR entry point) ErrOriginUnsafe.
+	withGitHosts(t, "git.example.com")
+	resetGateCache(t)
+	t.Setenv(WriteTokenEnvName("git.example.com"), "")
+	if _, err := p.OpenPRRepo(context.Background(), wt, "main", "qa-auto/tc-a-002", "title", "body", "https://git.example.com/group/monorepo"); !errors.Is(err, ErrNoWriteToken) {
+		t.Fatalf("want ErrNoWriteToken, got %v", err)
+	}
+	if _, err := p.OpenPR(context.Background(), wt, "main", "qa-auto/tc-a-002", "title", "body"); !errors.Is(err, ErrOriginUnsafe) {
+		t.Fatalf("want ErrOriginUnsafe, got %v", err)
+	}
+	// An ssh/scp origin on the allowed host is still refused.
+	gitT(t, wt, "remote", "set-url", "origin", "git@git.example.com:group/monorepo.git")
+	if _, err := p.OpenPRRepo(context.Background(), wt, "main", "qa-auto/tc-a-002", "title", "body", "https://git.example.com/group/monorepo"); !errors.Is(err, ErrNotGitHub) {
 		t.Fatalf("want ErrNotGitHub, got %v", err)
 	}
 	for remote, off := range map[string]bool{

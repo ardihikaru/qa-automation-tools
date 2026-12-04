@@ -334,3 +334,87 @@ func TestTheEnqueuePathCarriesTheBatchAndHonoursCancel(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond) // let the background job fail before the schema is dropped
 }
+
+// gitlabEpicRouter is the enqueue-capable router of TestTheEnqueuePath… on a GitLab automation repo.
+func gitlabEpicRouter(t *testing.T) (*Router, *db.DB) {
+	t.Helper()
+	r, d := epicFixture(t)
+	withGitHosts(t, "git.example.com")
+	exec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	t.Cleanup(exec.Close)
+	r.SetExecutor(executor.New(executor.Config{URL: exec.URL, Token: "t"}), time.Minute)
+	r.SetRepoPool(repopool.New(t.TempDir()))
+	r.SetCaseAutomation(CaseAutomationConfig{PoolHostDir: "/pool"})
+	r.aiService = ai.NewFromConfig(config.AIConfig{Provider: "ai-manager", ManagerURL: "http://127.0.0.1:1", ManagerLoginID: "x", ManagerSecretKey: "y", ManagerProvider: "claude-v3"})
+	if !r.aiService.Configured() {
+		t.Skip("the fake AI manager did not count as configured")
+	}
+	must(t, d, `INSERT INTO product_repos (product_id, name, repo_url, root_dir, is_main, is_automation) VALUES (1,'auto','https://git.example.com/group/auto','auto-dir',1,1)`)
+	return r, d
+}
+
+// GITLAB_MERGE_REQUESTS.md §5.2: starting an epic batch on a GitLab repo goes through the gate.
+func TestEpicBatchGitLabGate(t *testing.T) {
+	r, d := gitlabEpicRouter(t)
+	addCase(t, d, "TC-AUTH-001", "AUTH", "planned", "", "P0", `[]`)
+	call := func() (int, map[string]string) {
+		req := httptest.NewRequest("POST", "/x", nil)
+		req = req.WithContext(auth.SetUser(req.Context(), &auth.User{ID: "u1", Role: "QA"}))
+		w := httptest.NewRecorder()
+		r.handleEpicAutomation(w, req, 1, "AUTH", "automate", true)
+		var m map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &m)
+		return w.Code, m
+	}
+	r.prWriteReady = func(context.Context, string, bool) error {
+		return &repopool.HostError{Kind: repopool.ErrNoWriteToken, Host: "git.example.com"}
+	}
+	if st, m := call(); st != http.StatusConflict || m["code"] != "no_write_token" {
+		t.Fatalf("no token: %d %v", st, m)
+	}
+	r.prWriteReady = func(context.Context, string, bool) error { return nil }
+	if st, m := call(); st >= 300 {
+		t.Fatalf("ok gate: %d %v", st, m)
+	}
+}
+
+// GITLAB_MERGE_REQUESTS.md §5.2: retried gate errors stop the tick and note the batch once; the next
+// success clears the note; person-only errors end the batch as stopped.
+func TestEpicDriverGateErrors(t *testing.T) {
+	ctx := context.Background()
+	r, d := gitlabEpicRouter(t)
+	addCase(t, d, "TC-AUTH-001", "AUTH", "planned", "", "P0", `[]`)
+	b := newBatch(t, d, "TC-AUTH-001")
+	calls := 0
+	r.prWriteReady = func(context.Context, string, bool) error {
+		calls++
+		return &repopool.HostError{Kind: repopool.ErrGitHostUnreachable, Host: "git.example.com"}
+	}
+	r.epicTick(ctx)
+	st, note := batchStatus(t, d, b.ID)
+	if st != "running" || !strings.Contains(note, "could not be reached") || calls == 0 {
+		t.Fatalf("after unreachable: %s %q (calls %d)", st, note, calls)
+	}
+	r.epicTick(ctx) // the same error again: the note stays as it is
+	if st2, note2 := batchStatus(t, d, b.ID); st2 != "running" || note2 != note {
+		t.Fatalf("second tick: %s %q", st2, note2)
+	}
+	r.prWriteReady = func(context.Context, string, bool) error { return nil }
+	r.epicTick(ctx)
+	if _, n := batchStatus(t, d, b.ID); n != "" {
+		t.Fatalf("a success must clear the note, got %q", n)
+	}
+	// A person-only error ends a batch as stopped with the message.
+	addCase(t, d, "TC-AUTH-002", "AUTH", "planned", "", "P0", `[]`)
+	if _, err := d.Exec(ctx, `UPDATE epic_batches SET status = 'cancelled' WHERE id = ?`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	b2 := newBatch(t, d, "TC-AUTH-002")
+	r.prWriteReady = func(context.Context, string, bool) error {
+		return &repopool.HostError{Kind: repopool.ErrWriteTokenRejected, Host: "git.example.com"}
+	}
+	r.epicTick(ctx)
+	if st, note := batchStatus(t, d, b2.ID); st != "stopped" || !strings.Contains(note, "write token") {
+		t.Fatalf("rejected: %s %q", st, note)
+	}
+}

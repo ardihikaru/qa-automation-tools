@@ -26,6 +26,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
+	"github.com/qa-automation/ai-backend/internal/services/repopool"
 )
 
 const (
@@ -104,6 +105,13 @@ func answerActor(req *http.Request) (stored string, ga gaossync.InboxActor) {
 // approval's status afterwards.
 func (r *Router) applyGaosAnswer(ctx context.Context, d *db.DB, ext, jobID, status, text string, detail json.RawMessage, how string) (changed bool, current string, err error) {
 	store := &caseauto.ApprovalStore{DB: d}
+	// GITLAB_MERGE_REQUESTS.md §5.3: an approve from GAOS is gated like the dashboard's; a refusal is
+	// returned to the caller, records nothing and leaves the job waiting.
+	if status == caseauto.ApprovalApproved {
+		if e := r.approvalGate(ctx, d, ext); e != nil {
+			return false, caseauto.ApprovalOpen, &gateRefusal{e: e}
+		}
+	}
 	text = caseauto.Clip(r.caseAuto.redact.Redact(strings.TrimSpace(text)), 1000)
 	actor := caseauto.ActorFromDetail(detail)
 	changed, err = store.AnswerSourced(ctx, ext, status, caseauto.AnswerMeta{By: "gaos", Text: text, Source: caseauto.SourceGAOS, Actor: actor, Detail: detail})
@@ -356,4 +364,27 @@ func (r *Router) historyApprovals(w http.ResponseWriter, req *http.Request, d *d
 	}
 	_, canAnswer := productRole(req)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "can_answer": canAnswer})
+}
+
+// gateRefusal is the write gate refusing an approve (GITLAB_MERGE_REQUESTS.md §5.3).
+type gateRefusal struct{ e *caseErr }
+
+func (g *gateRefusal) Error() string { return g.e.Msg }
+
+// approvalGate runs the write gate, uncached, for the automation repo of the approval's product.
+// nil for a GitHub repo, no repo, or an approval it cannot place.
+func (r *Router) approvalGate(ctx context.Context, d *db.DB, ext string) *caseErr {
+	store := &caseauto.ApprovalStore{DB: d}
+	_, pid, _, err := store.ByExternal(ctx, ext)
+	if err != nil || pid == 0 {
+		return nil
+	}
+	repo, err := loadAutomationRepo(ctx, d, pid)
+	if err != nil || repo == nil || repopool.IsGitHub(repo.RepoURL) {
+		return nil
+	}
+	if err := r.gate(ctx, repo.RepoURL, true); err != nil {
+		return gateErr(err, repo.RepoURL)
+	}
+	return nil
 }

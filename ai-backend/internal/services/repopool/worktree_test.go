@@ -2,11 +2,13 @@ package repopool
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func wtGit(t *testing.T, dir string, args ...string) string {
@@ -212,5 +214,363 @@ func TestRemoteHeadAndRemoveWorktree(t *testing.T) {
 	}
 	if err := p.RemoveWorktree(ctx, "auto", "main"); err == nil {
 		t.Fatal("removed a non-automation branch")
+	}
+}
+
+// ---- GitLab path (GITLAB_MERGE_REQUESTS.md §3) ----
+
+// gitlabWorktree returns a pool worktree whose clone's origin is an https URL on the allowed host
+// example.com, plus the path of the local bare repo it was cloned from.
+func gitlabWorktree(t *testing.T) (*Pool, string, string) {
+	t.Helper()
+	p, root := automationPool(t)
+	withGitHosts(t, "example.com")
+	t.Setenv(WriteTokenEnvName("example.com"), fakeToken)
+	resetGateCache(t)
+	bare := strings.TrimSpace(wtGit(t, filepath.Join(root, "auto"), "remote", "get-url", "origin"))
+	wt, err := p.AddWorktree(context.Background(), "auto", "qa-auto/tc-1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, filepath.Join(root, "auto"), "remote", "set-url", "origin", glTestRepo)
+	return p, wt, bare
+}
+
+func TestReadWorktreeConfigGrammar(t *testing.T) {
+	cfg, err := parseGitConfig([]byte("# c\n; c\n[core]\n\tBare = false ; inline\n\tFlag\n[remote \"or\\\"ig\"]\n\turl = \"a#b\\tc\" # x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []gitConfigEntry{{"core", "", "bare", "false"}, {"core", "", "flag", "true"}, {"remote", `or"ig`, "url", "a#b\tc"}}
+	if len(cfg.entries) != len(want) {
+		t.Fatalf("%+v", cfg.entries)
+	}
+	for i := range want {
+		if cfg.entries[i] != want[i] {
+			t.Fatalf("%d: %+v", i, cfg.entries[i])
+		}
+	}
+	for _, bad := range []string{"key = v\n", "[core]\nk = a \\\n", "[core\n", "[core]\n9k = v\n", "[core]\nk = \"open\n"} {
+		if _, err := parseGitConfig([]byte(bad)); !errors.Is(err, ErrOriginUnsafe) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}
+
+func TestOriginURLFromWorktreeFiles(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := originURL(dir); !errors.Is(err, ErrNoOrigin) {
+		t.Fatal(err)
+	}
+	gd := filepath.Join(dir, ".git")
+	_ = os.MkdirAll(gd, 0o755)
+	_ = os.WriteFile(filepath.Join(gd, "config"), []byte("[remote \"origin\"]\n\turl = https://example.com/g/r.git\n"), 0o644)
+	if u, err := originURL(dir); err != nil || u != "https://example.com/g/r.git" {
+		t.Fatal(u, err)
+	}
+	// A linked worktree: .git file with a relative gitdir, and a relative commondir.
+	wt := filepath.Join(dir, "wt")
+	wgd := filepath.Join(gd, "worktrees", "wt")
+	_ = os.MkdirAll(wgd, 0o755)
+	_ = os.MkdirAll(wt, 0o755)
+	_ = os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: ../.git/worktrees/wt\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(wgd, "commondir"), []byte("../..\n"), 0o644)
+	if u, err := originURL(wt); err != nil || u != "https://example.com/g/r.git" {
+		t.Fatal(u, err)
+	}
+	_ = os.WriteFile(filepath.Join(wgd, "commondir"), []byte(gd+"\n"), 0o644) // absolute
+	if u, err := originURL(wt); err != nil || u != "https://example.com/g/r.git" {
+		t.Fatal(u, err)
+	}
+	for _, cfg := range []string{
+		"[remote \"origin\"]\n\turl = a\n\turl = b\n",
+		"[remote \"origin\"]\n\turl = a\n[core]\n\tbare = false\n[remote \"origin\"]\n\tfetch = x\n",
+	} {
+		_ = os.WriteFile(filepath.Join(gd, "config"), []byte(cfg), 0o644)
+		_, err := originURL(dir)
+		_, _, kerr := originKindOf(dir)
+		if !errors.Is(err, ErrOriginUnsafe) && !errors.Is(kerr, ErrOriginUnsafe) {
+			t.Errorf("%q: %v / %v", cfg, err, kerr)
+		}
+	}
+}
+
+func TestOriginKindTable(t *testing.T) {
+	withGitHosts(t, "example.com")
+	dir := t.TempDir()
+	gd := filepath.Join(dir, ".git")
+	_ = os.MkdirAll(gd, 0o755)
+	for url, want := range map[string]originKind{
+		"https://github.com/o/r.git":    originGitHub,
+		"/tmp/origin.git":               originLocal,
+		"https://example.com/g/r.git":   originGitLab,
+		"git@example.com:g/r.git":       originRefused,
+		"https://other.example.org/g/r": originRefused,
+		"https://example.com/onlyone":   originRefused,
+	} {
+		_ = os.WriteFile(filepath.Join(gd, "config"), []byte("[remote \"origin\"]\n\turl = "+url+"\n"), 0o644)
+		if k, _, err := originKindOf(dir); err != nil || k != want {
+			t.Errorf("%s: %v %v", url, k, err)
+		}
+	}
+}
+
+func TestRunWriteAllowList(t *testing.T) {
+	_, wt, _ := gitlabWorktree(t)
+	if err := checkPushConfig(wt); err != nil {
+		t.Fatalf("a plain clone must pass: %v", err)
+	}
+	_, common, _ := gitDirs(wt)
+	cfgPath := filepath.Join(common, "config")
+	orig, _ := os.ReadFile(cfgPath)
+	for _, extra := range []string{
+		"[http]\n\tsslVerify = false\n", "[http]\n\tproxy = http://x\n", "[http \"https://example.com/\"]\n\tsslCAInfo = /x\n",
+		"[http]\n\tcurloptResolve = x\n", "[url \"https://evil/\"]\n\tinsteadOf = https://example.com/\n",
+		"[url \"https://evil/\"]\n\tpushInsteadOf = https://example.com/\n", "[http]\n\textraHeader = X: y\n",
+		"[credential]\n\thelper = x\n", "[core]\n\tfsmonitor = x\n", "[core]\n\thooksPath = /x\n",
+		"[remote \"origin\"]\n\tpushurl = https://evil/\n", "[include]\n\tpath = x\n",
+	} {
+		_ = os.WriteFile(cfgPath, append(append([]byte{}, orig...), []byte(extra)...), 0o644)
+		if err := checkPushConfig(wt); !errors.Is(err, ErrOriginUnsafe) {
+			t.Errorf("%q accepted: %v", extra, err)
+		}
+	}
+	_ = os.WriteFile(cfgPath, append(append([]byte{}, orig...), []byte("[remote \"origin\"]\n\tpushurl = DISABLED\n")...), 0o644)
+	if err := checkPushConfig(wt); !errors.Is(err, ErrOriginUnsafe) { // a second origin section
+		t.Errorf("a second origin section accepted: %v", err)
+	}
+	gitDir, _, _ := gitDirs(wt)
+	_ = os.WriteFile(cfgPath, orig, 0o644)
+	_ = os.WriteFile(filepath.Join(gitDir, "config.worktree"), []byte("[http]\n\tproxy = x\n"), 0o644)
+	if err := checkPushConfig(wt); !errors.Is(err, ErrOriginUnsafe) {
+		t.Errorf("config.worktree not checked: %v", err)
+	}
+}
+
+func TestPushRepoTargetIsRepoURL(t *testing.T) {
+	p, wt, _ := gitlabWorktree(t)
+	var gotURL string
+	old := pushWrite
+	pushWrite = func(_ context.Context, _, _, pushURL, _, _ string) (string, error) { gotURL = pushURL; return "", nil }
+	t.Cleanup(func() { pushWrite = old })
+	ctx := context.Background()
+	if err := p.PushRepo(ctx, wt, "qa-auto/tc-1", "https://example.com/group/sub/monorepo"); err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != "https://example.com/group/sub/monorepo.git" {
+		t.Fatal(gotURL)
+	}
+	for _, repo := range []string{"", "https://example.com/Group/Other.git", "not a url"} {
+		if err := p.PushRepo(ctx, wt, "qa-auto/tc-1", repo); !errors.Is(err, ErrOriginUnsafe) {
+			t.Errorf("%q: %v", repo, err)
+		}
+	}
+}
+
+func TestPushRepoRefusesUnparseableRepoURL(t *testing.T) {
+	p, wt, _ := gitlabWorktree(t)
+	called := false
+	old := pushWrite
+	pushWrite = func(context.Context, string, string, string, string, string) (string, error) {
+		called = true
+		return "", nil
+	}
+	t.Cleanup(func() { pushWrite = old })
+	if err := p.PushRepo(context.Background(), wt, "qa-auto/tc-1", "Group/Sub/Monorepo"); !errors.Is(err, ErrOriginUnsafe) || called {
+		t.Fatalf("err=%v called=%v (never a GitHub URL from fetchURL)", err, called)
+	}
+}
+
+func TestPushGitLabNoWriteTokenRunsNoGit(t *testing.T) {
+	p, wt, _ := gitlabWorktree(t)
+	t.Setenv(WriteTokenEnvName("example.com"), "")
+	called := false
+	old := pushWrite
+	pushWrite = func(context.Context, string, string, string, string, string) (string, error) {
+		called = true
+		return "", nil
+	}
+	t.Cleanup(func() { pushWrite = old })
+	err := p.PushRepo(context.Background(), wt, "qa-auto/tc-1", glTestRepo)
+	if !errors.Is(err, ErrNoWriteToken) || called {
+		t.Fatalf("err=%v called=%v", err, called)
+	}
+}
+
+func TestWriteEnvGitSeesOnlyWriteHelper(t *testing.T) {
+	withGitHosts(t, "example.com")
+	t.Setenv(WriteTokenEnvName("example.com"), fakeToken)
+	t.Setenv(TokenEnvName("example.com"), "read-token-value")
+	t.Setenv("GH_TOKEN", "gh-token-value")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(privateGitConfig("example.com")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "objects"), 0o700)
+	_ = os.MkdirAll(filepath.Join(dir, "refs"), 0o700)
+	env := writeEnv("example.com", dir)
+	out, err := runEnv(context.Background(), dir, env, 10*time.Second, "git", "config", "--get-all", "credential.https://example.com.helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var helpers []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.TrimSpace(l) != "" {
+			helpers = append(helpers, l)
+		}
+	}
+	if len(helpers) != 1 || !strings.Contains(helpers[0], WriteTokenEnvName("example.com")) || strings.Contains(helpers[0], TokenEnvName("example.com")+"}") {
+		t.Fatalf("helpers %q", out)
+	}
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "LC_ALL=C", "GIT_DIR=" + dir} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	for _, bad := range []string{"GH_TOKEN", "read-token-value", "GIT_CONFIG_KEY_"} {
+		if strings.Contains(joined, bad) {
+			t.Errorf("env carries %s", bad)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "config")); strings.Contains(string(b), fakeToken) {
+		t.Error("the token is in the config file")
+	}
+}
+
+func TestRunWritePrivateGitDir(t *testing.T) {
+	p, wt, bare := gitlabWorktree(t)
+	if err := os.WriteFile(filepath.Join(wt, "spec.ts"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(context.Background(), wt, "test(TC-1): automate x", []string{"spec.ts"}); err != nil {
+		t.Fatal(err)
+	}
+	sha, err := p.HeadSHA(context.Background(), wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPushConfig(wt); err != nil {
+		t.Fatal(err)
+	}
+	// Planted AFTER the check: none of it may be used by the push.
+	_, common, _ := gitDirs(wt)
+	f, _ := os.OpenFile(filepath.Join(common, "config"), os.O_APPEND|os.O_WRONLY, 0o644)
+	_, _ = f.WriteString("[http \"https://example.com/\"]\n\tsslVerify = false\n[url \"/nonexistent/\"]\n\tinsteadOf = " + bare + "\n[core]\n\thooksPath = /nonexistent\n")
+	f.Close()
+	before, _ := filepath.Glob(filepath.Join(os.TempDir(), "qa-push-*"))
+	if out, err := runWrite(context.Background(), wt, "example.com", bare, sha, "qa-auto/tc-1"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got := wtGit(t, bare, "rev-parse", "refs/heads/qa-auto/tc-1"); got != sha {
+		t.Fatalf("pushed %s, want %s", got, sha)
+	}
+	// Same SHA again: a no-op that succeeds (idempotent publish).
+	if out, err := runWrite(context.Background(), wt, "example.com", bare, sha, "qa-auto/tc-1"); err != nil {
+		t.Fatalf("re-push: %v: %s", err, out)
+	}
+	after, _ := filepath.Glob(filepath.Join(os.TempDir(), "qa-push-*"))
+	if len(after) > len(before) {
+		t.Fatal("the private git directory was left behind")
+	}
+}
+
+func TestRunWriteIgnoresPrePushHook(t *testing.T) {
+	p, wt, bare := gitlabWorktree(t)
+	_ = os.WriteFile(filepath.Join(wt, "a.ts"), []byte("y"), 0o644)
+	if err := p.Commit(context.Background(), wt, "c", []string{"a.ts"}); err != nil {
+		t.Fatal(err)
+	}
+	sha, _ := p.HeadSHA(context.Background(), wt)
+	_, common, _ := gitDirs(wt)
+	hook := filepath.Join(common, "hooks", "pre-push")
+	_ = os.MkdirAll(filepath.Dir(hook), 0o755)
+	marker := filepath.Join(t.TempDir(), "ran")
+	_ = os.WriteFile(hook, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o755)
+	if out, err := runWrite(context.Background(), wt, "example.com", bare, sha, "qa-auto/tc-1"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the pre-push hook ran")
+	}
+}
+
+func TestPushRejectionMapping(t *testing.T) {
+	base := errors.New("git failed")
+	for out, want := range map[string]error{
+		" ! [remote rejected] qa-auto/x -> qa-auto/x (pre-receive hook declined)\nremote: You are not allowed to push code to protected branches": ErrWriteTokenRejected,
+		" ! [rejected]        qa-auto/x -> qa-auto/x (fetch first)":                                                                               ErrBranchExists,
+		"remote: HTTP Basic: Access denied":                              ErrWriteTokenRejected,
+		"fatal: Authentication failed for 'https://example.com/'":        ErrWriteTokenRejected,
+		"fatal: unable to access: The requested URL returned error: 403": ErrWriteTokenRejected,
+	} {
+		if err := pushRejection(out, base, "example.com", "qa-auto/x"); !errors.Is(err, want) {
+			t.Errorf("%q: %v", out, err)
+		}
+	}
+	if err := pushRejection(" ! [remote rejected] x (pre-receive hook declined)", base, "h", "b"); err != base {
+		t.Errorf("other remote rejections pass through: %v", err)
+	}
+}
+
+func TestCommitGitLabAppliesGlSafeCommit(t *testing.T) {
+	p, wt, _ := gitlabWorktree(t)
+	_ = os.WriteFile(filepath.Join(wt, "s.ts"), []byte("1"), 0o644)
+	if err := p.Commit(context.Background(), wt, "Closes #1 test", []string{"s.ts"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := wtGit(t, wt, "log", "-1", "--format=%s"); got != "Clos"+zw+"es #1 test" {
+		t.Fatalf("%q", got)
+	}
+	// A GitHub origin is unchanged.
+	gp, groot := automationPool(t)
+	gwt, err := gp.AddWorktree(context.Background(), "auto", "qa-auto/tc-2", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, filepath.Join(groot, "auto"), "remote", "set-url", "origin", "https://github.com/o/r.git")
+	_ = os.WriteFile(filepath.Join(gwt, "s.ts"), []byte("1"), 0o644)
+	if err := gp.Commit(context.Background(), gwt, "Closes #1 test", []string{"s.ts"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := wtGit(t, gwt, "log", "-1", "--format=%s"); got != "Closes #1 test" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestCommitGitLabIdempotent(t *testing.T) {
+	p, wt, _ := gitlabWorktree(t)
+	_ = os.WriteFile(filepath.Join(wt, "s.ts"), []byte("1"), 0o644)
+	ctx := context.Background()
+	if err := p.Commit(ctx, wt, "test(TC-1): automate", []string{"s.ts"}); err != nil {
+		t.Fatal(err)
+	}
+	head, _ := p.HeadSHA(ctx, wt)
+	if err := p.Commit(ctx, wt, "test(TC-1): automate", []string{"s.ts"}); err != nil {
+		t.Fatalf("a retried commit must be a no-op: %v", err)
+	}
+	if again, _ := p.HeadSHA(ctx, wt); again != head {
+		t.Fatal("a second commit was made")
+	}
+}
+
+func TestPushOpenPRGitHubUnchanged(t *testing.T) {
+	p, wt, bare := gitlabWorktree(t)
+	_ = bare
+	// Back to the local origin: Push goes through run as before, via both entry points.
+	_, common, _ := gitDirs(wt)
+	_ = common
+	wtGit(t, wt, "remote", "set-url", "origin", bare)
+	_ = os.WriteFile(filepath.Join(wt, "g.ts"), []byte("g"), 0o644)
+	ctx := context.Background()
+	if err := p.Commit(ctx, wt, "c", []string{"g.ts"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Push(ctx, wt, "qa-auto/tc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PushRepo(ctx, wt, "qa-auto/tc-1", "https://example.com/ignored/for-local"); err != nil {
+		t.Fatal(err)
 	}
 }

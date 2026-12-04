@@ -75,6 +75,7 @@ In `publish`: clear `pushed_sha` and `auto_merge`; commit; push; read `HeadSHA` 
 |---|---|---|
 | 0 | `auto_merge_requested` is true | `off` (not asked; not a refusal) |
 | 1 | `QA_SPEC_AUTO_MERGE=on` | `refused:disabled` |
+| 1a | the pull request URL is on github.com (`repopool.IsGitHub`); GitLab CE cannot reserve `qa-auto/*` for the tool ([GITLAB_MERGE_REQUESTS.md](GITLAB_MERGE_REQUESTS.md) G6), checked before any GAOS call or git read | `refused:gitlab-no-branch-guard` |
 | 2 | the product is GAOS-integrated and GAOS answers `GET /products/{id}/spec-auto-merge` `{"allowed":true}` **now** (strict: `allowed` must be a boolean; any other status, body or transport error is unreachable; no retry) | `refused:gaos-denied`, `refused:gaos-unreachable` |
 | 3 | `pushed_sha` was recorded | `refused:no-sha` |
 | 4 | the approving answer came from a person in the QA tool (`Source` starts with `qa-tool:`); an answer relayed by GAOS, or by anything holding GAOS's token, never auto-merges | `refused:not-approved-in-qa-tool` |

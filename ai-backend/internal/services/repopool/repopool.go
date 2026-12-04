@@ -364,7 +364,7 @@ func childEnv(safeDirs ...string) []string {
 			continue // no token: public repos still clone anonymously
 		}
 		env = append(env, name+"="+v)
-		cfg = append(cfg, fmt.Sprintf("GIT_CONFIG_KEY_%d=credential.https://%s.helper", n, h), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, credentialHelper(h)))
+		cfg = append(cfg, fmt.Sprintf("GIT_CONFIG_KEY_%d=credential.https://%s.helper", n, h), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, credentialHelper(h, name)))
 		n++
 	}
 	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
@@ -382,11 +382,16 @@ func (e *runError) Error() string { return e.msg }
 // run executes a command without a shell and returns trimmed, truncated output.
 // Callers must treat the output as internal detail (it may contain git's wording).
 func run(ctx context.Context, dir string, safeDirs []string, timeout time.Duration, name string, args ...string) (string, error) {
+	return runEnv(ctx, dir, childEnv(safeDirs...), timeout, name, args...)
+}
+
+// runEnv is run with an explicit environment (GITLAB_MERGE_REQUESTS.md §3.3).
+func runEnv(ctx context.Context, dir string, env []string, timeout time.Duration, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	cmd.Env = childEnv(safeDirs...)
+	cmd.Env = env
 	// gh spawns git: kill the whole process group on timeout, and never block on a
 	// pipe held open by an orphaned child.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -1010,4 +1015,80 @@ func (p *Pool) SyncBranches(ctx context.Context, repoURL, rel string, branches [
 		add(b.Name, "ok", "up to date")
 	}
 	return results, nil
+}
+
+// writeEnv is the environment of a write-token push (GITLAB_MERGE_REQUESTS.md §3.3): a fresh list,
+// not childEnv. Global and system git config are off, git runs in the private gitDir, messages are
+// in English for the rejection mapping, and the only token is the host's write token.
+func writeEnv(host, gitDir string) []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+		"GIT_DIR=" + gitDir,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
+	}
+	name := WriteTokenEnvName(host)
+	if v := os.Getenv(name); v != "" {
+		env = append(env, name+"="+v)
+	}
+	return env
+}
+
+// privateGitConfig is the whole config of the private push directory; git reads nothing else.
+func privateGitConfig(host string) string {
+	helper := credentialHelper(host, WriteTokenEnvName(host))
+	return "[core]\n\trepositoryformatversion = 0\n\tbare = true\n" +
+		"[http]\n\tsslVerify = true\n\tfollowRedirects = false\n\tproxy =\n" +
+		"[credential \"https://" + host + "\"]\n\thelper =\n\thelper = " + gitConfigQuote(helper) + "\n"
+}
+
+// gitConfigQuote quotes a value for a git config file.
+func gitConfigQuote(v string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	return `"` + r.Replace(v) + `"`
+}
+
+// runWrite pushes sha to refs/heads/<branch> at pushURL from a private, tool-owned git directory
+// whose config the tool writes, with objects/info/alternates naming the clone's object store
+// (GITLAB_MERGE_REQUESTS.md §3.3, G10). git never reads the clone's config, so nothing planted
+// there (even after the allow-list check) is used. The directory is removed on return.
+func runWrite(ctx context.Context, wt, host, pushURL, sha, branch string) (string, error) {
+	if !shaHexRe.MatchString(sha) {
+		return "", inputErr("invalid commit")
+	}
+	if err := validAutoBranch(branch); err != nil {
+		return "", err
+	}
+	_, common, err := gitDirs(wt)
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp("", "qa-push-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		return "", err
+	}
+	for _, d := range []string{"refs/heads", "refs/tags", "objects/info"} {
+		if err := os.MkdirAll(filepath.Join(tmp, d), 0o700); err != nil {
+			return "", err
+		}
+	}
+	files := map[string]string{
+		"HEAD":                    "ref: refs/heads/main\n",
+		"config":                  privateGitConfig(host),
+		"objects/info/alternates": filepath.Join(common, "objects") + "\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(body), 0o600); err != nil {
+			return "", err
+		}
+	}
+	return runEnv(ctx, tmp, writeEnv(host, tmp), 120*time.Second, "git",
+		"-c", "core.hooksPath=/dev/null", "push", "--no-verify", pushURL, sha+":refs/heads/"+branch)
 }

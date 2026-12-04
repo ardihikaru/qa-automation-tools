@@ -478,3 +478,17 @@ func TestGAOSAutomationUpdate(t *testing.T) {
 		t.Errorf("job %s: type %q note %q paths %s branch %q", created.JobID, typ, note, paths, branch)
 	}
 }
+
+// GITLAB_MERGE_REQUESTS.md §5.2: the GAOS route answers a gate refusal with its code.
+func TestGaosAutomationGateCode(t *testing.T) {
+	r, d := gaosAutomationFixture(t)
+	withGitHosts(t, "git.example.com")
+	must(t, d, `UPDATE product_repos SET repo_url = 'https://git.example.com/group/monorepo' WHERE product_id = 1`)
+	r.prWriteReady = func(context.Context, string, bool) error {
+		return &repopool.HostError{Kind: repopool.ErrNoWriteToken, Host: "git.example.com"}
+	}
+	w := inboundCall(r, "POST", "/api/v1/gaos/automation", "Bearer "+inboundTok, `{"product":"p-6","caseCode":"TC-AUTH-001","mode":"create"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"no_write_token"`) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}

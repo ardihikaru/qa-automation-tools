@@ -109,7 +109,7 @@ func TestSpecAutoMergeEnablesOnlyWhenEveryCheckHolds(t *testing.T) {
 		},
 		"refused:no-sha": func(_ *specAutoMerger, _ *fakeAMGitHub, _ *fakeAMGAOS, _ *caseauto.Job, sha, _ *string) { *sha = "" },
 		"refused:bad-pr-url": func(_ *specAutoMerger, _ *fakeAMGitHub, _ *fakeAMGAOS, _ *caseauto.Job, _, pr *string) {
-			*pr = "https://example.com/x"
+			*pr = "https://github.com/acme/route-e2e/issues/4" // a non-GitHub URL is check 1a now (GITLAB_MERGE_REQUESTS.md G6)
 		},
 		"refused:admin-identity": func(_ *specAutoMerger, gh *fakeAMGitHub, _ *fakeAMGAOS, _ *caseauto.Job, _, _ *string) {
 			gh.admin = true
@@ -198,5 +198,23 @@ func TestGAOSKindRules(t *testing.T) {
 	}
 	if l := gaosKindLevels("be"); strings.Join(l, ",") != "API,GQL" || gaosKindLevels("fullstack") != nil || gaosKindLevels("") != nil {
 		t.Errorf("run-all levels: be %v", l)
+	}
+}
+
+// GITLAB_MERGE_REQUESTS.md G6: check 1a refuses a merge request on another host before any GAOS
+// call or git read; refused:disabled still wins when the switch is off.
+func TestSpecAutoMergeGitLabRefusedFirst(t *testing.T) {
+	ctx := context.Background()
+	m, gh, ga := goodMerger()
+	mr := "https://example.com/g/p/-/merge_requests/3"
+	if got := m.AutoMerge(ctx, amIn(amJob(), mr, amSHA)); got != "refused:gitlab-no-branch-guard" {
+		t.Fatalf("got %q", got)
+	}
+	if ga.asked != 0 || len(gh.merged) != 0 || len(gh.gotBase) != 0 {
+		t.Fatalf("GAOS asked %d, merged %v, read %v: nothing may run before check 1a", ga.asked, gh.merged, gh.gotBase)
+	}
+	m.on = func() bool { return false }
+	if got := m.AutoMerge(ctx, amIn(amJob(), mr, amSHA)); got != "refused:disabled" {
+		t.Fatalf("switch off: %q", got)
 	}
 }
