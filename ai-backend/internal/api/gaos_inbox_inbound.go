@@ -9,6 +9,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"regexp"
@@ -79,6 +80,11 @@ func (r *Router) gaosInboxAnswer(w http.ResponseWriter, req *http.Request) {
 	}
 	changed, current, err := r.applyGaosAnswer(ctx, r.getDB(), body.ExternalID, jobID, status, body.Text, body.Source, "answered in the GAOS Inbox")
 	if err != nil {
+		var gr *gateRefusal
+		if errors.As(err, &gr) { // the write gate refused the approve; the Inbox item stays open
+			writeCodedError(w, gr.e.Status, gr.e.Code, gr.e.Msg)
+			return
+		}
 		log.Printf("gaos inbox-answer: %v", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return

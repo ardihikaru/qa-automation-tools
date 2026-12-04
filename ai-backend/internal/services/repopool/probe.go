@@ -35,7 +35,7 @@ func ProbeToken(ctx context.Context, host, token, repoURL string, timeout time.D
 			"GIT_CONFIG_KEY_0=credential.https://github.com.helper", "GIT_CONFIG_VALUE_0=!gh auth git-credential")
 	} else {
 		env = append(env, TokenEnvName(host)+"="+token,
-			fmt.Sprintf("GIT_CONFIG_KEY_0=credential.https://%s.helper", host), "GIT_CONFIG_VALUE_0="+credentialHelper(host))
+			fmt.Sprintf("GIT_CONFIG_KEY_0=credential.https://%s.helper", host), "GIT_CONFIG_VALUE_0="+credentialHelper(host, TokenEnvName(host)))
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

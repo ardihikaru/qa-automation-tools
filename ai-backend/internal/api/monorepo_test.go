@@ -169,20 +169,27 @@ func TestCaseRunUsesSubDirAndRefusesMOB(t *testing.T) {
 			t.Fatalf("%s of a MOB case: %+v", action, res.Err)
 		}
 	}
+}
 
-	// create-automation needs GitHub: a clean 409, not a failing job.
+// GITLAB_MERGE_REQUESTS.md §6: create-automation on an allowed GitLab host without its write token
+// is a clean 409 no_write_token, in the job layer and over HTTP (extracted from the test above).
+func TestCaseCreateOnNonGitHubNeedsWriteToken(t *testing.T) {
+	withGitHosts(t, "git.example.com")
+	t.Setenv("QA_GIT_WRITE_TOKEN__GIT_EXAMPLE_COM", "")
+	r, addLevelCase := caseFixture(t, "https://git.example.com/group/monorepo")
+	d := r.getDB()
+	addLevelCase("TC-AUTH-003", "WEB", `[]`)
 	if !r.aiService.Configured() {
 		t.Skip("the fake AI manager did not count as configured")
 	}
-	res = r.enqueueCaseAction(ctx, d, caseEnqueueIn{PID: 1, Code: "TC-AUTH-003", Action: "create-automation", TriggeredBy: "u1"})
-	if res.Err == nil || res.Err.Status != http.StatusConflict || res.Err.Code != "not_github" || !strings.Contains(res.Err.Msg, "GitHub") {
-		t.Fatalf("create-automation on a non-GitHub repo: %+v", res.Err)
+	res := r.enqueueCaseAction(context.Background(), d, caseEnqueueIn{PID: 1, Code: "TC-AUTH-003", Action: "create-automation", TriggeredBy: "u1"})
+	if res.Err == nil || res.Err.Status != http.StatusConflict || res.Err.Code != "no_write_token" || !strings.Contains(res.Err.Msg, "QA_GIT_WRITE_TOKEN__GIT_EXAMPLE_COM") {
+		t.Fatalf("create-automation without a write token: %+v", res.Err)
 	}
-	// Over HTTP too.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/x", nil)
 	r.handleCaseAction(rec, req, 1, "TC-AUTH-003", "create-automation", true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "automation PRs need a GitHub repository") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"no_write_token"`) || !strings.Contains(rec.Body.String(), "QA_GIT_WRITE_TOKEN__GIT_EXAMPLE_COM") {
 		t.Fatalf("HTTP: %d %s", rec.Code, rec.Body.String())
 	}
 }

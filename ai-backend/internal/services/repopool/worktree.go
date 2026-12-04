@@ -23,8 +23,9 @@ import (
 const AutoBranchPrefix = "qa-auto/"
 
 var (
-	prURLRe    = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
-	repoPathRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	prURLRe      = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
+	authStatusRe = regexp.MustCompile(`returned error: 40[13]`)
+	repoPathRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 )
 
 // AutoBranch returns the branch name for a case code (lower case).
@@ -252,7 +253,9 @@ func (p *Pool) DiffStat(ctx context.Context, wt string, paths []string) (string,
 	return run(ctx, wt, sd, 20*time.Second, "git", "diff", "--cached", "--stat")
 }
 
-// Commit stages paths and commits them locally. Hooks are off and the author is fixed.
+// Commit stages paths and commits them locally. Hooks are off and the author is fixed. On a GitLab
+// origin the message passes through glSafeCommit, and a Commit whose file and message HEAD already
+// holds (an earlier attempt of the same publish) is a no-op (GITLAB_MERGE_REQUESTS.md §3.4).
 func (p *Pool) Commit(ctx context.Context, wt, message string, paths []string) error {
 	if err := p.checkWorktree(wt); err != nil {
 		return err
@@ -263,32 +266,105 @@ func (p *Pool) Commit(ctx context.Context, wt, message string, paths []string) e
 	if strings.TrimSpace(message) == "" || len(message) > 500 {
 		return inputErr("invalid commit message")
 	}
+	kind, host, err := originKindOf(wt)
+	if err != nil {
+		return wrapHost(err, host, "", 0)
+	}
+	if kind == originRefused {
+		return ErrNotGitHub
+	}
 	sd := []string{wt}
 	if _, err := run(ctx, wt, sd, 20*time.Second, "git", append([]string{"add", "--"}, paths...)...); err != nil {
 		return err
 	}
-	_, err := run(ctx, wt, sd, 30*time.Second, "git",
+	if kind == originGitLab {
+		message = clip(glSafeCommit(message), 500)
+		if _, err := run(ctx, wt, sd, 20*time.Second, "git", "diff", "--cached", "--quiet"); err == nil {
+			if subj, err := run(ctx, wt, sd, 10*time.Second, "git", "log", "-1", "--format=%B"); err == nil && strings.TrimSpace(subj) == strings.TrimSpace(message) {
+				return nil // HEAD already holds exactly this commit (a retried publish)
+			}
+		}
+	}
+	_, err = run(ctx, wt, sd, 30*time.Second, "git",
 		"-c", "core.hooksPath=/dev/null", "-c", "user.name=qa-automation", "-c", "user.email=qa-automation@mfardiansyah.id",
 		"commit", "--no-verify", "-m", message)
 	return err
 }
 
 // Push pushes branch (qa-auto/...) to origin. WRITE-CLASS: the caller must have passed
-// repoWriteAllowed(RepoOpPush). The refspec is explicit and never forced.
+// repoWriteAllowed(RepoOpPush). The refspec is explicit and never forced. GitHub and local origins
+// only: a GitLab push needs the product repo URL (PushRepo).
 func (p *Pool) Push(ctx context.Context, wt, branch string) error {
+	return p.PushRepo(ctx, wt, branch, "")
+}
+
+// PushRepo is Push with the product repo URL (product_repos.repo_url). On a GitLab origin it pushes
+// HEAD to fetchURL(repoURL) with the host's write token from a private git directory (runWrite);
+// the worktree's origin is only a consistency guard (GITLAB_MERGE_REQUESTS.md G2, §3.3).
+func (p *Pool) PushRepo(ctx context.Context, wt, branch, repoURL string) error {
 	if err := validAutoBranch(branch); err != nil {
 		return err
 	}
 	if err := p.checkWorktree(wt); err != nil {
 		return err
 	}
-	_, err := run(ctx, wt, []string{wt}, 120*time.Second, "git", "push", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+	kind, host, err := originKindOf(wt)
+	if err != nil {
+		return wrapHost(err, host, branch, 0)
+	}
+	switch kind {
+	case originRefused:
+		return ErrNotGitHub
+	case originGitLab:
+		if err := gitlabTargetMatches(wt, repoURL); err != nil {
+			return wrapHost(err, host, branch, 0)
+		}
+		if os.Getenv(WriteTokenEnvName(host)) == "" {
+			return wrapHost(ErrNoWriteToken, host, branch, 0)
+		}
+		if err := checkPushConfig(wt); err != nil {
+			return wrapHost(err, host, branch, 0)
+		}
+		sha, err := p.HeadSHA(ctx, wt)
+		if err != nil {
+			return err
+		}
+		out, err := pushWrite(ctx, wt, host, fetchURL(repoURL), sha, branch)
+		if err != nil {
+			return pushRejection(out, err, host, branch)
+		}
+		return nil
+	}
+	_, err = run(ctx, wt, []string{wt}, 120*time.Second, "git", "push", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+	return err
+}
+
+// pushWrite is runWrite; tests replace it to see the push target without a network.
+var pushWrite = runWrite
+
+// pushRejection maps a failed write-token push (LC_ALL=C output) to the §3.3 table, first match wins.
+func pushRejection(out string, err error, host, branch string) error {
+	switch {
+	case strings.Contains(out, "[remote rejected]") && strings.Contains(out, "protected branch"):
+		return wrapHost(ErrWriteTokenRejected, host, branch, 0)
+	case strings.Contains(out, "! [rejected]"):
+		return wrapHost(ErrBranchExists, host, branch, 0)
+	case strings.Contains(out, "HTTP Basic: Access denied") || strings.Contains(out, "Authentication failed") || authStatusRe.MatchString(out):
+		return wrapHost(ErrWriteTokenRejected, host, branch, 0)
+	}
 	return err
 }
 
 // OpenPR runs `gh pr create` for head into base and returns the pull request URL.
-// WRITE-CLASS: the caller must have passed repoWriteAllowed(RepoOpOpenPR).
+// WRITE-CLASS: the caller must have passed repoWriteAllowed(RepoOpOpenPR). GitHub origins only; a
+// GitLab merge request needs the product repo URL (OpenPRRepo).
 func (p *Pool) OpenPR(ctx context.Context, wt, base, head, title, body string) (string, error) {
+	return p.OpenPRRepo(ctx, wt, base, head, title, body, "")
+}
+
+// OpenPRRepo is OpenPR with the product repo URL. On a GitLab origin it opens (or adopts) a merge
+// request through the GitLab API (gitlab.go, GITLAB_MERGE_REQUESTS.md §4.2).
+func (p *Pool) OpenPRRepo(ctx context.Context, wt, base, head, title, body, repoURL string) (string, error) {
 	if err := validAutoBranch(head); err != nil {
 		return "", err
 	}
@@ -298,12 +374,28 @@ func (p *Pool) OpenPR(ctx context.Context, wt, base, head, title, body string) (
 	if err := p.checkWorktree(wt); err != nil {
 		return "", err
 	}
-	if t := strings.TrimSpace(title); t == "" || len(t) > 250 || strings.HasPrefix(t, "-") {
+	if t := strings.TrimSpace(title); t == "" || len(t) > 250 {
 		return "", inputErr("invalid PR title")
 	}
-	// `gh pr create` works on GitHub only: refuse a worktree whose origin is a remote on another host.
-	if origin, err := run(ctx, wt, []string{wt}, 10*time.Second, "git", "remote", "get-url", "origin"); err == nil && remoteOffGitHub(origin) {
+	kind, host, err := originKindOf(wt)
+	if err != nil {
+		return "", wrapHost(err, host, head, 0)
+	}
+	switch kind {
+	case originRefused:
 		return "", ErrNotGitHub
+	case originGitLab:
+		if err := gitlabTargetMatches(wt, repoURL); err != nil {
+			return "", wrapHost(err, host, head, 0)
+		}
+		sha, err := p.HeadSHA(ctx, wt)
+		if err != nil {
+			return "", err
+		}
+		return gl.openMR(ctx, repoURL, base, head, title, body, sha)
+	}
+	if strings.HasPrefix(strings.TrimSpace(title), "-") {
+		return "", inputErr("invalid PR title")
 	}
 	out, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body", body)
 	if err != nil {
@@ -378,6 +470,322 @@ func (p *Pool) RemoveWorktree(ctx context.Context, rootDir, branch string) error
 		if _, err := run(ctx, abs, sd, 20*time.Second, "git", "branch", "-D", branch); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ---- Reading git config without exec (GITLAB_MERGE_REQUESTS.md §3.2) ----
+
+// ErrNoOrigin and ErrOriginUnsafe are the origin errors of the GitLab path (§3.2, §5.1).
+var (
+	ErrNoOrigin     = errors.New("the worktree has no origin remote")
+	ErrOriginUnsafe = errors.New("the worktree's git config is not safe for a write-token push")
+)
+
+type originKind int
+
+const (
+	originGitHub originKind = iota
+	originLocal
+	originGitLab
+	originRefused
+)
+
+type gitConfigEntry struct{ section, subsection, key, value string } // section and key lower-cased
+type gitConfig struct{ entries []gitConfigEntry }
+
+var (
+	cfgSectionRe = regexp.MustCompile(`^\[([A-Za-z0-9.-]+)\]$`)
+	cfgSubRe     = regexp.MustCompile(`^\[([A-Za-z0-9.-]+)\s+"((?:[^"\\]|\\["\\])*)"\]$`)
+	cfgKeyRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+)
+
+// gitDirs returns the git directory and the common directory of the worktree at wt.
+func gitDirs(wt string) (gitDir, common string, err error) {
+	dotGit := filepath.Join(wt, ".git")
+	fi, err := os.Lstat(dotGit)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		return "", "", ErrNoOrigin
+	}
+	gitDir = dotGit
+	if !fi.IsDir() {
+		b, ok := readRegular(dotGit)
+		if !ok {
+			return "", "", ErrOriginUnsafe
+		}
+		line := strings.TrimSpace(string(b))
+		p, found := strings.CutPrefix(line, "gitdir:")
+		if !found || strings.Contains(line, "\n") {
+			return "", "", ErrOriginUnsafe
+		}
+		p = strings.TrimSpace(p)
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(wt, p)
+		}
+		gitDir = filepath.Clean(p)
+	}
+	common = gitDir
+	if b, ok := readRegular(filepath.Join(gitDir, "commondir")); ok {
+		c := strings.TrimSpace(string(b))
+		if c == "" || strings.Contains(c, "\n") {
+			return "", "", ErrOriginUnsafe
+		}
+		if !filepath.IsAbs(c) {
+			c = filepath.Join(gitDir, c)
+		}
+		common = filepath.Clean(c)
+	}
+	return gitDir, common, nil
+}
+
+// parseGitConfig parses one config file with the §3.2 grammar. Anything outside it is an error.
+func parseGitConfig(b []byte) (*gitConfig, error) {
+	cfg := &gitConfig{}
+	section, sub, inSection := "", "", false
+	for _, raw := range strings.Split(string(b), "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		if line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
+		if strings.HasSuffix(line, `\`) {
+			return nil, ErrOriginUnsafe // continuation lines are not supported
+		}
+		if line[0] == '[' {
+			if m := cfgSectionRe.FindStringSubmatch(line); m != nil {
+				section, sub, inSection = strings.ToLower(m[1]), "", true
+				continue
+			}
+			if m := cfgSubRe.FindStringSubmatch(line); m != nil {
+				section, sub, inSection = strings.ToLower(m[1]), strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(m[2]), true
+				continue
+			}
+			return nil, ErrOriginUnsafe
+		}
+		if !inSection {
+			return nil, ErrOriginUnsafe
+		}
+		key, val, hasEq := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if !cfgKeyRe.MatchString(key) {
+			return nil, ErrOriginUnsafe
+		}
+		v := "true"
+		if hasEq {
+			var err error
+			if v, err = parseCfgValue(strings.TrimSpace(val)); err != nil {
+				return nil, err
+			}
+		}
+		cfg.entries = append(cfg.entries, gitConfigEntry{section: section, subsection: sub, key: strings.ToLower(key), value: v})
+	}
+	return cfg, nil
+}
+
+// parseCfgValue unquotes a value: double quotes removed, only \" \\ \n \t escapes inside them,
+// and # or ; outside quotes starting an inline comment.
+func parseCfgValue(v string) (string, error) {
+	var out strings.Builder
+	inQ := false
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case c == '"':
+			inQ = !inQ
+		case c == '\\':
+			if i+1 >= len(v) {
+				return "", ErrOriginUnsafe
+			}
+			i++
+			switch v[i] {
+			case '"', '\\':
+				out.WriteByte(v[i])
+			case 'n':
+				out.WriteByte('\n')
+			case 't':
+				out.WriteByte('\t')
+			default:
+				return "", ErrOriginUnsafe
+			}
+		case !inQ && (c == '#' || c == ';'):
+			return strings.TrimSpace(out.String()), nil
+		default:
+			out.WriteByte(c)
+		}
+	}
+	if inQ {
+		return "", ErrOriginUnsafe
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// readWorktreeConfig reads the shared config (<commondir>/config) and, when present, the
+// per-worktree config (<gitdir>/config.worktree), through readRegular.
+func readWorktreeConfig(wt string) (shared, perWorktree *gitConfig, err error) {
+	gitDir, common, err := gitDirs(wt)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, ok := readRegular(filepath.Join(common, "config"))
+	if !ok {
+		return nil, nil, ErrNoOrigin
+	}
+	if shared, err = parseGitConfig(b); err != nil {
+		return nil, nil, err
+	}
+	perWorktree = &gitConfig{}
+	if _, statErr := os.Lstat(filepath.Join(gitDir, "config.worktree")); statErr == nil {
+		b, ok := readRegular(filepath.Join(gitDir, "config.worktree"))
+		if !ok {
+			return nil, nil, ErrOriginUnsafe
+		}
+		if perWorktree, err = parseGitConfig(b); err != nil {
+			return nil, nil, err
+		}
+	}
+	return shared, perWorktree, nil
+}
+
+// originURL returns the url of the single [remote "origin"] section of the shared config.
+func originURL(wt string) (string, error) {
+	shared, _, err := readWorktreeConfig(wt)
+	if err != nil {
+		return "", err
+	}
+	return originOf(shared)
+}
+
+func originOf(cfg *gitConfig) (string, error) {
+	sections := map[int]bool{}
+	urls := []string{}
+	prev := -1
+	idx := 0
+	for i, e := range cfg.entries {
+		if e.section == "remote" && e.subsection == "origin" {
+			if prev != i-1 {
+				idx++
+			}
+			sections[idx] = true
+			prev = i
+			if e.key == "url" {
+				urls = append(urls, e.value)
+			}
+		}
+	}
+	switch {
+	case len(urls) > 1:
+		return "", ErrOriginUnsafe
+	case len(urls) == 0:
+		return "", ErrNoOrigin
+	}
+	return urls[0], nil
+}
+
+// originKind decides the path of Push, OpenPR and Commit (§3.2 table; fail closed).
+func originKindOf(wt string) (kind originKind, host string, err error) {
+	shared, _, err := readWorktreeConfig(wt)
+	if err != nil {
+		return originRefused, "", err
+	}
+	if n := countOriginSections(shared); n > 1 {
+		return originRefused, "", ErrOriginUnsafe
+	}
+	u, err := originOf(shared)
+	if err != nil {
+		return originRefused, "", err
+	}
+	switch {
+	case IsGitHub(u):
+		return originGitHub, "", nil
+	case !remoteOffGitHub(u):
+		return originLocal, "", nil
+	}
+	if h, _, ok := parseHostURL(u); ok {
+		return originGitLab, h, nil
+	}
+	return originRefused, "", nil
+}
+
+// countOriginSections counts [remote "origin"] headers (entries of separate sections).
+func countOriginSections(cfg *gitConfig) int {
+	n := 0
+	in := false
+	for _, e := range cfg.entries {
+		cur := e.section == "remote" && e.subsection == "origin"
+		if cur && !in {
+			n++
+		}
+		in = cur
+	}
+	return n
+}
+
+// allowedPushKey is the §3.2 allow-list for a write-token push (defence in depth: the push itself
+// never reads this config, §3.3).
+func allowedPushKey(e gitConfigEntry) bool {
+	switch e.section {
+	case "core":
+		switch e.key {
+		case "repositoryformatversion", "filemode", "bare", "logallrefupdates", "ignorecase", "precomposeunicode", "symlinks":
+			return true
+		}
+	case "remote":
+		if e.subsection != "origin" {
+			return false
+		}
+		switch e.key {
+		case "url", "fetch":
+			return true
+		case "pushurl":
+			return e.value == "DISABLED" // SetPushPolicy's own marker
+		}
+	case "branch":
+		switch e.key {
+		case "remote", "merge", "rebase":
+			return true
+		}
+	case "extensions":
+		return e.key == "worktreeconfig"
+	}
+	return false
+}
+
+// checkPushConfig refuses with ErrOriginUnsafe unless every entry of the shared config and of
+// config.worktree is on the allow-list, and the origin is single.
+func checkPushConfig(wt string) error {
+	shared, per, err := readWorktreeConfig(wt)
+	if err != nil {
+		return err
+	}
+	if countOriginSections(shared) > 1 || countOriginSections(per) > 0 {
+		return ErrOriginUnsafe
+	}
+	if _, err := originOf(shared); err != nil {
+		return err
+	}
+	for _, c := range []*gitConfig{shared, per} {
+		for _, e := range c.entries {
+			if !allowedPushKey(e) {
+				return ErrOriginUnsafe
+			}
+		}
+	}
+	return nil
+}
+
+// gitlabTargetMatches checks that repoURL parses on an allowed host (before fetchURL, which falls
+// back to GitHub) and names the same host and path as the worktree's origin, case-insensitively.
+func gitlabTargetMatches(wt, repoURL string) error {
+	rh, rsegs, ok := parseHostURL(strings.TrimSpace(repoURL))
+	if !ok {
+		return ErrOriginUnsafe
+	}
+	o, err := originURL(wt)
+	if err != nil {
+		return err
+	}
+	oh, osegs, ok := parseHostURL(o)
+	if !ok || !strings.EqualFold(oh, rh) || !strings.EqualFold(strings.Join(osegs, "/"), strings.Join(rsegs, "/")) {
+		return ErrOriginUnsafe
 	}
 	return nil
 }

@@ -69,6 +69,9 @@ type Router struct {
 	learn learnState
 	// approvalRelay is the /history answer relay's state (HISTORY_ANSWER.md). See approval_relay.go.
 	approvalRelay approvalRelayState
+	// prWriteReady is the write gate of spec merge requests on a GitLab host
+	// (GITLAB_MERGE_REQUESTS.md §4.4); nil = repopool.PRWriteReady / PRWriteReadyFresh. Tests set it.
+	prWriteReady func(ctx context.Context, repoURL string, fresh bool) error
 
 	// Non-secret config snapshot for GET /api/settings. See settings.go.
 	settings SettingsInfo
@@ -1542,4 +1545,15 @@ func (r *Router) handleLearningNavigation(w http.ResponseWriter, req *http.Reque
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// gate runs the write gate for repoURL (cached unless fresh).
+func (r *Router) gate(ctx context.Context, repoURL string, fresh bool) error {
+	if r.prWriteReady != nil {
+		return r.prWriteReady(ctx, repoURL, fresh)
+	}
+	if fresh {
+		return repopool.PRWriteReadyFresh(ctx, repoURL)
+	}
+	return repopool.PRWriteReady(ctx, repoURL)
 }

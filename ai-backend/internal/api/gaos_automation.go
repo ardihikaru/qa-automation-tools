@@ -223,10 +223,10 @@ func (r *Router) gaosAutomation(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		if res.ActiveJobID != "" {
-			writeJSON(w, e.Status, map[string]any{"error": e.Msg, "job_id": res.ActiveJobID})
+			writeJSON(w, e.Status, map[string]any{"error": e.Msg, "code": e.Code, "job_id": res.ActiveJobID})
 			return
 		}
-		writeJSONError(w, e.Status, e.Msg)
+		writeCodedError(w, e.Status, e.Code, e.Msg)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": res.JobID})

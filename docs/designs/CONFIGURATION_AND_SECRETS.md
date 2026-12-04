@@ -127,6 +127,7 @@ Each entry: `Key`, `Group`, `Label`, `Help`, `Secret bool`, `AllowEmpty bool`, `
 | `git` Git hosts | `GH_TOKEN` | yes | at least 20 characters, no whitespace |
 | | `QA_GIT_HOSTS` | no | comma-separated plain hostnames (`repopool.ParseGitHosts` returns no invalid entry); empty ok |
 | | `QA_GIT_TOKEN__<SLUG>` | yes | one per host of the *configured* `QA_GIT_HOSTS` (stored value, else deploy env), name from `repopool.TokenEnvName`; at least 8 characters, no whitespace |
+| | `QA_GIT_WRITE_TOKEN__<SLUG>` | — | **not in the config store** (deploy env `.env.prod` only, [GITLAB_MERGE_REQUESTS.md](GITLAB_MERGE_REQUESTS.md) G8): the write token of a GitLab host; the registry pattern `^QA_GIT_TOKEN__…` does not match it, so the store ignores it. It is masked like the read token (`repopool.TokenValues`) |
 | | `REPO_POOL_ALLOWED_OWNERS` | no | comma-separated GitHub owners `^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`; empty ok |
 | `ai` AI manager | `AI_MANAGER_URL` | no | http(s) URL |
 | | `AI_MANAGER_LOGIN_ID` | no | 1–100 printable characters |

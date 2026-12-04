@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/auth"
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
+	"github.com/qa-automation/ai-backend/internal/services/repopool"
 )
 
 func TestRunnableSpec(t *testing.T) {
@@ -300,5 +302,43 @@ func TestListCaseJobsSummaryAndLimit(t *testing.T) {
 	}
 	if jobs, _ = get("?limit=9999"); len(jobs) != 5 {
 		t.Fatalf("max limit: %d", len(jobs))
+	}
+}
+
+// GITLAB_MERGE_REQUESTS.md §5.1: every gate answer maps to its HTTP status and code through
+// handleCaseAction; an ok gate accepts the job.
+func TestCaseGateCodes(t *testing.T) {
+	withGitHosts(t, "git.example.com")
+	r, addLevelCase := caseFixture(t, "https://git.example.com/group/monorepo")
+	addLevelCase("TC-AUTH-003", "WEB", `[]`)
+	if !r.aiService.Configured() {
+		t.Skip("the fake AI manager did not count as configured")
+	}
+	he := func(k error) error { return &repopool.HostError{Kind: k, Host: "git.example.com"} }
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{he(repopool.ErrNoWriteToken), 409, "no_write_token"},
+		{he(repopool.ErrWriteTokenRejected), 409, "write_token_rejected"},
+		{he(repopool.ErrGitHostRedirected), 502, "git_host_redirected"},
+		{he(repopool.ErrGitHostUnreachable), 502, "git_host_unreachable"},
+		{repopool.ErrNotGitHub, 409, "not_github"},
+		{errors.New("boom"), 500, "internal"},
+	} {
+		gerr := c.err
+		r.prWriteReady = func(context.Context, string, bool) error { return gerr }
+		rec := httptest.NewRecorder()
+		r.handleCaseAction(rec, httptest.NewRequest(http.MethodPost, "/x", nil), 1, "TC-AUTH-003", "create-automation", true)
+		if rec.Code != c.status || !strings.Contains(rec.Body.String(), `"code":"`+c.code+`"`) {
+			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body.String())
+		}
+	}
+	r.prWriteReady = func(context.Context, string, bool) error { return nil }
+	rec := httptest.NewRecorder()
+	r.handleCaseAction(rec, httptest.NewRequest(http.MethodPost, "/x", nil), 1, "TC-AUTH-003", "create-automation", true)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("ok gate: %d %s", rec.Code, rec.Body.String())
 	}
 }

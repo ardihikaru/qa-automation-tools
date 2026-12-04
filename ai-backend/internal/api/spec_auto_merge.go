@@ -56,6 +56,11 @@ func (a *specAutoMerger) AutoMerge(ctx context.Context, in caseauto.AutoMergeIn)
 	if a.on == nil || !a.on() {
 		return refusedAM("disabled")
 	}
+	// Check 1a (GITLAB_MERGE_REQUESTS.md G6): GitLab CE cannot reserve qa-auto/* for the tool, so a
+	// merge request on another host is never auto-merged; before any GAOS call or git read.
+	if !repopool.IsGitHub(prURL) {
+		return refusedAM("gitlab-no-branch-guard")
+	}
 	if job.GaosProductID == "" || a.gaos == nil {
 		return refusedAM("gaos-denied")
 	}

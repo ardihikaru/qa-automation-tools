@@ -291,6 +291,14 @@ func (r *Router) handleJobApproval(w http.ResponseWriter, req *http.Request, job
 		already(a)
 		return
 	}
+	// GITLAB_MERGE_REQUESTS.md §5.3: an approve on a GitLab repo is gated (uncached) before it is
+	// recorded; a refusal leaves the job waiting so the token can be fixed and the job approved again.
+	if status == caseauto.ApprovalApproved {
+		if e := r.approvalGate(ctx, d, a.ExternalID); e != nil {
+			writeCodedError(w, e.Status, e.Code, e.Msg)
+			return
+		}
+	}
 	text = r.caseAuto.redact.Redact(text)
 	actor, ga := answerActor(req)
 	meta := caseauto.AnswerMeta{By: "dashboard", Text: text, Source: source, Actor: actor}
