@@ -15,6 +15,7 @@ import CaseAutomation from './CaseAutomation';
 import EpicAutomation from './EpicAutomation';
 import { Paging, useClampPage, useResetOnChange } from './paging';
 import { EditAction, HistoryAction } from './CatalogActions';
+import { DraftEditAction } from './DraftEditAction';
 
 
 interface Props {
@@ -273,11 +274,13 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                     <td className="px-3 py-1.5">
                       {canWrite && !removed && (
                         <div className="flex items-center gap-1">
-                          {c.origin !== 'local' && (
+                          {c.origin !== 'local' ? (
                             <>
                               <EditAction pid={pid} target={{ kind: 'test_case_update', code: c.code }} label={`Edit test case ${c.code}`} icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={onChanged} />
                               <HistoryAction pid={pid} type="test_case" code={c.code} />
                             </>
+                          ) : (
+                            <DraftEditAction pid={pid} kind="test_case" code={c.code} label={`Edit draft ${c.code}`} icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onSaved={onChanged} />
                           )}
                           <VerifyActions pid={pid} c={c} onChanged={() => setBump((n) => n + 1)} />
                         </div>

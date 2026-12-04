@@ -40,7 +40,7 @@ export default function TestCasePage({ ctx, e }: { ctx: PageCtx; e: TestCaseDeta
           <StatusLabel status={e.status} />
           {edit && (
             <span className="inline-flex flex-wrap gap-2">
-              <EditAction pid={pid} target={{ kind: 'test_case_update', code: e.code }} label={`Edit test case ${e.code}`} text="Edit" icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={ctx.onChanged} />
+              <EditAction pid={pid} target={{ kind: 'test_case_update', code: e.code }} label={`Edit test case ${e.code} (E)`} text="Edit" autoOpen={ctx.autoEdit} shortcut icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={ctx.onChanged} />
               <HistoryAction pid={pid} type="test_case" code={e.code} text="History" />
             </span>
           )}

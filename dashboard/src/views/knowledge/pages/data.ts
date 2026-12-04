@@ -12,6 +12,8 @@ export interface PageCtx {
   onAnnotation: (a: Annotation | null) => void;
   /** Reloads the entity in place (after a merged catalog edit), without the loading skeleton. */
   onChanged: () => void;
+  /** The page was opened with `?edit=1`: its edit dialog opens on load. */
+  autoEdit?: boolean;
 }
 
 /** Top bar crumbs from page crumbs: the "Products" root, then every crumb that links somewhere. */

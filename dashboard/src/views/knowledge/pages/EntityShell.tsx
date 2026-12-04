@@ -1,9 +1,10 @@
 // Shared layout of every knowledge detail page: breadcrumbs, removed banner, header with one
 // coverage sentence, then the main column and a side column with details and notes.
 import { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { ExternalLink, GitPullRequest, Lock, Pencil } from 'lucide-react';
-import { Coverage, EntityBase, EntityType, TYPE_LABEL, knowledgeHref } from '../api';
+import { Coverage, EntityBase, EntityType, StoryDetail, TYPE_LABEL, TestCaseDetail } from '../api';
+import { DraftEditAction } from '../DraftEditAction';
+import { useEditKey } from '../editShortcut';
 import { coverageSentence } from '../coverage';
 import { AnnotationEditor } from '../EntityPanel';
 import { LocalBadge, MachineMark, Skeleton, SkeletonRows } from '../ui';
@@ -26,7 +27,7 @@ interface Props {
   /** Lines under the header (e.g. linked features). */
   related?: ReactNode;
   details?: [string, ReactNode][];
-  /** Knowledge view tab that holds this draft type, for the "Edit draft" link. */
+  /** This type has local drafts (stories, test cases): a local one gets an "Edit draft" button. */
   draftTab?: string;
   /** The title is the code (test cases): the top bar shows it, so no in-page heading. */
   codeIsTitle?: boolean;
@@ -39,6 +40,8 @@ export default function EntityShell({ ctx, entity: e, title, titleText, crumbs, 
   const removed = !!e.removed_at;
   const local = e.origin === 'local';
   const trail = [...baseCrumbs(ctx), ...crumbs];
+  const draftEditable = local && !!draftTab && ctx.canWrite && !removed && (e.type === 'story' || e.type === 'test_case');
+  useEditKey(ctx.canWrite && !removed && (draftEditable || !!repoEditable));
   // Top bar: Products › product › Knowledge base › parents, titled with the code. Narrow
   // screens only show the title there, so the full trail stays in the page below `lg`.
   usePageHeader({
@@ -94,10 +97,19 @@ export default function EntityShell({ ctx, entity: e, title, titleText, crumbs, 
               <Lock className="w-4 h-4" aria-hidden="true" /> Managed by the repo, edit it there and sync
             </span>
           )}
-          {local && draftTab && ctx.canWrite && (
-            <Link to={`${knowledgeHref(ctx.pid, draftTab)}&e=${e.type}:${encodeURIComponent(e.code)}`} className="inline-flex items-center gap-1 text-primary-600 hover:underline min-h-8">
-              <Pencil className="w-4 h-4" aria-hidden="true" /> Edit draft
-            </Link>
+          {draftEditable && (
+            <DraftEditAction
+              pid={ctx.pid}
+              kind={e.type as 'story' | 'test_case'}
+              code={e.code}
+              entity={e as StoryDetail | TestCaseDetail}
+              label={`Edit draft ${e.code} (E)`}
+              text="Edit draft"
+              icon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+              autoOpen={ctx.autoEdit}
+              shortcut
+              onSaved={ctx.onChanged}
+            />
           )}
         </div>
         {e.source_file && !e.source_url && (

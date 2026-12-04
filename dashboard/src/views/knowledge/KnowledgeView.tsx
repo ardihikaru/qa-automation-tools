@@ -32,6 +32,7 @@ import { ErrorNote, Loading, RelTime, ShaLink, SyncStatusChip } from './ui';
 import { useKnowledgeSync } from './useKnowledgeSync';
 import SyncButton from './SyncButton';
 import DraftsPanel from './DraftsPanel';
+import EditByCode from './EditByCode';
 import DraftInfoTip from './DraftInfo';
 import StoryComposer from './StoryComposer';
 import TranslationStatusChip from './TranslationStatus';
@@ -305,6 +306,7 @@ export default function KnowledgeView() {
             <div className="flex flex-wrap gap-2">
               {canWrite && (
                 <>
+                  <EditByCode pid={pid} />
                   <span className="inline-flex items-center">
                     <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setDraft({ kind: 'story' })}>
                       <Plus className="w-4 h-4" aria-hidden="true" /> New story draft
