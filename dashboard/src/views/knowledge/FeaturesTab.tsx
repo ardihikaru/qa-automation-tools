@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pencil, Search } from 'lucide-react';
+import { FilePlus, Pencil, Search } from 'lucide-react';
 import { FeatureItem, ModuleItem, Page, listFeatures, listModules } from './api';
 import { useDebounced, useLoad } from './hooks';
 import { Empty, MachineMark, ErrorNote, Pagination, SkeletonRows, PeekButton, ReleaseChip } from './ui';
@@ -82,6 +82,18 @@ export default function FeaturesTab({ pid, paging, releases, refreshKey, selecte
           <option value="tested">Tested first</option>
           <option value="code">By code</option>
         </select>
+        {canWrite && modules.data && (
+          <span className="ml-auto">
+            <EditAction
+              pid={pid}
+              target={{ kind: 'feature_create', moduleCode: module || undefined, modules: modules.data.filter((m) => !m.removed_at).map((m) => ({ code: m.code, name: m.name })) }}
+              label={module ? `New feature in ${module}` : 'New feature'}
+              text="New feature"
+              icon={<FilePlus className="w-4 h-4" aria-hidden="true" />}
+              onDone={onChanged}
+            />
+          </span>
+        )}
       </div>
 
       {error && <ErrorNote onRetry={reload}>{error}</ErrorNote>}

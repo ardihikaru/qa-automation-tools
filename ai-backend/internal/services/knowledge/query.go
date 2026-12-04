@@ -1145,10 +1145,11 @@ func (s *Syncer) SaveDraft(ctx context.Context, pid int, et, pathCode, userID st
 	return s.Entity(ctx, pid, et, pathCode)
 }
 
-// queueTranslation starts a background EN->ID run for new or changed text (returns at once).
+// queueTranslation calls OnTextSaved (wired to Translator.Trigger: a background EN->ID run for new
+// or changed text; it returns at once).
 func (s *Syncer) queueTranslation(pid int) {
-	if s.drafts != nil {
-		s.drafts.Trigger(pid)
+	if s.OnTextSaved != nil {
+		s.OnTextSaved(pid)
 	}
 }
 

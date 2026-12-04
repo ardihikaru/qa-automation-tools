@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, StickyNote } from 'lucide-react';
+import { Pencil, Search, StickyNote } from 'lucide-react';
 import { Epic, Page, StoryItem, entityHref, listStories } from './api';
 import { useDebounced, useLoad } from './hooks';
 import { CodeLabel, MachineMark, Empty, ErrorNote, Pagination, SkeletonRows, PeekButton, RemovedBadge } from './ui';
@@ -8,6 +8,7 @@ import { CoverageCount, StatusBar } from './pages/kit';
 import { inputCls, selectCls } from './styles';
 import { Target } from './EntityPanel';
 import { Paging, useClampPage, useResetOnChange } from './paging';
+import { EditAction, HistoryAction, RowActions } from './CatalogActions';
 
 
 interface Props {
@@ -18,9 +19,13 @@ interface Props {
   refreshKey: number;
   selected: string | null;
   onOpen: (t: Target) => void;
+  /** Writers can edit synced stories (auto-merged pull request) and see their history. */
+  canWrite?: boolean;
+  /** A story edit was merged: reload. */
+  onChanged?: () => void;
 }
 
-export default function StoriesTab({ pid, paging, epics, features, refreshKey, selected, onOpen }: Props) {
+export default function StoriesTab({ pid, paging, epics, features, refreshKey, selected, onOpen, canWrite = false, onChanged }: Props) {
   const [query, setQuery] = useState('');
   const [epic, setEpic] = useState('');
   const [feature, setFeature] = useState('');
@@ -91,8 +96,9 @@ export default function StoriesTab({ pid, paging, epics, features, refreshKey, s
           <ul className="divide-y divide-gray-100">
             {data.items.map((s) => {
               const removed = !!s.removed_at;
+              const editable = canWrite && !removed && s.origin !== 'local';
               return (
-                <li key={s.code} className={`flex items-center gap-1 pr-2 ${selected === s.code ? 'bg-primary-50' : ''}`}>
+                <li key={s.code} className={`kb-hover flex items-center gap-1 pr-2 ${selected === s.code ? 'bg-primary-50' : ''}`}>
                   <Link
                     to={entityHref(pid, 'story', s.code)}
                     className="kb-row flex-1 min-w-0 grid grid-cols-[minmax(0,1fr)] md:grid-cols-[12rem_minmax(0,1fr)_9rem] xl:grid-cols-[12rem_minmax(0,1fr)_9rem_8rem_8.5rem] items-center gap-x-4 gap-y-1 px-4 py-2.5 min-h-8"
@@ -120,6 +126,12 @@ export default function StoriesTab({ pid, paging, epics, features, refreshKey, s
                       <CoverageCount coverage={s.coverage} />
                     </span>
                   </Link>
+                  {editable && (
+                    <RowActions>
+                      <EditAction pid={pid} target={{ kind: 'story_update', code: s.code }} label={`Edit story ${s.code}`} icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={onChanged} />
+                      <HistoryAction pid={pid} type="story" code={s.code} />
+                    </RowActions>
+                  )}
                   <PeekButton label={`Quick peek at story ${s.code}`} active={selected === s.code} onClick={() => onOpen({ type: 'story', code: s.code })} />
                 </li>
               );

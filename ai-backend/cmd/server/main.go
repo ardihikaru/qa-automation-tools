@@ -189,7 +189,8 @@ func main() {
 			tr := knowledge.NewTranslator(serverCtx, syncer, aiService, knowledge.TranslatorConfig{
 				Model: cfg.Backend.AI.TranslationModel, Concurrency: cfg.Backend.AI.TranslateConcurrency, Pause: time.Second})
 			router.SetTranslator(tr)
-			syncer.SetDraftTranslator(tr) // a draft typed in Indonesian is converted to English on save
+			syncer.SetDraftTranslator(tr)   // a draft typed in Indonesian is converted to English on save
+			syncer.OnTextSaved = tr.Trigger // KNOWLEDGE_AUTHORING.md: EN->ID right after a save
 			if aiService != nil {
 				syncer.SetComposer(aiService) // the AI story composer (KNOWLEDGE_AUTHORING.md), default claude-v3 model
 			}

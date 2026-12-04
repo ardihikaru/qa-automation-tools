@@ -38,6 +38,9 @@ type Syncer struct {
 	// skipped because the commit did not move. Both are set at startup, before StartScheduler.
 	OnSucceeded func(productID int)
 	OnUnchanged func(productID int)
+	// OnTextSaved is called after a draft, story details or a composed story were saved
+	// (KNOWLEDGE_AUTHORING.md: the Indonesian text follows at once). It must return at once.
+	OnTextSaved func(productID int)
 
 	syncTimeout time.Duration
 	aiTimeout   time.Duration

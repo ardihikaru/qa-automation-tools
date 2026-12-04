@@ -1,5 +1,6 @@
-// History of one module, sub-module or feature: the catalog edits made here and, for features,
-// the status changes syncs saw (docs/designs/CATALOG_EDITING.md, GET {type}/{code}/history).
+// History of one module, sub-module, feature, story or test case: the catalog edits made here and,
+// for features, the status changes syncs saw (docs/designs/CATALOG_EDITING.md,
+// KNOWLEDGE_AUTHORING.md, GET {type}/{code}/history).
 import { ExternalLink, GitPullRequest } from 'lucide-react';
 import Modal from '../../components/Modal';
 import { CatalogEditKind, CatalogEditState, CatalogEntityType, HistoryEntry, Summary, TYPE_LABEL, getEntityHistory, getSummary } from './api';
@@ -15,6 +16,8 @@ const KIND_LABEL: Record<CatalogEditKind, string> = {
   feature_create: 'Created the feature',
   feature_update: 'Edited the feature',
   feature_status: 'Changed the status',
+  story_update: 'Edited the story',
+  test_case_update: 'Edited the test case',
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -30,6 +33,16 @@ const FIELD_LABEL: Record<string, string> = {
   dev_period: 'Development period',
   evidence: 'Evidence',
   notes: 'Notes',
+  text: 'Story',
+  feature_codes: 'Features',
+  story_code: 'Story',
+  scenario: 'Scenario',
+  polarity: 'Polarity',
+  level: 'Level',
+  priority: 'Priority',
+  spec_paths: 'Spec paths',
+  reason_category: 'Reason',
+  reason_detail: 'Reason detail',
 };
 const FIELD_ORDER = Object.keys(FIELD_LABEL);
 
@@ -47,7 +60,8 @@ function changedKeys(before: Record<string, string> | null | undefined, after: R
   return keys.filter((k) => (before?.[k] ?? '') !== (after?.[k] ?? '')).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-const Val = ({ v }: { v: string | undefined }) => (v ? <span className="break-words">{v}</span> : <span className="text-gray-400">—</span>);
+// Story text and scenarios may span lines.
+const Val = ({ v }: { v: string | undefined }) => (v ? <span className="break-words whitespace-pre-wrap">{v}</span> : <span className="text-gray-400">—</span>);
 
 function PrLink({ url }: { url: string }) {
   const n = /\/pull\/(\d+)/.exec(url)?.[1];

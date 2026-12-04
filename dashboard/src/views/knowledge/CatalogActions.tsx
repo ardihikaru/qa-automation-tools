@@ -44,8 +44,9 @@ export function HistoryAction({ pid, type, code, text }: { pid: number; type: Ca
 }
 
 /**
- * Row actions that only show on hover or focus where hover exists (`.kb-actions` in index.css).
- * Hidden on narrow screens, where they would crowd out the name; the entity pages have them too.
+ * Row actions that only show on hover or focus where hover exists, and always on touch screens
+ * (`.kb-actions` in index.css). Hidden below `sm`, where they would crowd out the name; the
+ * entity pages have them too.
  */
 export function RowActions({ children, className = 'hidden sm:flex' }: { children: ReactNode; className?: string }) {
   return <span className={`kb-actions relative z-[1] items-center shrink-0 ${className}`}>{children}</span>;

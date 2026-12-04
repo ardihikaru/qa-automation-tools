@@ -27,6 +27,7 @@ backend through same-origin `/api/*` calls (see [ai-backend API](../ai-backend/i
 - Tailwind CSS (`tailwind.config.js`, `postcss.config.js`)
 - Recharts (charts)
 - lucide-react (icons)
+- mermaid 11 (testing-flow diagrams; loaded with a dynamic `import('mermaid')` by `components/MermaidDiagram.tsx` only when a diagram renders, so it stays out of the main chunk)
 
 ## Interface
 
@@ -37,7 +38,7 @@ backend through same-origin `/api/*` calls (see [ai-backend API](../ai-backend/i
 | `src/main.tsx` | Mounts `<BrowserRouter>` > `<AuthProvider>` > `<App />` |
 | `src/App.tsx` | Route table; everything except `/login` is wrapped in `ProtectedRoute` |
 | `src/auth/` | Session client (`api.ts`), `AuthProvider`/`useAuth` (`AuthContext.tsx`), `ProtectedRoute` |
-| `src/components/` | `Layout` (sidebar nav + top bar; owns page width: views fill the content area and must not set `max-w-*`/`mx-auto` on their root), `TopBar` + `pageHeader.ts` (page title bar: crumbs, title, page actions, `UserChip`; pages call `usePageHeader({ title, crumbs, actions })`, otherwise the title is the longest-prefix `navItems` label; also sets `document.title`), `UserChip` (identity, role badge, "Log in as another user", logout), `ImpersonationBanner` (amber bar above the header while impersonating, with Return), `ImpersonateDialog` (user picker for impersonation), `Modal` (shared centred dialog: Escape, backdrop click, aria), `SubmitButton` (disabled + spinner while pending; use for every write action), `PageTransition` (route-change fade/slide), `icons/` (custom SVG icons) |
+| `src/components/` | `Layout` (sidebar nav + top bar; owns page width: views fill the content area and must not set `max-w-*`/`mx-auto` on their root), `TopBar` + `pageHeader.ts` (page title bar: crumbs, title, page actions, `UserChip`; pages call `usePageHeader({ title, crumbs, actions })`, otherwise the title is the longest-prefix `navItems` label; also sets `document.title`), `UserChip` (identity, role badge, "Log in as another user", logout), `ImpersonationBanner` (amber bar above the header while impersonating, with Return), `ImpersonateDialog` (user picker for impersonation), `Modal` (shared centred dialog: Escape, backdrop click, aria; optional `headerExtra` next to the title), `InfoTip` (an "i" button that opens an explanatory popover on click, tap or keyboard; Escape or an outside click closes it; portal, fixed position, never a native `title`), `MermaidDiagram` (Mermaid source to SVG, `securityLevel: 'strict'`; invalid source shows the error and the raw source), `SubmitButton` (disabled + spinner while pending; use for every write action), `PageTransition` (route-change fade/slide), `icons/` (custom SVG icons) |
 | `src/views/` | Page views (one per route below) |
 | `src/utils/` | Mock data generators (`mockDataGenerator.ts`, `fixTrackingMockGenerator.ts`) |
 
@@ -132,6 +133,10 @@ backend through same-origin `/api/*` calls (see [ai-backend API](../ai-backend/i
 | `/api/products/{id}/knowledge/sync` | POST (202 `{sync_id}`; 409 with `sync_id` is followed, not shown as an error) | `views/knowledge/KnowledgeCard.tsx`, `views/knowledge/useKnowledgeSync.ts` (products list rows, knowledge base top bar) |
 | `/api/products/{id}/knowledge/annotations/{type}/{code}` | PUT, DELETE | `views/knowledge/EntityPanel.tsx` (notes and tags; also on the detail pages via `pages/EntityShell.tsx`) |
 | `/api/products/{id}/knowledge/stories`, `/test-cases` (and `/{code}`) | POST; PUT, DELETE | `views/knowledge/DraftModal.tsx`, `EntityPanel.tsx` (local drafts, `^L-[A-Z0-9-]{1,30}$`) |
+| `/api/products/{id}/knowledge/catalog/edits` (POST `{kind, …, lang}` 202 `{edit_id, job_id}`), `/catalog/edits/{id}` (GET, polled every 3 s) | POST, GET | `views/knowledge/CatalogEditModal.tsx` ([spec](../docs/designs/CATALOG_EDITING.md)): `module_*`, `submodule_*`, `feature_create` (with a module picker from the Modules and Features toolbars' **New feature**), `feature_update`, `feature_status`, and for synced (`origin != 'local'`) stories and test cases `story_update` `{code, story: {text, feature_codes}}` and `test_case_update` `{code, test_case: {story_code, scenario, polarity, level, priority, status, spec_paths, reason_category, reason_detail}}` (Edit in the Stories and Test cases rows, the drawer and the detail pages). Text may be typed in EN or ID ("Language you type in"); an untouched prefilled text is sent back in its stored English form |
+| `/api/products/{id}/knowledge/{modules\|submodules\|features\|stories\|test-cases}/{code}/history` | GET | `views/knowledge/HistoryModal.tsx` (History buttons) |
+| `/api/products/{id}/knowledge/stories/compose` (POST `{lang, epic_code, text, feature_codes}`, up to ~3 min, cancellable), `/stories/compose/submit` (POST, 201 story draft `L-S…`) | POST | `views/knowledge/StoryComposer.tsx` (**New story (AI)**: describe, Ask AI, then review and edit story text, description, Mermaid flow with live preview, reused cases and new case drafts) ([spec](../docs/designs/KNOWLEDGE_AUTHORING.md)) |
+| `/api/products/{id}/knowledge/stories/{code}/details` | PUT `{lang, description, flow_mermaid, links: [{code, reason}]}` | `views/knowledge/StoryAuthoring.tsx` (`StoryDetailsModal`, **Edit details** on the story page and drawer; drafts and synced stories; kept only in the QA tool). The story page and drawer show How it works, Testing flow and Also covers; test cases show Also linked from stories |
 
 The product views share `views/products/api.ts` (fetch helper, types, form validation); `components/Modal.tsx` and `components/Field.tsx` were moved out of `ProductsView.tsx`. The legacy `/api/products/{id}/verify|clone|checkout` routes remain on the server for old clients but are no longer called, and the Switch-branch modal is gone.
 | `/api/skills?...&product_id=<id>\|global`, `/api/skills/stats?...`, `/api/skills/logs?...` | GET | `views/SkillsView.tsx` |
@@ -149,7 +154,8 @@ The product views share `views/products/api.ts` (fetch helper, types, form valid
   are limited to http(s), mailto, in-page anchors and repo-relative paths resolved against the
   file's `source_url`. The list is read-only; the only write is the note/tag annotation
   (`SubmitButton`, one request in flight).
-- **Draft text areas** (`DraftModal.tsx`) use `components/AutoGrowTextarea.tsx`: Enter and Ctrl/Cmd+Enter submit, Shift+Enter inserts a newline (helper text "Press Shift+Enter for a new line"), the height grows to a cap and then scrolls. The draft body carries `lang` (the user's language, a hint for the server).
+- **Draft text areas** (`DraftModal.tsx`) use `components/AutoGrowTextarea.tsx`: Enter and Ctrl/Cmd+Enter submit, Shift+Enter inserts a newline (helper text "Press Shift+Enter for a new line"), the height grows to a cap and then scrolls. The draft body carries `lang` (the "Language you type in" toggle, EN or ID, defaulting to the user's language; a hint for the server, which translates the other language automatically). An "i" `InfoTip` (`DraftInfo.tsx`) explains drafts next to the New draft buttons, the Local drafts heading and in the draft dialog.
+- **Catalog row actions** (`.kb-actions`, `CatalogActions.tsx` `RowActions`): hidden until hover or focus where hover is real, always shown on touch screens (`hover: none`), hidden below `sm`.
 - **Knowledge base** (`src/views/knowledge/`): the sync card polls `GET syncs/{sid}` every
   1.5 s while `status='running'` or `ai_status='pending'`, stops after 10 minutes or on
   unmount, and resumes when the page opens on a running sync (`useSyncFollower.ts`). Synced

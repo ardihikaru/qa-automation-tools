@@ -1,5 +1,8 @@
 import { useMemo } from 'react';
+import { Pencil } from 'lucide-react';
 import { StoryDetail } from '../api';
+import { EditAction, HistoryAction } from '../CatalogActions';
+import { StoryDetailsAction, StorySections } from '../StoryAuthoring';
 import { CaseGridSection } from './CaseGrid';
 import EntityShell from './EntityShell';
 import { CaseRows, CoverageRow, CoverageSection, LinkedFeatures, SectionHead } from './kit';
@@ -15,6 +18,9 @@ export default function StoryPage({ ctx, e }: { ctx: PageCtx; e: StoryDetail }) 
   const todo = live.filter((c) => c.status !== 'automated');
   const gone = all.filter((c) => c.removed_at);
   const features = e.features ?? [];
+  const writable = ctx.canWrite && !e.removed_at;
+  // Synced stories are edited through an auto-merged pull request; drafts keep the draft dialog.
+  const edit = writable && e.origin !== 'local';
 
   return (
     <EntityShell
@@ -23,6 +29,15 @@ export default function StoryPage({ ctx, e }: { ctx: PageCtx; e: StoryDetail }) 
       title={e.text || e.code}
       crumbs={[...crumbTo(pid, 'epic', e.epic_code, epic?.name), { label: e.code, title: e.text }]}
       coverage={e.coverage ?? null}
+      repoEditable={edit}
+      meta={
+        edit ? (
+          <span className="inline-flex flex-wrap gap-2">
+            <EditAction pid={pid} target={{ kind: 'story_update', code: e.code }} label={`Edit story ${e.code}`} text="Edit" icon={<Pencil className="w-4 h-4" aria-hidden="true" />} onDone={ctx.onChanged} />
+            <HistoryAction pid={pid} type="story" code={e.code} text="History" />
+          </span>
+        ) : undefined
+      }
       related={<LinkedFeatures pid={pid} refs={features} unmapped={e.unmapped_reason} />}
       details={[
         ['Epic', epic ? `${epic.code} ${epic.name}` : e.epic_code],
@@ -30,6 +45,14 @@ export default function StoryPage({ ctx, e }: { ctx: PageCtx; e: StoryDetail }) 
       ]}
       draftTab="stories"
     >
+      {(writable || !!e.description || !!e.flow_mermaid || !!e.linked_cases?.length) && (
+        <section aria-labelledby="kb-story-details" className="space-y-3">
+          <SectionHead id="kb-story-details" title="Story details">
+            {writable && <StoryDetailsAction pid={pid} code={e.code} onSaved={() => ctx.onChanged()} />}
+          </SectionHead>
+          <StorySections pid={pid} story={e} showEmpty={writable} />
+        </section>
+      )}
       {live.length === 0 ? (
         <UntestedPanel
           pid={pid}

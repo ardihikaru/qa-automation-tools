@@ -9,15 +9,20 @@ import {
   EntityDetail,
   Enums,
   Epic,
+  I18n,
   LOCAL_CODE_RE,
   NEEDS_REASON,
   StoryDetail,
   TestCaseDetail,
   errorText,
+  getEntityRaw,
   listStories,
   saveDraft,
 } from './api';
 import { inputCls, selectCls } from './styles';
+import { LangToggle, TranslateHint } from './TypingLang';
+import DraftInfoTip from './DraftInfo';
+import type { KbLang } from './lang';
 
 export type DraftKind = 'story' | 'test_case';
 
@@ -39,6 +44,11 @@ const areaCls =
   'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent';
 
 const NEWLINE_HINT = 'Press Shift+Enter for a new line';
+
+const i18nText = (i: I18n | undefined, f: string) => {
+  const x = i?.fields?.[f];
+  return x?.text && x.state !== 'missing' ? x.text : '';
+};
 
 export default function DraftModal({ pid, kind, existing, enums, epics, features, onClose, onSaved }: Props) {
   const { language } = useAuth();
@@ -64,6 +74,10 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   const [reasonCat, setReasonCat] = useState(tc?.reason_category ?? '');
   const [reasonDetail, setReasonDetail] = useState(tc?.reason_detail ?? '');
   const [storyOptions, setStoryOptions] = useState<{ code: string; text: string }[]>([]);
+  // The language the user types in; when editing, both stored texts so an untouched text can
+  // follow the toggle and go back in its exact English form.
+  const [lang, setLang] = useState<KbLang>(language);
+  const [base, setBase] = useState<Record<KbLang, string> | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +89,40 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   useEffect(() => {
     formRef.current?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled])')?.focus();
   }, []);
+
+  useEffect(() => {
+    if (!existing) return;
+    const ac = new AbortController();
+    const field = existing.type === 'story' ? 'text' : 'scenario';
+    getEntityRaw<StoryDetail | TestCaseDetail>(pid, existing.type, existing.code, ac.signal)
+      .then((r) => {
+        if (ac.signal.aborted) return;
+        const en = (field === 'text' ? (r as StoryDetail).text : (r as TestCaseDetail).scenario) ?? '';
+        setBase({ en, id: i18nText(r.i18n, field) || en });
+      })
+      // Without both texts the toggle only changes the language hint sent to the server.
+      .catch(() => undefined);
+    return () => ac.abort();
+  }, [pid, existing]);
+
+  function switchLang(next: KbLang) {
+    if (next === lang) return;
+    if (base) {
+      const cur = kind === 'story' ? text : scenario;
+      if (cur.trim() === base.en.trim() || cur.trim() === base.id.trim()) {
+        if (kind === 'story') setText(base[next]);
+        else setScenario(base[next]);
+      }
+    }
+    setLang(next);
+  }
+
+  /** An untouched text goes back in its stored English form. */
+  const out = (v: string) => {
+    const t = v.trim();
+    if (base && (t === base.en.trim() || t === base.id.trim())) return base.en.trim();
+    return t;
+  };
 
   // Story suggestions for a test case: the active stories of the chosen epic.
   useEffect(() => {
@@ -126,13 +174,13 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
     try {
       const body =
         kind === 'story'
-          ? { code, lang: language, epic_code: epic, text: text.trim(), feature_codes: featureCodes }
+          ? { code, lang, epic_code: epic, text: out(text), feature_codes: featureCodes }
           : {
               code,
-              lang: language,
+              lang,
               epic_code: epic,
               story_code: storyCode.trim(),
-              scenario: scenario.trim(),
+              scenario: out(scenario),
               polarity,
               level,
               priority,
@@ -155,9 +203,15 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   const featureName = new Map(features.map((f) => [f.code, f.name]));
 
   return (
-    <Modal title={title} onClose={() => !saving && onClose()}>
+    <Modal title={title} onClose={() => !saving && onClose()} headerExtra={<DraftInfoTip variant={kind} />}>
       <form ref={formRef} onSubmit={submit} className="space-y-3" noValidate>
-        <p className="text-xs text-gray-500">Local drafts live only in this app and never collide with synced ids. Add them to the automation repo to make them real.</p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex-1 min-w-[14rem] space-y-0.5">
+            <p className="text-xs text-gray-500">Drafts live only in this app and never collide with synced codes. Publish them to add them to the automation repo.</p>
+            <TranslateHint />
+          </div>
+          <LangToggle value={lang} onChange={switchLang} />
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
             <span className={labelCls}>Code</span>

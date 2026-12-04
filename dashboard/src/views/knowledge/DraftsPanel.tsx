@@ -24,6 +24,7 @@ import {
   saveDraft,
 } from './api';
 import { CodeLabel, Disclosure, ErrorNote } from './ui';
+import DraftInfoTip from './DraftInfo';
 
 const POLL_MS = 4000;
 
@@ -288,6 +289,7 @@ export default function DraftsPanel({ pid, refreshKey = 0, onChanged }: { pid: n
   return (
     <section className="card p-3 min-w-0" aria-label="Local drafts and publishing">
       <Disclosure
+        extra={<DraftInfoTip />}
         summary={
           <>
             Local drafts{drafts ? ` (${drafts.length})` : ''}
