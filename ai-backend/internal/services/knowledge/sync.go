@@ -38,11 +38,15 @@ type Syncer struct {
 	// skipped because the commit did not move. Both are set at startup, before StartScheduler.
 	OnSucceeded func(productID int)
 	OnUnchanged func(productID int)
+	// OnTextSaved is called after a draft, story details or a composed story were saved
+	// (KNOWLEDGE_AUTHORING.md: the Indonesian text follows at once). It must return at once.
+	OnTextSaved func(productID int)
 
 	syncTimeout time.Duration
 	aiTimeout   time.Duration
 
-	drafts *Translator // SaveDraft's ID to EN conversion (SetDraftTranslator)
+	drafts   *Translator // SaveDraft's ID to EN conversion (SetDraftTranslator)
+	composer Chatter     // the AI story composer (SetComposer, KNOWLEDGE_AUTHORING.md)
 }
 
 // NewSyncer returns nil without a DB. A nil pool leaves ReadTree nil: syncs then fail with ErrUnavailable.

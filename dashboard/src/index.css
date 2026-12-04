@@ -238,6 +238,12 @@ button:not(:disabled) {
     opacity: 1;
   }
 }
+/* Touch screens (no hover): the actions are always there. */
+@media (hover: none) {
+  .kb-actions {
+    opacity: 1;
+  }
+}
 
 /* Release status menu: scales from its trigger (origin set inline), 140ms. */
 @keyframes kb-pop-enter {

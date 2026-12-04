@@ -37,7 +37,8 @@ func (f *draftChat) ChatMessages(_ context.Context, msgs []models.Message, o ai.
 	var in struct {
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal([]byte(msgs[len(msgs)-1].Content), &in); err != nil {
+	// msgs[1] is the request; a push-back after it is plain text (draftToEnglish).
+	if err := json.Unmarshal([]byte(msgs[1].Content), &in); err != nil {
 		return "", err
 	}
 	return f.reply(in.Text, f.calls)

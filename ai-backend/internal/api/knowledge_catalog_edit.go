@@ -8,7 +8,7 @@ package api
 //	POST /api/products/{id}/knowledge/catalog/edits             {kind, …}  -> 202 {edit_id, job_id}
 //	GET  /api/products/{id}/knowledge/catalog/edits[?entity_type=&code=&limit=] -> {edits:[…]}
 //	GET  /api/products/{id}/knowledge/catalog/edits/{edit_id}            -> one edit
-//	GET  /api/products/{id}/knowledge/{modules|submodules|features}/{code}/history -> {history:[…]}
+//	GET  /api/products/{id}/knowledge/{modules|submodules|features|stories|test-cases}/{code}/history -> {history:[…]}
 
 import (
 	"context"
@@ -198,7 +198,7 @@ func catalogEditBranch(code string, now time.Time) string {
 var editKindLabel = map[string]string{
 	knowledge.EditModuleCreate: "add module", knowledge.EditModuleUpdate: "rename module", knowledge.EditSubmoduleCreate: "add sub-module",
 	knowledge.EditSubmoduleUpdate: "rename sub-module", knowledge.EditFeatureCreate: "add feature", knowledge.EditFeatureUpdate: "update feature",
-	knowledge.EditFeatureStatus: "set feature status",
+	knowledge.EditFeatureStatus: "set feature status", knowledge.EditStoryUpdate: "update story", knowledge.EditTestCaseUpdate: "update test case",
 }
 
 // runCatalogEdit is the catalog_edit job body.

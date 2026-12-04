@@ -33,6 +33,8 @@ type CatalogEditRequest struct {
 	Code       string         `json:"code,omitempty"`
 	Name       string         `json:"name,omitempty"`
 	Feature    *FeatureFields `json:"feature,omitempty"`
+	Story      *StoryFields   `json:"story,omitempty"`
+	Case       *CaseFields    `json:"test_case,omitempty"`
 	Lang       string         `json:"lang,omitempty"`
 }
 
@@ -43,6 +45,10 @@ func (r *CatalogEditRequest) EntityType() string {
 		return TypeModule
 	case strings.HasPrefix(r.Kind, "submodule_"):
 		return TypeSubmodule
+	case r.Kind == EditStoryUpdate:
+		return TypeStory
+	case r.Kind == EditTestCaseUpdate:
+		return TypeTestCase
 	}
 	return TypeFeature
 }
@@ -53,6 +59,7 @@ func (r *CatalogEditRequest) Edit() CatalogEdit {
 	if r.Feature != nil {
 		e.Feature = *r.Feature
 	}
+	e.Story, e.Case = r.Story, r.Case
 	return e
 }
 
@@ -82,6 +89,26 @@ func (r *CatalogEditRequest) Validate() error {
 		err = need(CodeRe.MatchString(r.Code) && strings.Contains(r.Code, "~"), "code must be a sub-module code")
 	case EditFeatureUpdate, EditFeatureStatus:
 		err = need(featureRe.MatchString(r.Code), "code must be a feature code such as A01.02")
+	case EditStoryUpdate:
+		err = need(storyIDRe.MatchString(r.Code), "code must be a published story code such as US-ABC-01 (edit a draft with PUT)")
+		if err == nil {
+			err = need(r.Story != nil, "story is required")
+		}
+		if err == nil {
+			if e := r.Story.validate(); e != nil {
+				return badInput("%s", e.Error())
+			}
+		}
+	case EditTestCaseUpdate:
+		err = need(caseIDRe.MatchString(r.Code), "code must be a published test case code such as TC-ABC-001 (edit a draft with PUT)")
+		if err == nil {
+			err = need(r.Case != nil, "test_case is required")
+		}
+		if err == nil {
+			if e := r.Case.validate(); e != nil {
+				return badInput("%s", e.Error())
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -129,8 +156,17 @@ func (r *CatalogEditRequest) translatable() map[string]*string {
 			out["feature.submodule"] = &r.Feature.Submodule
 		}
 	}
+	if r.Story != nil && r.Story.Text != "" {
+		out["story.text"] = &r.Story.Text
+	}
+	if r.Case != nil && r.Case.Scenario != "" {
+		out["test_case.scenario"] = &r.Case.Scenario
+	}
 	return out
 }
+
+// multiline fields keep their line breaks (a story text or a scenario, written with <br>).
+var multiline = map[string]bool{"story.text": true, "test_case.scenario": true}
 
 // ConvertCatalogEdit rewrites the free text of a request typed in Indonesian to English (the draft
 // converter) and returns the typed text per field. lang en or empty: nothing is converted.
@@ -141,14 +177,21 @@ func (s *Syncer) ConvertCatalogEdit(ctx context.Context, pid int, r *CatalogEdit
 	if s.drafts == nil || !s.drafts.Enabled() {
 		return nil, ErrTranslationDisabled
 	}
+	current, err := s.currentCatalogText(ctx, pid, r)
+	if err != nil {
+		return nil, err
+	}
 	orig := map[string]string{}
 	for field, p := range r.translatable() {
 		typed := strings.TrimSpace(*p)
 		if typed == "" || typed == "—" {
 			continue
 		}
+		if cur, ok := current[field]; ok && cur == typed {
+			continue // unchanged: the form sends it back as stored, in whatever language the repo has it
+		}
 		cctx, cancel := context.WithTimeout(ctx, s.aiTimeout)
-		en, src, err := s.drafts.draftToEnglish(cctx, pid, typed)
+		en, src, err := s.drafts.draftToEnglish(cctx, pid, typed, LangID)
 		cancel()
 		if err != nil {
 			return nil, err
@@ -156,10 +199,67 @@ func (s *Syncer) ConvertCatalogEdit(ctx context.Context, pid int, r *CatalogEdit
 		if src == "en" {
 			continue
 		}
-		*p = strings.Join(strings.Fields(en), " ") // one line: the catalogue cell
+		if multiline[field] {
+			*p = strings.TrimSpace(en)
+		} else {
+			*p = strings.Join(strings.Fields(en), " ") // one line: the catalogue cell
+		}
 		orig[field] = typed
 	}
 	return orig, nil
+}
+
+// currentCatalogText is the stored text of the fields an update may send back unchanged, keyed like
+// translatable(): only what the user changed is converted (an unchanged Bahasa name in the repo
+// must not be "translated" by an edit of the notes).
+func (s *Syncer) currentCatalogText(ctx context.Context, pid int, r *CatalogEditRequest) (map[string]string, error) {
+	out := map[string]string{}
+	var err error
+	switch r.Kind {
+	case EditStoryUpdate:
+		var text string
+		err = s.DB.QueryRow(ctx, `SELECT COALESCE(text, '') FROM kb_stories WHERE product_id = ? AND code = ? AND removed_at IS NULL`, pid, r.Code).Scan(&text)
+		out["story.text"] = strings.TrimSpace(text)
+	case EditTestCaseUpdate:
+		var sc string
+		err = s.DB.QueryRow(ctx, `SELECT COALESCE(scenario, '') FROM kb_test_cases WHERE product_id = ? AND code = ? AND removed_at IS NULL`, pid, r.Code).Scan(&sc)
+		out["test_case.scenario"] = strings.TrimSpace(sc)
+	case EditFeatureUpdate:
+		var name, notes, sub string
+		err = s.DB.QueryRow(ctx, `SELECT f.name, COALESCE(f.notes, ''), COALESCE(sm.name, '') FROM kb_features f
+LEFT JOIN kb_submodules sm ON sm.product_id = f.product_id AND sm.code = f.submodule_code
+WHERE f.product_id = ? AND f.code = ? AND f.removed_at IS NULL`, pid, r.Code).Scan(&name, &notes, &sub)
+		out["feature.name"], out["feature.notes"], out["feature.submodule"] = name, notes, sub
+	case EditFeatureCreate:
+		// Picking an existing sub-module sends its stored name: it is not new text.
+		rs, qerr := s.DB.Query(ctx, `SELECT name FROM kb_submodules WHERE product_id = ? AND module_code = ? AND removed_at IS NULL`, pid, r.ModuleCode)
+		if qerr != nil {
+			return nil, qerr
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var n string
+			if err := rs.Scan(&n); err != nil {
+				return nil, err
+			}
+			if r.Feature != nil && strings.EqualFold(strings.TrimSpace(r.Feature.Submodule), n) {
+				out["feature.submodule"] = strings.TrimSpace(r.Feature.Submodule)
+			}
+		}
+		return out, rs.Err()
+	case EditModuleUpdate:
+		var name string
+		err = s.DB.QueryRow(ctx, `SELECT name FROM kb_modules WHERE product_id = ? AND code = ?`, pid, r.Code).Scan(&name)
+		out["name"] = name
+	case EditSubmoduleUpdate:
+		var name string
+		err = s.DB.QueryRow(ctx, `SELECT name FROM kb_submodules WHERE product_id = ? AND code = ?`, pid, r.Code).Scan(&name)
+		out["name"] = name
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]string{}, nil
+	}
+	return out, err
 }
 
 // CatalogEditRow is one kb_catalog_edits row as the API returns it.
@@ -204,7 +304,7 @@ func (s *Syncer) QueueCatalogEdit(ctx context.Context, pid int, jobID, userID st
 	}
 	code := ""
 	switch r.Kind {
-	case EditModuleUpdate, EditSubmoduleUpdate, EditFeatureUpdate, EditFeatureStatus:
+	case EditModuleUpdate, EditSubmoduleUpdate, EditFeatureUpdate, EditFeatureStatus, EditStoryUpdate, EditTestCaseUpdate:
 		code = r.Code
 	}
 	res, err := s.DB.Exec(ctx, `INSERT INTO kb_catalog_edits (product_id, kind, entity_type, entity_code, request, original, lang, job_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -365,8 +465,8 @@ type HistoryEntry struct {
 // EntityHistory merges the edits of a module, sub-module or feature with the release status changes
 // the syncs recorded for a feature, newest first.
 func (s *Syncer) EntityHistory(ctx context.Context, pid int, entityType, code string, limit int) ([]HistoryEntry, error) {
-	if entityType != TypeModule && entityType != TypeSubmodule && entityType != TypeFeature {
-		return nil, badInput("history is kept for modules, sub-modules and features")
+	if entityType != TypeModule && entityType != TypeSubmodule && entityType != TypeFeature && entityType != TypeStory && entityType != TypeTestCase {
+		return nil, badInput("history is kept for modules, sub-modules, features, stories and test cases")
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 100
@@ -490,10 +590,17 @@ func (s *Syncer) StoreEditOriginals(ctx context.Context, pid int, e *CatalogEdit
 	case EditSubmoduleCreate:
 		targets["name"] = target{TypeSubmodule, e.EntityCode, "name", e.After["submodule"]}
 	}
-	targets["feature.name"] = target{TypeFeature, featureCode, "name", e.After["name"]}
-	targets["feature.notes"] = target{TypeFeature, featureCode, "notes", e.After["notes"]}
-	if sub := e.After["submodule"]; sub != "" && e.Kind != EditSubmoduleCreate {
-		targets["feature.submodule"] = target{TypeSubmodule, submoduleCode(module, sub), "name", sub}
+	switch e.Kind {
+	case EditStoryUpdate:
+		targets["story.text"] = target{TypeStory, e.EntityCode, "text", e.After["text"]}
+	case EditTestCaseUpdate:
+		targets["test_case.scenario"] = target{TypeTestCase, e.EntityCode, "scenario", e.After["scenario"]}
+	default:
+		targets["feature.name"] = target{TypeFeature, featureCode, "name", e.After["name"]}
+		targets["feature.notes"] = target{TypeFeature, featureCode, "notes", e.After["notes"]}
+		if sub := e.After["submodule"]; sub != "" && e.Kind != EditSubmoduleCreate {
+			targets["feature.submodule"] = target{TypeSubmodule, submoduleCode(module, sub), "name", sub}
+		}
 	}
 	model := ""
 	if s.drafts != nil {

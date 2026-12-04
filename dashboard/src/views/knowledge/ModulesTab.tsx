@@ -1,6 +1,6 @@
 import { ReactNode, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, FolderPlus, Pencil, Plus, Search, StickyNote } from 'lucide-react';
+import { ChevronRight, FilePlus, FolderPlus, Pencil, Plus, Search, StickyNote } from 'lucide-react';
 import { Coverage, Tree, TreeFeature, TreeModule, TreePart, TreeSubmodule, entityHref, getCoverage, getTree, listModules } from './api';
 import { useDebounced, useLoad } from './hooks';
 import { CodeLabel, MachineMark, Empty, ErrorNote, HideUntestedToggle, Pagination, PeekButton, RemovedBadge, SkeletonRows, UntestedRunButton } from './ui';
@@ -264,6 +264,7 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen, 
     <FeatureRow key={f.code} pid={pid} f={f} cov={c?.features[f.code]} selected={selected === f.code} onOpen={onOpen} canWrite={canWrite} onChanged={onChanged} />
   );
   const partOptions = (data?.parts ?? []).filter((p) => !p.removed_at).map((p) => ({ code: p.code, name: p.name }));
+  const moduleOptions = (data?.parts ?? []).flatMap((p) => p.modules.filter((m) => !m.removed_at).map((m) => ({ code: m.code, name: m.name })));
   const hiddenLabel = `${[hiddenModules > 0 && `${hiddenModules.toLocaleString()} modules`, hiddenFeatures > 0 && `${hiddenFeatures.toLocaleString()} features`].filter(Boolean).join(' and ')} untested hidden`;
 
   return (
@@ -280,7 +281,17 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen, 
         </label>
         <span className="flex flex-wrap gap-2 ml-auto">
           {canWrite && data && (
-            <EditAction pid={pid} target={{ kind: 'module_create', parts: partOptions }} label="New module" text="New module" icon={<Plus className={ICON} aria-hidden="true" />} onDone={onChanged} />
+            <>
+              <EditAction pid={pid} target={{ kind: 'module_create', parts: partOptions }} label="New module" text="New module" icon={<Plus className={ICON} aria-hidden="true" />} onDone={onChanged} />
+              <EditAction
+                pid={pid}
+                target={{ kind: 'feature_create', modules: moduleOptions }}
+                label="New feature"
+                text="New feature"
+                icon={<FilePlus className={ICON} aria-hidden="true" />}
+                onDone={onChanged}
+              />
+            </>
           )}
           <button type="button" className="btn btn-secondary text-xs px-2 py-1 min-h-8" onClick={() => setOpenModules(new Set([...openModules, ...pageModules]))} disabled={!data}>
             Expand all
@@ -350,7 +361,7 @@ export default function ModulesTab({ pid, paging, refreshKey, selected, onOpen, 
                             </Link>
                             <Cov c={c?.modules[m.code]} />
                             {canWrite && !m.removed_at && (
-                              <RowActions className="hidden md:flex">
+                              <RowActions>
                                 <EditAction pid={pid} target={{ kind: 'module_update', code: m.code }} label={`Rename module ${m.code}`} icon={<Pencil className={ICON} aria-hidden="true" />} onDone={onChanged} />
                                 <EditAction pid={pid} target={{ kind: 'submodule_create', moduleCode: m.code }} label={`New sub-module in ${m.code}`} icon={<FolderPlus className={ICON} aria-hidden="true" />} onDone={onChanged} />
                                 <EditAction pid={pid} target={{ kind: 'feature_create', moduleCode: m.code }} label={`New feature in ${m.code}`} icon={<Plus className={ICON} aria-hidden="true" />} onDone={onChanged} />

@@ -1210,6 +1210,28 @@ ALTER TABLE kb_syncs ADD COLUMN sub_dir VARCHAR(200) NOT NULL DEFAULT '' AFTER b
   INDEX idx_kb_catalog_edits_job (job_id),
   CONSTRAINT fk_kb_catalog_edits_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+
+	// KNOWLEDGE_AUTHORING.md: synced stories and test cases are edited through the same auto-merged PRs.
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'kb_catalog_edits' AND column_name = 'entity_type' AND column_type LIKE '%test_case%'
+ALTER TABLE kb_catalog_edits MODIFY COLUMN entity_type ENUM('module','submodule','feature','story','test_case') NOT NULL;`,
+
+	// KNOWLEDGE_AUTHORING.md: how a story works and its testing flow (Mermaid), kept by the QA tool only
+	// (the sync never writes these columns; a publish carries them to the repo code).
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'kb_stories' AND column_name = 'description'
+ALTER TABLE kb_stories ADD COLUMN description MEDIUMTEXT NULL, ADD COLUMN flow_mermaid MEDIUMTEXT NULL;`,
+
+	// KNOWLEDGE_AUTHORING.md: a story also covers existing test cases of other stories (the case keeps its own story).
+	`CREATE TABLE IF NOT EXISTS kb_story_case_links (
+  product_id INT NOT NULL,
+  story_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  case_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  reason VARCHAR(500) NOT NULL DEFAULT '',
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (product_id, story_code, case_code),
+  INDEX idx_kb_story_case_links_case (product_id, case_code),
+  CONSTRAINT fk_kb_story_case_links_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
 	// CONFIGURATION_AND_SECRETS.md: editable settings, AES-256-GCM sealed under QATOOL_CONFIG_KEY
 	// (AAD = scope|k). scope is 'server' or 'product:<id>'. No column ever holds a plaintext value.
 	`-- skip-if: SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'config_values'

@@ -1,6 +1,6 @@
 import { KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { Download, Plus } from 'lucide-react';
+import { Download, Plus, Sparkles } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 import { usePageHeader } from '../../components/pageHeader';
 import { Product, api } from '../products/api';
@@ -32,6 +32,8 @@ import { ErrorNote, Loading, RelTime, ShaLink, SyncStatusChip } from './ui';
 import { useKnowledgeSync } from './useKnowledgeSync';
 import SyncButton from './SyncButton';
 import DraftsPanel from './DraftsPanel';
+import DraftInfoTip from './DraftInfo';
+import StoryComposer from './StoryComposer';
 import TranslationStatusChip from './TranslationStatus';
 import { DEFAULT_PAGE_SIZE, Paging, parsePage, parseSize } from './paging';
 
@@ -75,6 +77,7 @@ export default function KnowledgeView() {
   const [visited, setVisited] = useState<Set<TabId>>(() => new Set([tab]));
   const [draft, setDraft] = useState<{ kind: DraftKind; existing?: StoryDetail | TestCaseDetail } | null>(null);
   const [checklistOpen, setChecklistOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
   // The drawer keeps showing the last entity while it slides out.
   const [shown, setShown] = useState<Target | null>(target);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -114,14 +117,17 @@ export default function KnowledgeView() {
   }, [pid, validId, summary?.configured, refreshKey]);
 
   // Feature codes for the story filter and the story draft form: loaded on first need.
-  const needFeatures = tab === 'stories' || draft?.kind === 'story';
+  const needFeatures = tab === 'stories' || draft?.kind === 'story' || composerOpen;
   useEffect(() => {
     if (!needFeatures || features || !validId) return;
     const ac = new AbortController();
     getTree(pid, false, ac.signal)
       .then((t) =>
         setFeatures(
-          t.parts.flatMap((p) => p.modules.flatMap((m) => [...m.features_without_submodule, ...m.submodules.flatMap((s) => s.features)])).map((f) => ({ code: f.code, name: f.name })),
+          t.parts
+            .flatMap((p) => p.modules.flatMap((m) => [...m.features_without_submodule, ...m.submodules.flatMap((s) => s.features)]))
+            .filter((f) => !f.removed_at)
+            .map((f) => ({ code: f.code, name: f.name })),
         ),
       )
       .catch(() => undefined);
@@ -217,6 +223,7 @@ export default function KnowledgeView() {
 
   function draftSaved(e: EntityDetail) {
     setDraft(null);
+    setComposerOpen(false);
     setRefreshKey((n) => n + 1);
     setPanelKey((n) => n + 1);
     void getSummary(pid).then(setSummary).catch(() => undefined);
@@ -299,12 +306,21 @@ export default function KnowledgeView() {
             <div className="flex flex-wrap gap-2">
               {canWrite && (
                 <>
-                  <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setDraft({ kind: 'story' })}>
-                    <Plus className="w-4 h-4" aria-hidden="true" /> New story draft
+                  <span className="inline-flex items-center">
+                    <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setDraft({ kind: 'story' })}>
+                      <Plus className="w-4 h-4" aria-hidden="true" /> New story draft
+                    </button>
+                    <DraftInfoTip variant="story" />
+                  </span>
+                  <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setComposerOpen(true)}>
+                    <Sparkles className="w-4 h-4" aria-hidden="true" /> New story (AI)
                   </button>
-                  <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setDraft({ kind: 'test_case' })}>
-                    <Plus className="w-4 h-4" aria-hidden="true" /> New test case draft
-                  </button>
+                  <span className="inline-flex items-center">
+                    <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setDraft({ kind: 'test_case' })}>
+                      <Plus className="w-4 h-4" aria-hidden="true" /> New test case draft
+                    </button>
+                    <DraftInfoTip variant="test_case" />
+                  </span>
                 </>
               )}
               {tab === 'modules' && (
@@ -392,10 +408,31 @@ export default function KnowledgeView() {
                   )}
                   {t.id === 'epics' && <EpicsTab pid={pid} paging={pagingFor('epics')} refreshKey={refreshKey} />}
                   {t.id === 'stories' && (
-                    <StoriesTab pid={pid} paging={pagingFor('stories')} epics={epics} features={featureOptions} refreshKey={refreshKey} selected={target?.type === 'story' ? selectedCode : null} onOpen={open} />
+                    <StoriesTab
+                      pid={pid}
+                      paging={pagingFor('stories')}
+                      epics={epics}
+                      features={featureOptions}
+                      refreshKey={refreshKey}
+                      selected={target?.type === 'story' ? selectedCode : null}
+                      onOpen={open}
+                      canWrite={canWrite}
+                      onChanged={catalogChanged}
+                    />
                   )}
                   {t.id === 'test-cases' && (
-                    <TestCasesTab pid={pid} paging={pagingFor('test-cases')} enums={summary.enums} epics={epics} refreshKey={refreshKey} selected={target?.type === 'test_case' ? selectedCode : null} onOpen={open} canWrite={canWrite} hasRepo={!!summary.repo} /> 
+                    <TestCasesTab
+                      pid={pid}
+                      paging={pagingFor('test-cases')}
+                      enums={summary.enums}
+                      epics={epics}
+                      refreshKey={refreshKey}
+                      selected={target?.type === 'test_case' ? selectedCode : null}
+                      onOpen={open}
+                      canWrite={canWrite}
+                      hasRepo={!!summary.repo}
+                      onChanged={catalogChanged}
+                    />
                   )}
                   {t.id === 'syncs' && <SyncsTab pid={pid} paging={pagingFor('syncs')} refreshKey={refreshKey} onOpen={open} />}
                 </div>
@@ -415,11 +452,14 @@ export default function KnowledgeView() {
             onOpen={open}
             onEditDraft={(e) => setDraft({ kind: e.type as DraftKind, existing: e })}
             onMutated={mutated}
+            onCatalogChanged={catalogChanged}
           />
         )}
       </Drawer>
 
       {checklistOpen && <ChecklistDialog pid={pid} onClose={() => setChecklistOpen(false)} />}
+
+      {composerOpen && <StoryComposer pid={pid} epics={epics} features={features} onClose={() => setComposerOpen(false)} onCreated={draftSaved} />}
 
       {draft && (
         <DraftModal

@@ -1,7 +1,7 @@
 import { FormEvent, KeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import { EvidenceList, SyncStamp } from './EvidenceList';
 import { Link } from 'react-router-dom';
-import { Bot, ExternalLink, Lock, Maximize2, Pencil, Trash2, X } from 'lucide-react';
+import { Bot, ExternalLink, GitPullRequest, Lock, Maximize2, Pencil, Trash2, X } from 'lucide-react';
 import SubmitButton from '../../components/SubmitButton';
 import {
   Annotation,
@@ -28,6 +28,8 @@ import {
   relativeTime,
 } from './api';
 import { CaseStatusChip, CodeLabel, CoverageBar, ErrorNote, Loading, LocalBadge, MachineMark, ReleaseChip, RemovedBadge } from './ui';
+import { EditAction, HistoryAction } from './CatalogActions';
+import { LinkedFromStories, StoryDetailsAction, StorySections } from './StoryAuthoring';
 
 export interface Target {
   type: EntityType;
@@ -44,6 +46,8 @@ interface Props {
   onEditDraft: (e: StoryDetail | TestCaseDetail) => void;
   /** A draft was deleted or an annotation changed: lists may be stale. */
   onMutated: (deleted?: boolean) => void;
+  /** A story or test case edit was merged (auto-merged PR): reload the panel and the lists. */
+  onCatalogChanged?: () => void;
 }
 
 // ---------------------------------------------------------------- small pieces
@@ -332,7 +336,7 @@ export function AnnotationEditor({ pid, type, code, annotation, canWrite, onSave
 
 // ---------------------------------------------------------------- per-type bodies
 
-function Body({ e, onOpen }: { e: EntityDetail; onOpen: (t: Target) => void }) {
+function Body({ pid, e, onOpen, canWrite, onStorySaved }: { pid: number; e: EntityDetail; onOpen: (t: Target) => void; canWrite: boolean; onStorySaved: (s: StoryDetail) => void }) {
   switch (e.type) {
     case 'part': {
       const x = e as PartDetail;
@@ -460,6 +464,13 @@ function Body({ e, onOpen }: { e: EntityDetail; onOpen: (t: Target) => void }) {
               </ul>
             )}
           </Section>
+          <StorySections
+            pid={pid}
+            story={x}
+            onOpenCase={(code) => onOpen({ type: 'test_case', code })}
+            showEmpty={canWrite && !x.removed_at}
+            action={canWrite && !x.removed_at ? <StoryDetailsAction pid={pid} code={x.code} onSaved={onStorySaved} className="btn btn-secondary text-sm py-1 min-h-8 inline-flex items-center gap-1" /> : undefined}
+          />
         </>
       );
     }
@@ -486,6 +497,13 @@ function Body({ e, onOpen }: { e: EntityDetail; onOpen: (t: Target) => void }) {
           <Section title="Trace: features" count={x.features?.length}>
             <RefList type="feature" refs={x.features} onOpen={onOpen} empty="No features." />
           </Section>
+          {!!x.linked_from_stories?.length && (
+            <Section title="Also linked from stories" count={x.linked_from_stories.length}>
+              <div className="-mx-2">
+                <LinkedFromStories pid={pid} refs={x.linked_from_stories} onOpenStory={(code) => onOpen({ type: 'story', code })} />
+              </div>
+            </Section>
+          )}
         </>
       );
     }
@@ -506,7 +524,7 @@ function titleOf(e: EntityDetail): string {
 
 // ---------------------------------------------------------------- panel
 
-export default function EntityPanel({ pid, target, canWrite, reloadKey, onOpen, onEditDraft, onMutated }: Props) {
+export default function EntityPanel({ pid, target, canWrite, reloadKey, onOpen, onEditDraft, onMutated, onCatalogChanged }: Props) {
   const [entity, setEntity] = useState<EntityDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ msg: string; status?: number } | null>(null);
@@ -552,6 +570,9 @@ export default function EntityPanel({ pid, target, canWrite, reloadKey, onOpen, 
   const draftable = e.type === 'story' || e.type === 'test_case';
   const local = e.origin === 'local';
   const title = titleOf(e);
+  // Synced stories and cases are edited through an auto-merged pull request (story_update, test_case_update).
+  const repoEditable = draftable && !local && !e.removed_at && canWrite;
+  const merged = () => (onCatalogChanged ? onCatalogChanged() : setRetry((n) => n + 1));
 
   async function remove() {
     if (inflight.current || !draftable) return;
@@ -590,9 +611,22 @@ export default function EntityPanel({ pid, target, canWrite, reloadKey, onOpen, 
               <ExternalLink className="w-4 h-4" aria-hidden="true" /> View in repo
             </a>
           )}
-          {!local && (
+          {!local && !repoEditable && (
             <span className="inline-flex items-center gap-1.5 text-gray-500">
               <Lock className="w-4 h-4" aria-hidden="true" /> Managed by repo — edit there, then Sync
+            </span>
+          )}
+          {repoEditable && (
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <EditAction
+                pid={pid}
+                target={e.type === 'story' ? { kind: 'story_update', code: e.code } : { kind: 'test_case_update', code: e.code }}
+                label={`Edit ${TYPE_LABEL[e.type].toLowerCase()} ${e.code}`}
+                text="Edit"
+                icon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+                onDone={merged}
+              />
+              <HistoryAction pid={pid} type={e.type as 'story' | 'test_case'} code={e.code} text="History" />
             </span>
           )}
           {local && draftable && canWrite && (
@@ -612,10 +646,25 @@ export default function EntityPanel({ pid, target, canWrite, reloadKey, onOpen, 
             {e.source_line ? `:${e.source_line}` : ''}
           </p>
         )}
+        {repoEditable && (
+          <p className="inline-flex items-center gap-1.5 text-xs text-gray-500">
+            <GitPullRequest className="w-3.5 h-3.5 shrink-0" aria-hidden="true" /> Edits open a pull request on the repo, merged and synced at once.
+          </p>
+        )}
         {actionError && <ErrorNote>{actionError}</ErrorNote>}
       </header>
 
-      <Body e={e} onOpen={onOpen} />
+      <Body
+        pid={pid}
+        e={e}
+        onOpen={onOpen}
+        canWrite={canWrite}
+        onStorySaved={() => {
+          // Reload in the user's language (the PUT answer is the stored English form).
+          setRetry((n) => n + 1);
+          onMutated();
+        }}
+      />
 
       <Section title="Notes and tags">
         <AnnotationEditor
