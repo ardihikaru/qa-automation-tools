@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Pencil, Search, StickyNote } from 'lucide-react';
 import { Epic, Page, StoryItem, entityHref, listStories } from './api';
@@ -6,6 +6,8 @@ import { useDebounced, useLoad } from './hooks';
 import { CodeLabel, MachineMark, Empty, ErrorNote, Pagination, SkeletonRows, PeekButton, RemovedBadge } from './ui';
 import { CoverageCount, StatusBar } from './pages/kit';
 import { inputCls, selectCls } from './styles';
+import SearchSelect from '../../components/SearchSelect';
+import { codeNameOptions, epicOptions } from './pickerOptions';
 import { Target } from './EntityPanel';
 import { Paging, useClampPage, useResetOnChange } from './paging';
 import { EditAction, HistoryAction, RowActions } from './CatalogActions';
@@ -15,7 +17,8 @@ interface Props {
   pid: number;
   paging: Paging;
   epics: Epic[];
-  features: { code: string; name: string }[];
+  /** Active features; null while loading. */
+  features: { code: string; name: string }[] | null;
   refreshKey: number;
   selected: string | null;
   onOpen: (t: Target) => void;
@@ -35,7 +38,9 @@ export default function StoriesTab({ pid, paging, epics, features, refreshKey, s
   const [includeRemoved, setIncludeRemoved] = useState(false);
   const { page, size } = paging;
   const q = useDebounced(query.trim(), 300);
-  const f = useDebounced(feature.trim(), 300);
+  const f = feature;
+  const epicOpts = useMemo(() => epicOptions(epics), [epics]);
+  const featureOpts = useMemo(() => (features ? codeNameOptions(features) : null), [features]);
   const t = useDebounced(tag.trim(), 300);
 
   useResetOnChange(JSON.stringify([q, epic, f, t, origin, coverage, includeRemoved]), () => paging.setPage(1, true));
@@ -52,23 +57,29 @@ export default function StoriesTab({ pid, paging, epics, features, refreshKey, s
           <Search className="w-4 h-4 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search code or text" aria-label="Search stories" className={`${inputCls} w-full pl-8`} />
         </label>
-        <select value={epic} onChange={(e) => setEpic(e.target.value)} aria-label="Epic" className={`${selectCls} max-w-[16rem]`}>
-          <option value="">All epics</option>
-          {epics.map((e) => (
-            <option key={e.code} value={e.code}>
-              {e.code}
-              {e.title ? ` — ${e.title.length > 40 ? `${e.title.slice(0, 40)}…` : e.title}` : ''}
-            </option>
-          ))}
-        </select>
-        <input value={feature} onChange={(e) => setFeature(e.target.value)} list="kb-stories-features" placeholder="Feature code" aria-label="Feature" className={`${inputCls} w-36 font-mono`} />
-        <datalist id="kb-stories-features">
-          {features.map((x) => (
-            <option key={x.code} value={x.code}>
-              {x.name}
-            </option>
-          ))}
-        </datalist>
+        <SearchSelect
+          aria-label="Epic"
+          className="w-64 max-w-full"
+          options={epicOpts}
+          value={epic}
+          onChange={setEpic}
+          clearable
+          placeholder="All epics"
+          searchPlaceholder="Search epics by code or title"
+          emptyText={(s) => (s ? `No epic matches “${s}”.` : 'No epics yet.')}
+        />
+        <SearchSelect
+          aria-label="Feature"
+          className="w-60 max-w-full"
+          options={featureOpts}
+          value={feature}
+          onChange={setFeature}
+          clearable
+          placeholder="All features"
+          searchPlaceholder="Search features by code or name"
+          loadingText="Loading features…"
+          emptyText={(s) => (s ? `No feature matches “${s}”.` : 'No features yet.')}
+        />
         <input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="Tag" aria-label="Tag" className={`${inputCls} w-32`} />
         <select value={origin} onChange={(e) => setOrigin(e.target.value)} aria-label="Origin" className={selectCls}>
           <option value="">Synced + local</option>

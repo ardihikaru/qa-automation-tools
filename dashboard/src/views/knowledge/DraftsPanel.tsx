@@ -24,6 +24,8 @@ import {
   saveDraft,
 } from './api';
 import { CodeLabel, Disclosure, ErrorNote } from './ui';
+import SearchSelect from '../../components/SearchSelect';
+import { storyOptions } from './pickerOptions';
 import DraftInfoTip from './DraftInfo';
 
 const POLL_MS = 4000;
@@ -51,20 +53,29 @@ function PreviewChip({ p }: { p?: DraftPreview }) {
   return null;
 }
 
-/** Picks a story for a blocked test-case draft (the epic's stories, synced and local). */
+/** Picks a story for a blocked test-case draft (the epic's stories, synced and local). Saves on pick. */
 function AssignStory({ pid, d, onSaved }: { pid: number; d: Draft; onSaved: () => void }) {
   const [stories, setStories] = useState<StoryItem[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const loading = useRef(false);
+  const opts = useMemo(() => (stories ? storyOptions(stories.filter((s) => !s.removed_at)) : null), [stories]);
   const load = () => {
-    if (stories) return;
+    if (stories || loading.current) return;
+    loading.current = true;
+    setLoadErr(null);
     listStories(pid, { epic: d.epic, page_size: 200 })
       .then((p) => setStories(p.items ?? []))
-      .catch((e) => setErr(errorText(e, 'Could not load stories')));
+      // Stays unloaded: the next open tries again.
+      .catch((e) => setLoadErr(errorText(e, 'Could not load stories')))
+      .finally(() => {
+        loading.current = false;
+      });
   };
   async function pick(code: string) {
     const tc = d.tc;
-    if (!code || !tc) return;
+    if (!code || !tc || busy) return;
     setBusy(true);
     setErr('');
     try {
@@ -93,24 +104,27 @@ function AssignStory({ pid, d, onSaved }: { pid: number; d: Draft; onSaved: () =
     }
   }
   return (
-    <span className="inline-flex items-center gap-1 shrink-0">
-      <select
+    <span className="inline-flex flex-wrap items-center justify-end gap-1 shrink-0 max-w-full">
+      <SearchSelect
         aria-label={`Story for ${d.code}`}
-        className="input text-xs py-0.5 min-h-7 max-w-[14rem]"
-        disabled={busy}
-        defaultValue=""
-        onFocus={load}
-        onMouseDown={load}
-        onChange={(e) => void pick(e.target.value)}
-      >
-        <option value="">{stories ? 'Assign story…' : 'Assign story… (loading)'}</option>
-        {(stories ?? []).map((s) => (
-          <option key={s.code} value={s.code}>
-            {s.code} — {s.text.replace(/<br\s*\/?>/gi, ' ').slice(0, 60)}
-          </option>
-        ))}
-      </select>
-      {err && <span className="text-xs text-red-700">{err}</span>}
+        size="sm"
+        className="w-[15rem] max-w-full"
+        options={opts}
+        value=""
+        onChange={(v) => void pick(v)}
+        onOpen={load}
+        busy={busy}
+        error={loadErr}
+        placeholder={busy ? 'Saving…' : 'Assign story…'}
+        searchPlaceholder="Search stories by code or text"
+        loadingText="Loading stories…"
+        emptyText={(q) => (q ? `No story matches “${q}”.` : `No stories in epic ${d.epic || '—'} yet.`)}
+      />
+      {err && (
+        <span role="alert" className="text-xs text-red-700">
+          {err}
+        </span>
+      )}
     </span>
   );
 }

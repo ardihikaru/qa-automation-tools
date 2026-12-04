@@ -1,5 +1,4 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
 import Modal from '../../components/Modal';
 import SubmitButton from '../../components/SubmitButton';
 import AutoGrowTextarea from '../../components/AutoGrowTextarea';
@@ -20,6 +19,9 @@ import {
   saveDraft,
 } from './api';
 import { inputCls, selectCls } from './styles';
+import SearchSelect from '../../components/SearchSelect';
+import FeaturePicker from './FeaturePicker';
+import { epicOptions, storyOptions, withCurrent } from './pickerOptions';
 import { LangToggle, TranslateHint } from './TypingLang';
 import DraftInfoTip from './DraftInfo';
 import type { KbLang } from './lang';
@@ -33,8 +35,8 @@ interface Props {
   existing?: StoryDetail | TestCaseDetail;
   enums: Enums;
   epics: Epic[];
-  /** `{code, name}` of active features, for the story's feature links. */
-  features: { code: string; name: string }[];
+  /** `{code, name}` of active features, for the story's feature links; null while loading. */
+  features: { code: string; name: string }[] | null;
   onClose: () => void;
   onSaved: (e: EntityDetail) => void;
 }
@@ -62,7 +64,6 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   // story
   const [text, setText] = useState(story?.text ?? '');
   const [featureCodes, setFeatureCodes] = useState<string[]>(story?.feature_codes ?? []);
-  const [featureText, setFeatureText] = useState('');
   // test case
   const [storyCode, setStoryCode] = useState(tc?.story_code ?? '');
   const [scenario, setScenario] = useState(tc?.scenario ?? 'Given \nWhen \nThen ');
@@ -73,7 +74,8 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   const [specs, setSpecs] = useState((tc?.spec_paths ?? []).join('\n'));
   const [reasonCat, setReasonCat] = useState(tc?.reason_category ?? '');
   const [reasonDetail, setReasonDetail] = useState(tc?.reason_detail ?? '');
-  const [storyOptions, setStoryOptions] = useState<{ code: string; text: string }[]>([]);
+  // Stories of `epic` (the epic they were loaded for, so a new pick shows the spinner again).
+  const [storyList, setStoryList] = useState<{ epic: string; items: { code: string; text: string }[] } | null>(null);
   // The language the user types in; when editing, both stored texts so an untouched text can
   // follow the toggle and go back in its exact English form.
   const [lang, setLang] = useState<KbLang>(language);
@@ -87,7 +89,7 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   // Move focus into the dialog (the code field, or the first enabled field when editing), so
   // Escape and Tab act on the modal rather than on the drawer behind it.
   useEffect(() => {
-    formRef.current?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled])')?.focus();
+    formRef.current?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button[aria-haspopup]:not([disabled])')?.focus();
   }, []);
 
   useEffect(() => {
@@ -129,17 +131,10 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
     if (kind !== 'test_case' || !epic) return;
     const ac = new AbortController();
     listStories(pid, { epic, page_size: 200 }, ac.signal)
-      .then((p) => setStoryOptions(p.items.map((s) => ({ code: s.code, text: s.text }))))
-      .catch(() => !ac.signal.aborted && setStoryOptions([]));
+      .then((p) => setStoryList({ epic, items: (p.items ?? []).filter((s) => !s.removed_at).map((s) => ({ code: s.code, text: s.text })) }))
+      .catch(() => !ac.signal.aborted && setStoryList({ epic, items: [] }));
     return () => ac.abort();
   }, [pid, kind, epic]);
-
-  function addFeature() {
-    const f = featureText.trim();
-    if (!f) return;
-    if (!featureCodes.includes(f)) setFeatureCodes([...featureCodes, f]);
-    setFeatureText('');
-  }
 
   const specList = specs
     .split('\n')
@@ -200,7 +195,7 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   }
 
   const title = `${editing ? 'Edit' : 'New'} local ${kind === 'story' ? 'story' : 'test case'}${editing ? `: ${existing!.code}` : ''}`;
-  const featureName = new Map(features.map((f) => [f.code, f.name]));
+  const storyPicker = storyList && storyList.epic === epic ? withCurrent(storyOptions(storyList.items), storyCode) : null;
 
   return (
     <Modal title={title} onClose={() => !saving && onClose()} headerExtra={<DraftInfoTip variant={kind} />}>
@@ -225,18 +220,20 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
             />
             <span className="block text-xs text-gray-500 mt-1">L- then A–Z, 0–9 or -</span>
           </label>
-          <label className="block">
-            <span className={labelCls}>Epic</span>
-            <select value={epic} onChange={(e) => setEpic(e.target.value)} className={`${selectCls} w-full`}>
-              {activeEpics.length === 0 && <option value="">No epics (sync first)</option>}
-              {activeEpics.map((e) => (
-                <option key={e.code} value={e.code}>
-                  {e.code}
-                  {e.title ? ` — ${e.title.length > 60 ? `${e.title.slice(0, 60)}…` : e.title}` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div>
+            <span className={labelCls} aria-hidden="true">
+              Epic
+            </span>
+            <SearchSelect
+              aria-label="Epic"
+              options={withCurrent(epicOptions(activeEpics), epic)}
+              value={epic}
+              onChange={setEpic}
+              placeholder={activeEpics.length ? 'Pick an epic…' : 'No epics (sync first)'}
+              searchPlaceholder="Search epics by code or title"
+              emptyText={(q) => (q ? `No epic matches “${q}”.` : 'No epics (sync first).')}
+            />
+          </div>
         </div>
 
         {kind === 'story' ? (
@@ -246,61 +243,26 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
               <AutoGrowTextarea value={text} onChange={(e) => setText(e.target.value)} onSubmitKey={() => void submit()} minRows={4} className={areaCls} placeholder="As a … I want … so that …" />
               <span className="block text-xs text-gray-500 mt-1">{NEWLINE_HINT}</span>
             </label>
-            <div>
-              <span className={labelCls}>Features</span>
-              <div className="flex gap-2">
-                <input
-                  value={featureText}
-                  onChange={(e) => setFeatureText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addFeature();
-                    }
-                  }}
-                  list="kb-draft-features"
-                  placeholder="A01.07"
-                  aria-label="Feature code"
-                  className={`${inputCls} flex-1 font-mono`}
-                />
-                <button type="button" className="btn btn-secondary text-sm" onClick={addFeature} disabled={!featureText.trim()}>
-                  Add
-                </button>
-                <datalist id="kb-draft-features">
-                  {features.map((f) => (
-                    <option key={f.code} value={f.code}>
-                      {f.name}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
-              {featureCodes.length > 0 && (
-                <ul className="mt-2 flex flex-wrap gap-1.5">
-                  {featureCodes.map((f) => (
-                    <li key={f} className="badge bg-gray-100 text-gray-800 gap-1 max-w-full" title={featureName.get(f) ?? 'Unknown feature'}>
-                      <span className="font-mono truncate">{f}</span>
-                      <button type="button" aria-label={`Remove ${f}`} onClick={() => setFeatureCodes(featureCodes.filter((x) => x !== f))}>
-                        <X className="w-3 h-3" aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <FeaturePicker features={features} value={featureCodes} onChange={setFeatureCodes} label="Features" />
           </>
         ) : (
           <>
-            <label className="block">
-              <span className={labelCls}>Story (optional)</span>
-              <input value={storyCode} onChange={(e) => setStoryCode(e.target.value)} list="kb-draft-stories" className={`${inputCls} w-full font-mono`} placeholder="US-OUTREG-05" />
-              <datalist id="kb-draft-stories">
-                {storyOptions.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.text.slice(0, 80)}
-                  </option>
-                ))}
-              </datalist>
-            </label>
+            <div>
+              <span className={labelCls} aria-hidden="true">
+                Story (optional)
+              </span>
+              <SearchSelect
+                aria-label="Story"
+                options={storyPicker}
+                value={storyCode}
+                onChange={setStoryCode}
+                clearable
+                placeholder="No story"
+                searchPlaceholder="Search stories by code or text"
+                loadingText="Loading stories…"
+                emptyText={(q) => (q ? `No story matches “${q}”.` : `No stories in epic ${epic || '—'} yet.`)}
+              />
+            </div>
             <label className="block">
               <span className={labelCls}>Scenario (Given / When / Then)</span>
               <AutoGrowTextarea value={scenario} onChange={(e) => setScenario(e.target.value)} onSubmitKey={() => void submit()} minRows={4} className={`${areaCls} font-mono`} />

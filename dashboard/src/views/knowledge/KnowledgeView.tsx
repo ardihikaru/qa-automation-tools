@@ -1,4 +1,4 @@
-import { KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Download, Plus, Sparkles } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
@@ -238,7 +238,6 @@ export default function KnowledgeView() {
     void getSummary(pid).then(setSummary).catch(() => undefined);
   }, [pid]);
 
-  const featureOptions = useMemo(() => features ?? [], [features]);
   const selectedCode = target?.code ?? null;
 
   // Sync from the top bar. A finished sync reloads the counts and the open tab.
@@ -412,7 +411,7 @@ export default function KnowledgeView() {
                       pid={pid}
                       paging={pagingFor('stories')}
                       epics={epics}
-                      features={featureOptions}
+                      features={features}
                       refreshKey={refreshKey}
                       selected={target?.type === 'story' ? selectedCode : null}
                       onOpen={open}
@@ -468,7 +467,7 @@ export default function KnowledgeView() {
           existing={draft.existing}
           enums={summary.enums}
           epics={epics}
-          features={featureOptions}
+          features={features}
           onClose={() => setDraft(null)}
           onSaved={draftSaved}
         />

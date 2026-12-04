@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Bot, Pencil, Search, StickyNote } from 'lucide-react';
 import { Enums, Epic, Page, TestCase, Verification, entityHref, listTestCases, listVerifiers } from './api';
@@ -8,6 +8,8 @@ import SubmitButton from '../../components/SubmitButton';
 import { useDebounced, useLoad } from './hooks';
 import { CaseStatusChip, CodeLabel, MachineMark, Empty, ErrorNote, Pagination, SkeletonRows, PeekButton, RemovedBadge } from './ui';
 import { inputCls, selectCls } from './styles';
+import SearchSelect from '../../components/SearchSelect';
+import { epicOptions } from './pickerOptions';
 import { Target } from './EntityPanel';
 import CaseAutomation from './CaseAutomation';
 import EpicAutomation from './EpicAutomation';
@@ -89,6 +91,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
   const [includeRemoved, setIncludeRemoved] = useState(false);
   const [bump, setBump] = useState(0);
   const tz = useSystemTimezone();
+  const epicOpts = useMemo(() => epicOptions(epics), [epics]);
   // Verification filters live in the URL (?verified=, ?verified_by=) so a link or reload keeps them.
   const [sp, setSp] = useSearchParams();
   const verified = VERIFIED_OPTS.some(([v]) => v === sp.get('verified')) ? (sp.get('verified') as string) : '';
@@ -137,15 +140,17 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
         {enumSelect('Status', status, setStatus, enums.status)}
         {enumSelect('Level', level, setLevel, enums.level)}
         {enumSelect('Priority', priority, setPriority, enums.priority)}
-        <select value={epic} onChange={(e) => setEpic(e.target.value)} aria-label="Epic" className={`${selectCls} max-w-[14rem]`}>
-          <option value="">All epics</option>
-          {epics.map((e) => (
-            <option key={e.code} value={e.code}>
-              {e.code}
-              {e.test_cases !== undefined ? ` (${e.test_cases})` : ''}
-            </option>
-          ))}
-        </select>
+        <SearchSelect
+          aria-label="Epic"
+          className="w-64 max-w-full"
+          options={epicOpts}
+          value={epic}
+          onChange={setEpic}
+          clearable
+          placeholder="All epics"
+          searchPlaceholder="Search epics by code or title"
+          emptyText={(s) => (s ? `No epic matches “${s}”.` : 'No epics yet.')}
+        />
         <select value={automated} onChange={(e) => setAutomated(e.target.value)} aria-label="Automated" className={selectCls}>
           <option value="">Automated: any</option>
           <option value="1">Automated</option>

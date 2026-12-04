@@ -23,6 +23,8 @@ import {
 } from './api';
 import { selectCls } from './styles';
 import FeaturePicker, { FeatureOption } from './FeaturePicker';
+import SearchSelect from '../../components/SearchSelect';
+import { epicOptions } from './pickerOptions';
 import { LangToggle } from './TypingLang';
 import { CaseLinksEditor, LinkRow, MermaidEditor, areaCls } from './StoryAuthoring';
 import type { KbLang } from './lang';
@@ -226,18 +228,21 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
           <form onSubmit={ask} className="space-y-4" noValidate>
             <div className="grid gap-4 lg:grid-cols-2">
               <div className="space-y-4 min-w-0">
-                <label className="block">
-                  <span className={labelCls}>Epic</span>
-                  <select value={epic} onChange={(e) => setEpic(e.target.value)} className={`${selectCls} w-full`} disabled={composing}>
-                    <option value="">{activeEpics.length ? 'Pick an epic…' : 'No epics (sync first)'}</option>
-                    {activeEpics.map((x) => (
-                      <option key={x.code} value={x.code}>
-                        {x.code}
-                        {x.title ? ` — ${x.title.length > 70 ? `${x.title.slice(0, 70)}…` : x.title}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div>
+                  <span className={labelCls} aria-hidden="true">
+                    Epic
+                  </span>
+                  <SearchSelect
+                    aria-label="Epic"
+                    options={epicOptions(activeEpics)}
+                    value={epic}
+                    onChange={setEpic}
+                    disabled={composing}
+                    placeholder={activeEpics.length ? 'Pick an epic…' : 'No epics (sync first)'}
+                    searchPlaceholder="Search epics by code or title"
+                    emptyText={(q) => (q ? `No epic matches “${q}”.` : 'No epics (sync first).')}
+                  />
+                </div>
                 <FeaturePicker features={features} value={featureCodes} onChange={setFeatureCodes} label="Features" disabled={composing} />
               </div>
               <div className="space-y-2 min-w-0">
