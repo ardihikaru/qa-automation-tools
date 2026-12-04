@@ -69,6 +69,34 @@ export function resolveSpecs(realRepo: string, specs: string[]): string[] {
   });
 }
 
+export const MAX_CHECK_FILES = 20;
+const MAX_CHECK_PATH = 512;
+
+/**
+ * case_check file shape (no filesystem): repo-relative, `/`-separated, no `.`/`..`/empty segment,
+ * not absolute, and not starting with `-` (the path becomes an eslint/prettier argument).
+ */
+export function checkFileShape(file: unknown): string {
+  if (typeof file !== 'string' || file === '') throw new CaseError('files entries must be non-empty strings');
+  if (file.length > MAX_CHECK_PATH || file.includes('\0') || file.includes('\\') || path.isAbsolute(file) || file.startsWith('-')) {
+    throw new CaseError(`invalid file path: ${file.slice(0, 100)}`);
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(file)) throw new CaseError('invalid file path: control character');
+  if (file.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new CaseError(`invalid file path: ${file}`);
+  return file;
+}
+
+/** Each case_check file must exist as a regular file whose realpath stays inside the repo. */
+export function resolveCheckFiles(realRepo: string, files: string[]): string[] {
+  return files.map((f) => {
+    const abs = real(path.join(realRepo, f), `file ${f}`);
+    if (!within(realRepo, abs) || abs === realRepo) throw new CaseError(`file escapes the repo: ${f}`);
+    if (!fs.statSync(abs).isFile()) throw new CaseError(`file is not a regular file: ${f}`);
+    return f;
+  });
+}
+
 /** Names of selectable env files (regular, non-symlink files matching ENV_FILE_RE). */
 export function listEnvFiles(envDir: string): string[] {
   let names: string[] = [];

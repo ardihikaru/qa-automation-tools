@@ -417,7 +417,7 @@ test('case_run env param: validated, file optional, reserved and oversized refus
   const env = { BASE_URL: 'https://staging.example.test', ADMIN_PASSWORD: fakePass };
   const ok = parse(fx, { ...g, env_file: 'automation-7.env', env });
   assert.ok(ok.ok, 'with env the env file need not exist');
-  assert.deepEqual(ok.ok && ok.value.params.env, env);
+  assert.deepEqual(ok.ok && (ok.value.params as CaseRunParams).env, env);
   assert.equal(parse(fx, { ...g, env_file: 'automation-7.env' }).ok, false, 'without env the file must exist');
   const bad: Array<[string, unknown]> = [
     ['array', ['x']],
@@ -471,6 +471,6 @@ test('GET view of a run never carries the env values', () => {
   };
   const view = publicRun(run);
   assert.ok(!JSON.stringify(view).includes(fakePass));
-  assert.equal(view.params.env, undefined);
-  assert.equal(run.params.env?.ADMIN_PASSWORD, fakePass, 'the queued record keeps it for the run');
+  assert.equal((view.params as CaseRunParams).env, undefined);
+  assert.equal((run.params as CaseRunParams).env?.ADMIN_PASSWORD, fakePass, 'the queued record keeps it for the run');
 });

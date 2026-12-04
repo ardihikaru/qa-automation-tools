@@ -15,8 +15,9 @@ import { chromium } from 'playwright';
 import { checkBearer } from './auth';
 import { ExecutorConfig, loadConfig } from './config';
 import { EmitEvent, RunQueue } from './queue';
+import { caseCheck } from './runs/caseCheck';
 import { caseRun } from './runs/caseRun';
-import { CaseRunParams, RunRecord } from './types';
+import { CaseCheckParams, CaseRunParams, RunRecord } from './types';
 import { parseRunRequest } from './validate';
 
 const MAX_BODY = 64 * 1024;
@@ -46,14 +47,17 @@ function cgroupMemory(): { current_mb?: number; max_mb?: number; peak_mb?: numbe
 }
 
 function makeHandler(cfg: ExecutorConfig) {
-  // case_run drives child processes in the repo pool, not an executor-owned browser.
-  return (run: RunRecord, signal: AbortSignal, emit: EmitEvent) => caseRun({ cfg, signal, runId: run.id, emit, instance: run.instance ?? '' }, run.params);
+  // Both run types drive child processes in the repo pool, not an executor-owned browser.
+  return (run: RunRecord, signal: AbortSignal, emit: EmitEvent) =>
+    run.type === 'case_check'
+      ? caseCheck({ cfg, signal, runId: run.id, emit }, run.params as CaseCheckParams)
+      : caseRun({ cfg, signal, runId: run.id, emit, instance: run.instance ?? '' }, run.params as CaseRunParams);
 }
 
 /** The run as GET /v1/runs/:id returns it: never the runner env values (CONFIGURATION_AND_SECRETS.md 7.2). */
 export function publicRun(run: RunRecord): RunRecord {
-  if (!run.params.env) return run;
-  const { env, ...params } = run.params;
+  if (run.type !== 'case_run' || !(run.params as CaseRunParams).env) return run;
+  const { env, ...params } = run.params as CaseRunParams;
   return { ...run, params: { ...params } as CaseRunParams };
 }
 
@@ -121,7 +125,7 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
         if (!parsed.ok) return send(res, 400, { error: parsed.error });
         const run = queue.submit(parsed.value, instance);
         if (!run) return send(res, 429, { error: 'queue full', ...queue.stats() });
-        log('run queued', { id: run.id, type: run.type, job_id: run.job_id, case_code: run.params.case_code, instance });
+        log('run queued', { id: run.id, type: run.type, job_id: run.job_id, ...(run.type === 'case_run' ? { case_code: (run.params as CaseRunParams).case_code } : { checks: (run.params as CaseCheckParams).checks }), instance });
         return send(res, 202, { id: run.id, status: run.status, job_id: run.job_id });
       }
 
