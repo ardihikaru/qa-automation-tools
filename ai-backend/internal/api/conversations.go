@@ -202,6 +202,13 @@ func (r *Router) handleJobConversation(w http.ResponseWriter, req *http.Request,
 		return
 	}
 	out := map[string]any{"conversation": it, "messages": []conversations.Message{}}
+	// CASE_AUTOMATION_AGENT.md §9: a v2 case_create job has one conversation per role
+	// ("<job id>:<role>", metadata only; messages via /api/conversations/{id}).
+	if roles, err := conversations.RoleConversations(req.Context(), d, jobID); err == nil {
+		out["roles"] = roles
+	} else {
+		log.Printf("job conversation: roles: %v", err)
+	}
 	if it == nil || it.ArchivedAt != nil {
 		writeJSON(w, http.StatusOK, out)
 		return

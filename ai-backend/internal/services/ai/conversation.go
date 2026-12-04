@@ -36,7 +36,9 @@ type Exchange struct {
 	Model    string
 	Sent     []models.Message
 	Reply    string
-	Err      error
+	// ReplyKind labels the stored reply ("" = "reply"; ChatOpts.ReplyKind).
+	ReplyKind string
+	Err       error
 }
 
 // ConversationStore keeps every exchange. It must not change the call: errors are logged only.
@@ -68,6 +70,9 @@ func saveExchange(ctx context.Context, cs ConversationStore, sent []models.Messa
 		Sent: append([]models.Message(nil), sent...), Err: callErr}
 	if callErr == nil {
 		ex.Reply = res.Text
+		if opts.ReplyKind != nil {
+			ex.ReplyKind = opts.ReplyKind(res.Text)
+		}
 	}
 	defer func() {
 		if p := recover(); p != nil {

@@ -26,6 +26,9 @@ type ChatOpts struct {
 	// Conversation names the work this call belongs to (AI_CONVERSATIONS.md); nil = a
 	// conversation of its own (kind "call").
 	Conversation *ConvRef
+	// ReplyKind, when set, labels the stored reply (AI_CONVERSATIONS.md message kinds; the v2
+	// case automation's read_request, handoff, review). nil or "" = "reply".
+	ReplyKind func(reply string) string
 }
 
 // ChatResult is the provider-neutral reply of a chat call.
