@@ -22,7 +22,7 @@ Guard: the GAOS inbound guard (bearer `GAOS_INBOUND_TOKEN`, constant-time, `503`
 | Field | Rule |
 |---|---|
 | `product` | a GAOS product id of a product flagged `gaos_integrated` (`gaosProductLocalID`); otherwise `404` |
-| `bundleKey` | `taskmgr:<code>` or `pr:<owner>/<repo>#<n>` |
+| `bundleKey` | `task:<code>` (what GAOS sends since its task-tracker contract), `taskmgr:<code>` (the older name, still accepted) or `pr:<owner>/<repo>#<n>` |
 | `taskCode` | optional, `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` |
 | `prUrls` | 1 to 20 `https://github.com/<owner>/<repo>/pull/<n>` |
 | `cases` | 1 to 20 items |
