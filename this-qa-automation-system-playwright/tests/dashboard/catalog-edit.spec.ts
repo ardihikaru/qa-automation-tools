@@ -227,7 +227,8 @@ test.describe('Catalog editing on the Knowledge page', () => {
       const pid = await login(page);
       const preview = await (await page.request.get(`${kb(pid)}/publish/preview?epic=${publishEpic}`)).json();
       expect(preview.publishable, 'publishable drafts').toBeGreaterThan(0);
-      const drafts: string[] = preview.drafts.filter((d: any) => d.publishable).map((d: any) => d.code);
+      const drafts: { type: string; code: string }[] = preview.drafts.filter((d: any) => d.publishable);
+      const seen = new Set(((await (await page.request.get(`${kb(pid)}/publications`)).json()).publications ?? []).map((p: any) => p.id));
       console.log(`${publishEpic}: ${drafts.length} drafts, ${preview.auto_stories.length} new stories`);
 
       await page.goto(`${config.dashboardUrl}/products/${pid}/knowledge`);
@@ -243,7 +244,7 @@ test.describe('Catalog editing on the Knowledge page', () => {
         .poll(
           async () => {
             const list = (await (await page.request.get(`${kb(pid)}/publications`)).json()).publications ?? [];
-            pub = list.find((p: any) => p.epic_code === publishEpic);
+            pub = list.find((p: any) => p.epic_code === publishEpic && !seen.has(p.id)); // the new one, not an earlier closed PR
             return pub?.state ?? 'none';
           },
           { timeout: 10 * 60_000, intervals: [3000] },
@@ -251,7 +252,10 @@ test.describe('Catalog editing on the Knowledge page', () => {
         .toMatch(/pr_open|merged|failed/);
       expect(pub.state, `publication: ${pub.error ?? ''}`).toBe('pr_open');
       expect(pub.pr_url).toMatch(/\/pull\/\d+$/);
-      for (const d of drafts) expect(pub.codes?.[d], `repo code of ${d}`).toMatch(new RegExp(`^TC-${publishEpic}-\\d{3}$`));
+      for (const d of drafts) {
+        const want = d.type === 'story' ? `^US-${publishEpic}-\\d{2}$` : `^TC-${publishEpic}-\\d{3}$`;
+        expect(pub.codes?.[d.code], `repo code of ${d.code}`).toMatch(new RegExp(want));
+      }
       console.log(`published ${publishEpic}: ${pub.pr_url} codes ${JSON.stringify(pub.codes)}`);
       // The panel shows the open PR.
       await page.reload();
