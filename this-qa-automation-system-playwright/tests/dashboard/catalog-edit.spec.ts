@@ -23,9 +23,11 @@ import { config } from '../../config';
 const { impersonator, impersonatorPassword, impersonationTarget } = config;
 const productName = process.env.QA_PRODUCT_NAME || 'SUT';
 const featureCode = process.env.E2E_CATALOG_FEATURE || 'A01.18';
-const write = process.env.E2E_CATALOG_WRITE === '1';
+// The write tests touch a real automation repo: never in CI, whatever the flags say.
+const inCI = !!process.env.CI;
+const write = process.env.E2E_CATALOG_WRITE === '1' && !inCI;
 const shots = process.env.E2E_SCREENSHOT_DIR;
-const publishEpic = process.env.E2E_PUBLISH_EPIC || '';
+const publishEpic = inCI ? '' : process.env.E2E_PUBLISH_EPIC || '';
 
 const EDIT_TIMEOUT = 6 * 60_000;
 
@@ -145,7 +147,7 @@ test.describe('Catalog editing on the Knowledge page', () => {
   });
 
   test('status change and ID notes edit, each merged as a PR, then reverted', async ({ page }) => {
-    test.skip(!write, 'set E2E_CATALOG_WRITE=1 to write to the automation repo');
+    test.skip(!write, inCI ? 'refused in CI: writes to a real automation repo' : 'set E2E_CATALOG_WRITE=1 to write to the automation repo');
     test.setTimeout(45 * 60_000);
     try {
       const pid = await login(page);
@@ -221,7 +223,7 @@ test.describe('Catalog editing on the Knowledge page', () => {
   });
 
   test('publish drafts of one epic opens a pull request', async ({ page }) => {
-    test.skip(!publishEpic, 'set E2E_PUBLISH_EPIC to publish that epic\'s drafts to the automation repo');
+    test.skip(!publishEpic, inCI ? 'refused in CI: opens a pull request on a real automation repo' : 'set E2E_PUBLISH_EPIC to publish that epic\'s drafts to the automation repo');
     test.setTimeout(15 * 60_000);
     try {
       const pid = await login(page);
