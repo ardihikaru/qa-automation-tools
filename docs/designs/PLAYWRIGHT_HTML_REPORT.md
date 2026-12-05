@@ -1,7 +1,7 @@
 # PLAYWRIGHT_HTML_REPORT: open the Playwright HTML report of an executor run from the dashboard
 
 *   **Author:** ardihikaru (drafted by Claude)
-*   **Status:** **Draft**, Rev 2 (2026-12-04) after one goldfish review round (verdict NOT READY on Rev 1). Section 11 resolves its findings and **supersedes earlier wording**. Implementation waits for the B1 spike (11.1) and answers to Q1-Q4. The user chose the "Playwright HTML report" option over "store the JSON report and render our own detail page" and over "JSON plus screenshots/videos".
+*   **Status:** **Draft**, Rev 2 (2026-12-04) after one goldfish review round (verdict NOT READY on Rev 1). Section 11 resolves its findings and **supersedes earlier wording**. Rev 3 (2026-12-05) records the product owner's answers to Q1-Q4 and the configuration in section 12. Implementation waits only for the B1 spike (11.1). The user chose the "Playwright HTML report" option over "store the JSON report and render our own detail page" and over "JSON plus screenshots/videos".
 *   **Depends on:** [PLAYWRIGHT_EXECUTOR.md](PLAYWRIGHT_EXECUTOR.md) (pull model, bearer token, `case_run`), [CASE_AUTOMATION.md](CASE_AUTOMATION.md) (`case_run`, `case_create`, `executorRunner.RunCase`), [RUN_HISTORY.md](RUN_HISTORY.md) (`pw_runs`, the Runs tab).
 *   **Supersedes:** the PLAYWRIGHT_EXECUTOR.md non-goal "Serving screenshots over HTTP", but only for the HTML report of a `case_run` executor run (section 2).
 
@@ -49,8 +49,8 @@ Non-goals:
     *   Why not the cookie: the report must be sandboxed (3.6), which gives it an opaque origin. Requests from an opaque origin are cross-site, so the `SameSite=Lax` session cookie (`auth_helpers.go:setSessionCookie`) is not sent with its sub-resource loads (the `data/*.png`, the `*.webm`), and every attachment would return 401.
 4.  **Retention and size.**
     *   `EXECUTOR_REPORT_RETENTION_DAYS` defaults to 7, which matches the "artifacts stay on app-host disk for 7 days" line in PLAYWRIGHT_EXECUTOR.md. A sweep at startup and every hour deletes `EXECUTOR_REPORT_DIR/<id>` folders whose mtime is older than that.
-    *   `EXECUTOR_REPORT_MAX_MB` defaults to 200 per report. A report above it is deleted with reason `too large`.
-    *   `EXECUTOR_REPORT_TOTAL_MB` defaults to 5120. After each move, the oldest folders are deleted until the total is under the cap.
+    *   `EXECUTOR_REPORT_MAX_MB` defaults to 100 per report (Rev 2, 11.6). A report above it is deleted with reason `too large`.
+    *   `EXECUTOR_REPORT_TOTAL_MB` defaults to 3072 (Rev 2, 11.6). After each move, the oldest folders are deleted until the total is under the cap.
     *   The dashboard shows "Report expired" when the backend's proxy gets a 404 for `index.html` and the run is older than the retention period.
 5.  **Publish gate (secrets).** The executor already knows the run's secret values (`secretValues(...)` in `caseRun.ts`, the same list `redact` uses for events). Before the move, it scans for any secret value of 4 characters or more, as raw bytes:
     *   `results.json` in full (not the 2 MiB-capped parse). It holds the same errors, stdout and stderr that the HTML report embeds, compressed inside `index.html` where a scan cannot see them.
@@ -138,10 +138,10 @@ There is no index: the column is read only through a `pw_runs.id` or `job_id` lo
 
 ## 10. Open questions
 
-*   **Q1** Does SUT staging hold real patient data? If yes, are failure screenshots and videos acceptable in a report every logged-in QA tools user can open?
+*   **Q1** ~~real patient data on staging~~ answered in 12.1.
 *   **Q2** ~~edge access_log~~ decided in 11.4.
-*   **Q3** Is there free disk on app-host for `EXECUTOR_REPORT_TOTAL_MB` = 5 GiB, or should the default be lower?
-*   **Q4** Is a 1 h token lifetime acceptable, given that a report tab left open longer will fail to load a new video after expiry until it is reopened from the dashboard?
+*   **Q3** ~~app-host free disk~~ not confirmed yet; handled by configuration (12.2).
+*   **Q4** ~~1 h token lifetime~~ accepted, and configurable (12.2).
 
 ## 11. Review round 1 resolutions (supersede earlier wording)
 
@@ -173,3 +173,28 @@ The goldfish review (`.dev/docs/PLAYWRIGHT_HTML_REPORT-review-1.md`) returned NO
     *   The dashboard opens the tab synchronously and then sets its location, to avoid the popup blocker.
     *   "Report expired" is decided by a 404 from the proxy (age or eviction), not by age alone.
     *   Deleting `test-results` was checked as safe: no reporter reads it, and the specs' `exchanges.jsonl` / `run.json` live in `runDir`.
+
+## 12. Product owner decisions (2026-12-05) and configuration (supersede earlier wording)
+
+1.  **Q1: staging holds no real patient data.** Failure screenshots, videos and the `graphql-<role>.json` attachments are acceptable in a report that any logged-in QA tools user can open. Q1 no longer blocks release. The publish gate (11.3) still applies, because it protects credentials, not patient data.
+2.  **Q3 and Q4: everything is configuration, nothing is hard-coded.**
+    *   Q3: app-host's free disk has not been confirmed. It is expected to be large, but the defaults stay conservative.
+    *   Q4: the 1 h lifetime is accepted as the default.
+    *   Every limit below is read from the environment at startup, with the default shown. An invalid value (non-numeric, or ≤ 0 where a positive value is required) is logged and the default is used. The service does not fail to start.
+    *   `/health` of the executor reports the effective values and the current total (`report_store: {used_mb, total_mb, retention_days}`), so the cap can be raised once the disk is known, without a code change.
+
+| Variable | Component | Default | Meaning |
+|---|---|---|---|
+| `EXECUTOR_HTML_REPORT` | executor | `1` | `0` turns report generation off (`reason: disabled`) |
+| `EXECUTOR_REPORT_DIR` | executor | `~/.local/share/playwright-executor/reports` | Where published reports live (outside the repo pool) |
+| `EXECUTOR_REPORT_RETENTION_DAYS` | executor | `7` | Age after which a report is deleted by the hourly sweep |
+| `EXECUTOR_REPORT_MAX_MB` | executor | `100` | Per-report cap; a larger report is deleted (`reason: too large`) |
+| `EXECUTOR_REPORT_TOTAL_MB` | executor | `3072` | Total cap; the oldest reports are evicted after each publish |
+| `REPORT_VIEW_SECRET` | backend | *(empty = feature off, 503)* | HMAC key for report tokens, ≥ 32 random bytes, secret (never logged or printed) |
+| `REPORT_VIEW_TTL_MINUTES` | backend | `60` | Token lifetime; clamped to 5-1440 |
+
+    *   The executor variables go in `playwright-executor/.env.example` and the app-host env file `~/.config/qa-automation/playwright-executor.env`.
+    *   The backend variables go in `ai-backend/.env.example` and `deploy/qa-tool/.env.prod.example`.
+    *   Production sets `REPORT_VIEW_SECRET` per instance, so the default and `personal` instances must not share a key. Turning the feature on in production is part of the separate deploy approval.
+    *   `REPORT_VIEW_TTL_MINUTES` replaces the fixed "1 h" in 3.3 and section 5. `/api/jobs/{id}/report` returns `expires_at` computed from it.
+
