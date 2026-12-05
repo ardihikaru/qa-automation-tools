@@ -30,7 +30,7 @@ ai-backend's job endpoints, which until now were simulated, dispatch real runs t
 ## Non-Goals
 
 *   Porting guided or planning exploration modes and learned skills. `playwright-qa`'s versions were stubs. Only random exploration and built-in skills are ported.
-*   Serving screenshots over HTTP. Artifacts stay on app-host disk for 7 days, and their paths are in the job result.
+*   Serving screenshots over HTTP. Artifacts stay on app-host disk for 7 days, and their paths are in the job result. (Superseded for the Playwright HTML report of a `case_run` by [PLAYWRIGHT_HTML_REPORT.md](PLAYWRIGHT_HTML_REPORT.md).)
 *   Durable queueing. Runs live in executor memory, and jobs orphaned by a backend restart are marked failed.
 *   Deleting `playwright-qa/` and `playwright-docs/`. They are deprecated now and will be deleted in a later PR.
 *   Removing MiniMax code (decided: keep it dormant).

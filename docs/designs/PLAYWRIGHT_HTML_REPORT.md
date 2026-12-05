@@ -1,7 +1,7 @@
 # PLAYWRIGHT_HTML_REPORT: open the Playwright HTML report of an executor run from the dashboard
 
 *   **Author:** ardihikaru (drafted by Claude)
-*   **Status:** **Draft**, Rev 2 (2026-12-04) after one goldfish review round (verdict NOT READY on Rev 1). Section 11 resolves its findings and **supersedes earlier wording**. Rev 3 (2026-12-05) records the product owner's answers to Q1-Q4 and the configuration in section 12. Implementation waits only for the B1 spike (11.1). The user chose the "Playwright HTML report" option over "store the JSON report and render our own detail page" and over "JSON plus screenshots/videos".
+*   **Status:** Rev 5 (2026-12-05), **implemented** as the **minimal version** the product owner chose (section 13, which **supersedes** the sandbox and capability URL parts of sections 3-12), plus the Runs tab link with its `pw_runs` column (section 14). Not deployed; the migration has not been run anywhere.
 *   **Depends on:** [PLAYWRIGHT_EXECUTOR.md](PLAYWRIGHT_EXECUTOR.md) (pull model, bearer token, `case_run`), [CASE_AUTOMATION.md](CASE_AUTOMATION.md) (`case_run`, `case_create`, `executorRunner.RunCase`), [RUN_HISTORY.md](RUN_HISTORY.md) (`pw_runs`, the Runs tab).
 *   **Supersedes:** the PLAYWRIGHT_EXECUTOR.md non-goal "Serving screenshots over HTTP", but only for the HTML report of a `case_run` executor run (section 2).
 
@@ -198,3 +198,65 @@ The goldfish review (`.dev/docs/PLAYWRIGHT_HTML_REPORT-review-1.md`) returned NO
     *   Production sets `REPORT_VIEW_SECRET` per instance, so the default and `personal` instances must not share a key. Turning the feature on in production is part of the separate deploy approval.
     *   `REPORT_VIEW_TTL_MINUTES` replaces the fixed "1 h" in 3.3 and section 5. `/api/jobs/{id}/report` returns `expires_at` computed from it.
 
+## 13. Minimal version, as implemented (2026-12-05; supersedes 3.3, 3.6, 3.7, 5, 7, 11.1, 11.4, 11.5 and the backend half of 12)
+
+After the review, the product owner asked "isn't it just adding the HTML reporter and linking it to the job's run?", weighed the sandbox against its cost, and chose the **minimal version**. They accepted the residual risk that the report's script runs with the user's dashboard session: the script is Playwright's own, SUT text is rendered as text, and staging holds no real patient data (12.1).
+
+**Kept from the earlier revisions**
+*   The executor half: the html reporter (3.1), the move out of the pool and the deletion of `test-results` (3.2), the bearer `GET /v1/runs/{id}/report/{path}` route on disk (3.2), retention and caps (3.4 / 12.2), the per-instance `meta.json` check, `EXDEV`, `Range`, and publishing after an abort or timeout too (11.2). `report_html` sits on the run record.
+
+**Changed**
+1.  **Publish gate.** It scans `results.json` parsed, with text attachment bodies base64-decoded. Playwright's JSON report carries the same attachment bodies the HTML report embeds, so the embedded zip is not unpacked. It also scans every text file in `report/data`.
+    *   It looks for the values of env variables **named like credentials** (`*_PASSWORD`, `*_PASS`, `*_TOKEN`, `*_SECRET`, `*_API_KEY`, `*_ACCESS_KEY`, `*_PRIVATE*`, `*_COOKIE`, `*_SESSION`), the Brain Town token, and long token shapes (`Bearer` plus 20 or more characters, `ghp_`, `github_pat_`, `gaos_`, URL `user:password@`).
+    *   Checking **all** env values, as 3.5 said, would withhold every report, because base URLs appear in almost every error message. Event redaction still masks all values.
+    *   A missing `results.json` withholds the report.
+2.  **Backend.** `GET /api/jobs/{id}/report/{path...}` (`report_view.go`) works as follows:
+    *   It uses the **normal cookie auth** and the same visibility as `GET /api/jobs/{id}`.
+    *   It finds the run from `result.executor_run_id` plus `result.report_html` (`case_run`), or from `payload.report_html` (`case_create`, the latest attempt).
+    *   It streams the executor file, forwarding `Range` and only `Content-Type`, `Content-Length`, `Content-Range`, `Accept-Ranges`, `Last-Modified` and `ETag`.
+    *   It adds a fixed CSP: `default-src 'self'`, inline script and style, `data:`/`blob:` for media, `frame-ancestors 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`. That keeps the report from loading anything from, or sending anything to, another origin.
+    *   It also adds `nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: private, max-age=300`.
+    *   Errors are plain text: 404 with the reason (no report, withheld, too large, not written, or expired), 503 with no executor, 502 when the executor fails.
+3.  **Dropped.** The CSP sandbox, the `localStorage` shim and its spike (11.1), the HMAC token and `REPORT_VIEW_SECRET` / `REPORT_VIEW_TTL_MINUTES` (3.3, 11.5, 12.2), the nginx `access_log` change (11.4), and `pw_runs.executor_run_id` with its migration (3.7). There is **no schema change**.
+4.  **Dashboard.** Only the job page changes. Its Report card shows **Open Playwright report**, a same-origin link that opens in a new tab, or the reason there is none. The Runs tab still links each run to its job page.
+5.  **Configuration.** Integer keys out of range **fail startup**, like the executor's existing integer keys. This replaces "log and use the default" in 12.2.
+
+**Verification done**
+*   Executor: 46 tests. That is the existing 34, plus `test/reports.test.ts` and four `caseRun` report tests.
+*   Backend: `go build`, and `go test ./...` with 489 passing, including `report_view_test.go`.
+*   Dashboard: `tsc --noEmit`, `lint` and `build`.
+*   Local end to end:
+    1.  A real Playwright **1.64.1** run (one passing and one failing test, `--reporter=json,list,html` with `PLAYWRIGHT_HTML_OUTPUT_DIR`) was published by `publishReport`.
+    2.  It was served by the real executor server and proxied by the real backend `Router`.
+    3.  It was opened in headless Chromium. The test list rendered, the failure screenshot loaded (1280 px), the video was playable (`readyState 4`), and the JSON attachment showed. There were no console errors and no CSP violations.
+
+**Follow-ups, not done:** the sandbox or a dedicated origin, if the risk acceptance changes. (The Runs tab link was done in section 14.)
+
+## 14. Runs tab link and `pw_runs.executor_run_id` (2026-12-05; supersedes "Dropped: `pw_runs.executor_run_id`" in 13.3)
+
+The product owner asked for the report link on each row of the Runs tab, which includes every `case_create` attempt and not only the latest.
+
+1.  **Migration.** One guarded statement is appended to `ai-backend/internal/db/migrations.go` and registered in `skipif_test.go` `TestGuardedMigrationsAreKnown`:
+    ```sql
+    -- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'pw_runs' AND column_name = 'executor_run_id'
+    ALTER TABLE pw_runs ADD COLUMN executor_run_id VARCHAR(64) NOT NULL DEFAULT '' AFTER job_id;
+    ```
+    There is no index: it is read together with `job_id`, through `idx_pw_runs_job`. Existing rows and CI/upload rows keep `''`, which means no link.
+2.  **Writes.** `runhistory.RunIn.ExecutorRunID` goes into the `INSERT`. `finishCaseRun` passes `result.executor_run_id`, and `executorRunner.RunCase` passes the attempt's `final.ID`.
+3.  **Reads.** `GET /api/history/runs` and `/runs/{id}` return `executor_run_id`.
+4.  **Route.** `GET /api/jobs/{id}/reports/{run}/{path...}`.
+    *   The run id sits in the **path**, not in a query string. The report loads `data/…` by relative URL, which would drop a query string and fall back to the latest run.
+    *   The run must be the job's latest run, or a `pw_runs` row with this `job_id` and `executor_run_id`. Otherwise it is a 404, so one job's id cannot open another job's report.
+    *   Older attempts have no stored report status. A withheld, oversized or expired report is the executor's 404 ("expired or was removed").
+5.  **Dashboard.** In the Runs tab, the job cell of a row with an `executor_run_id` gets a small **Report** link that opens in a new tab.
+
+**Deploy order (mandatory).** Run the migration on **each** instance schema (the default one and `personal`) **before** the new backend starts:
+```bash
+cd ai-backend && go run -mod=mod ./cmd/databasemigration   # with that instance's DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME
+```
+If the new backend runs first, the `pw_runs` `INSERT` fails. `recordRun` logs the error and carries on, so the job itself does not fail, but runs are missing from the history. The Runs tab also errors, because it selects the column. The migration can run twice safely (`skip-if`). Deploy the executor (the new `EXECUTOR_REPORT_*` keys are optional) together with the backend, then the dashboard.
+
+**Verification.**
+*   `go test ./...` passes, including `internal/db` (guarded-entry pin) and `report_view_test.go` (per-run route: latest by id, foreign or bad run ids refused before the executor).
+*   The dashboard passes `tsc`, `lint` and `build`.
+*   **Not run:** the migration against a MySQL server, and `record_integration_test.go` (it asserts `executor_run_id` and needs `QA_TEST_MYSQL_DSN`). No scratch MySQL was available on the build machine.
