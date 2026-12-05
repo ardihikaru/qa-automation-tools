@@ -1,0 +1,135 @@
+package caseauto
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// CASE_AUTO_PR.md: with Machine.AutoPR every write of the job's files is a checkpoint. The files
+// are committed and pushed at once, and the first checkpoint opens a draft pull request; publish
+// commits what is left, sets the final title and body and marks the pull request ready.
+
+// PRDrafter is optional on RepoOps. Without it the first checkpoint opens a normal pull request
+// and publish leaves its title and body as they were.
+type PRDrafter interface {
+	OpenDraftPR(ctx context.Context, ws Workspace, title, body string) (string, error)
+	ReadyPR(ctx context.Context, ws Workspace, prURL, title, body string) error
+	CommentPR(ctx context.Context, ws Workspace, prURL, body string) error
+}
+
+// checkpointer is the checkpoint state of one job run (Machine.cp).
+type checkpointer struct {
+	ws     Workspace
+	last   string // fingerprint of the files at the last commit
+	n      int    // checkpoints committed
+	prURL  string // the pull request the first checkpoint opened
+	draft  bool   // prURL was opened as a draft
+	pushed bool
+}
+
+// fingerprint hashes the paths and current content of rels; a file that cannot be read counts as
+// absent.
+func (m *Machine) fingerprint(ws Workspace, rels []string) string {
+	h := sha256.New()
+	for _, rel := range rels {
+		h.Write([]byte(rel))
+		h.Write([]byte{0})
+		if b, err := m.Repo.ReadFile(ws, rel); err == nil {
+			h.Write(b)
+		}
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// checkpoint commits rels when they changed since the last checkpoint, pushes the branch and,
+// when openDraft and no pull request exists yet, opens the draft pull request. commit commits
+// rels with the message (v1 Commit, v2 CommitFiles).
+func (m *Machine) checkpoint(ctx context.Context, job Job, label string, rels []string, openDraft bool, commit func(msg string) error) error {
+	cp := m.cp
+	if cp == nil || len(rels) == 0 {
+		return nil
+	}
+	fp := m.fingerprint(cp.ws, rels)
+	if fp == cp.last {
+		return nil
+	}
+	n := cp.n + 1
+	msg := fmt.Sprintf("test(%s): checkpoint %d (%s)", job.Case.Code, n, label)
+	if err := commit(msg); err != nil {
+		if !strings.Contains(err.Error(), "nothing to commit") {
+			return m.fail(ctx, job, StepPush, "checkpoint %d: commit failed: %v", n, err)
+		}
+		// The files equal what is committed already (a rewrite with the same bytes).
+		cp.last = fp
+		return nil
+	}
+	cp.n, cp.last = n, fp
+	if err := m.Repo.Push(ctx, cp.ws); err != nil {
+		return m.fail(ctx, job, StepPush, "checkpoint %d: push failed: %v", n, err)
+	}
+	cp.pushed = true
+	m.ev(ctx, job, "info", StepPush, fmt.Sprintf("checkpoint %d (%s): committed and pushed %s", n, label, job.Branch))
+	if !openDraft || cp.prURL != "" {
+		return nil
+	}
+	title := Clip(m.Redact.Redact(fmt.Sprintf("test(%s): automate %s", job.Case.Code, firstLine(job.Case.Scenario))), 72)
+	body := m.Redact.Redact(fmt.Sprintf("Work in progress: the QA automation tools are generating the automation for **%s** (product %s).\n\n"+
+		"Every write of the job is pushed here as a checkpoint commit. The pull request is marked ready, with the run result, once the spec passes; if the job fails, the reason is added as a comment.\n\nJob: %s",
+		job.Case.Code, job.ProductName, job.JobURL))
+	var url string
+	var err error
+	if d, ok := m.Repo.(PRDrafter); ok {
+		url, err = d.OpenDraftPR(ctx, cp.ws, title, body)
+		cp.draft = err == nil
+	} else {
+		url, err = m.Repo.OpenPR(ctx, cp.ws, title, body)
+	}
+	if err != nil {
+		return m.fail(ctx, job, StepPR, "opening the draft pull request failed: %v", err)
+	}
+	cp.prURL = url
+	// Not pr_url: the orphan resume treats a job with pr_url as completed.
+	m.setPayload(ctx, job, "draft_pr_url", url)
+	m.ev(ctx, job, "info", StepPR, "draft pull request opened: "+url)
+	return nil
+}
+
+// finalPR turns the checkpoint pull request into the final one (title, body, ready), or opens it
+// when no checkpoint opened one (a job resumed across the switch).
+func (m *Machine) finalPR(ctx context.Context, job Job, ws Workspace, title, body string) (string, error) {
+	cp := m.cp
+	if cp == nil || cp.prURL == "" {
+		m.ev(ctx, job, "info", StepPR, "opening the pull request")
+		return m.Repo.OpenPR(ctx, ws, title, body)
+	}
+	if d, ok := m.Repo.(PRDrafter); ok && cp.draft {
+		m.ev(ctx, job, "info", StepPR, "marking the pull request ready for review")
+		if err := d.ReadyPR(ctx, cp.ws, cp.prURL, title, body); err != nil {
+			m.ev(ctx, job, "warn", StepPR, "the pull request could not be marked ready ("+Clip(m.Redact.Redact(err.Error()), 300)+"); it stays a draft")
+		}
+	}
+	return cp.prURL, nil
+}
+
+// commentFailure adds a failed job's reason to its checkpoint pull request (best effort).
+func (m *Machine) commentFailure(job Job, msg string) {
+	cp := m.cp
+	if cp == nil || cp.prURL == "" {
+		return
+	}
+	d, ok := m.Repo.(PRDrafter)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	body := fmt.Sprintf("The QA automation job failed: %s\n\nThe checkpoints above are what it wrote. Close this pull request, or fix it by hand. Job: %s", msg, job.JobURL)
+	if err := d.CommentPR(ctx, cp.ws, cp.prURL, m.Redact.Redact(body)); err != nil {
+		m.ev(ctx, job, "warn", StepPR, "the failure could not be commented on the pull request: "+Clip(m.Redact.Redact(err.Error()), 300))
+	}
+}

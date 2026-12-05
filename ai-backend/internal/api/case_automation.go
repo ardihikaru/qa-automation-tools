@@ -333,7 +333,9 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		// automation repo's default branch in the pool; a job without it runs v1.
 		payload["agent_version"] = r.agentVersionFor(ctx, repo, action)
 		payload["spec_paths"] = []string{}
-		payload["branch"] = repopool.AutoBranch(code)
+		// CASE_AUTO_PR.md §3: one branch per job, so a failed job's pushed checkpoints never
+		// block the next job of the case.
+		payload["branch"] = repopool.AutoJobBranch(code, time.Now())
 		payload["pr_url"] = ""
 		if action == "update-automation" {
 			// The machine rewrites the first existing spec in place (caseJobFor: Job.SpecPath).
@@ -668,7 +670,7 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 	}
 	job = caseauto.Job{
 		ID: jobID, ProductID: pid, ProductName: name, DefaultBranch: repo.DefaultBranch, AllowedHosts: hosts,
-		Branch: repopool.AutoBranch(code),
+		Branch: jobBranch(payload, code),
 		Case:   caseauto.Case{Code: code, Scenario: c.Scenario, StoryCode: c.StoryCode, StoryText: storyText.String, Features: features, Level: c.Level},
 	}
 	job.GaosProductID = r.gaosProductFor(ctx, d, pid)
@@ -736,6 +738,9 @@ func (r *Router) newMachine(d *db.DB, jobID string, pid int, repo *automationRep
 	if r.repoPool != nil {
 		m.AutoMerge = r.newSpecAutoMerger(d, jobID, repo.ID, repo.SubDir) // GAOS_RELEASE_B.md §4
 	}
+	// CASE_AUTO_PR.md: every create commits, pushes and opens its PR as soon as the spec passes;
+	// the PR review replaces the approval card and the GAOS Inbox item.
+	m.AutoPR = true
 	// CASE_AUTOMATION_AGENT.md (v2 only; v1 never reads them).
 	m.Catalog = catalogRenderer{}
 	m.Routes = navRoutes{d: d}
@@ -981,6 +986,38 @@ func (p *poolRepo) Push(ctx context.Context, ws caseauto.Workspace) error {
 // HeadSHA implements caseauto.HeadReader (GAOS_RELEASE_B.md §3.3).
 func (p *poolRepo) HeadSHA(ctx context.Context, ws caseauto.Workspace) (string, error) {
 	return p.r.repoPool.HeadSHA(ctx, ws.Dir)
+}
+
+// OpenDraftPR, ReadyPR and CommentPR implement caseauto.PRDrafter (CASE_AUTO_PR.md).
+func (p *poolRepo) OpenDraftPR(ctx context.Context, ws caseauto.Workspace, title, body string) (string, error) {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return "", err
+	}
+	return p.r.repoPool.OpenDraftPRRepo(ctx, ws.Dir, ws.Base, ws.Branch, title, body, p.repo.RepoURL)
+}
+
+func (p *poolRepo) ReadyPR(ctx context.Context, ws caseauto.Workspace, prURL, title, body string) error {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return err
+	}
+	return p.r.repoPool.ReadyPR(ctx, ws.Dir, prURL, title, body)
+}
+
+func (p *poolRepo) CommentPR(ctx context.Context, ws caseauto.Workspace, prURL, body string) error {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return err
+	}
+	return p.r.repoPool.CommentPR(ctx, ws.Dir, prURL, body)
+}
+
+// jobBranch is the branch a case_create job recorded at enqueue (payload.branch), or the case's
+// branch for a job enqueued before CASE_AUTO_PR.md (its worktree is on that branch).
+func jobBranch(payload map[string]interface{}, code string) string {
+	b, _ := payload["branch"].(string)
+	if strings.HasPrefix(b, repopool.AutoBranch(code)) && repopool.ValidateBranch(b) == nil {
+		return b
+	}
+	return repopool.AutoBranch(code)
 }
 
 func (p *poolRepo) OpenPR(ctx context.Context, ws caseauto.Workspace, title, body string) (string, error) {
