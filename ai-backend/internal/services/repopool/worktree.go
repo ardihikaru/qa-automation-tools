@@ -31,6 +31,12 @@ var (
 // AutoBranch returns the branch name for a case code (lower case).
 func AutoBranch(code string) string { return AutoBranchPrefix + strings.ToLower(code) }
 
+// AutoJobBranch is the branch of one case_create job (CASE_AUTO_PR.md §3): the case's branch plus
+// a UTC timestamp, so a job that pushed checkpoints and failed never blocks the next job's push.
+func AutoJobBranch(code string, now time.Time) string {
+	return AutoBranch(code) + "-" + now.UTC().Format("20060102150405")
+}
+
 func validAutoBranch(b string) error {
 	if !strings.HasPrefix(b, AutoBranchPrefix) {
 		return inputErr("not an automation branch")
@@ -402,6 +408,86 @@ func (p *Pool) OpenPRRepo(ctx context.Context, wt, base, head, title, body, repo
 		return "", err
 	}
 	return ParsePRURL(out)
+}
+
+// OpenDraftPRRepo is OpenPRRepo for a pull request that is still being worked on
+// (CASE_AUTO_PR.md): `gh pr create --draft` on GitHub, a "Draft: " title on GitLab (GitLab treats
+// that prefix as a draft merge request). WRITE-CLASS: repoWriteAllowed(RepoOpOpenPR).
+func (p *Pool) OpenDraftPRRepo(ctx context.Context, wt, base, head, title, body, repoURL string) (string, error) {
+	kind, host, err := originKindOf(wt)
+	if err != nil {
+		return "", wrapHost(err, host, head, 0)
+	}
+	if kind == originGitLab {
+		return p.OpenPRRepo(ctx, wt, base, head, "Draft: "+title, body, repoURL)
+	}
+	if err := validAutoBranch(head); err != nil {
+		return "", err
+	}
+	if err := ValidateBranch(base); err != nil {
+		return "", err
+	}
+	if err := p.checkWorktree(wt); err != nil {
+		return "", err
+	}
+	if t := strings.TrimSpace(title); t == "" || len(t) > 250 || strings.HasPrefix(t, "-") {
+		return "", inputErr("invalid PR title")
+	}
+	if kind == originRefused {
+		return "", ErrNotGitHub
+	}
+	out, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "create", "--draft", "--base", base, "--head", head, "--title", title, "--body", body)
+	if err != nil {
+		return "", err
+	}
+	return ParsePRURL(out)
+}
+
+// prTarget checks a GitHub pull request URL and the worktree it is acted on from.
+func (p *Pool) prTarget(wt, prURL string) error {
+	if err := p.checkWorktree(wt); err != nil {
+		return err
+	}
+	if prURLRe.FindString(prURL) != prURL {
+		return inputErr("invalid pull request URL")
+	}
+	kind, host, err := originKindOf(wt)
+	if err != nil {
+		return wrapHost(err, host, "", 0)
+	}
+	if kind != originGitHub {
+		return ErrNotGitHub
+	}
+	return nil
+}
+
+// ReadyPR sets the final title and body of a draft pull request and marks it ready for review
+// (CASE_AUTO_PR.md). GitHub only. WRITE-CLASS: repoWriteAllowed(RepoOpOpenPR).
+func (p *Pool) ReadyPR(ctx context.Context, wt, prURL, title, body string) error {
+	if err := p.prTarget(wt, prURL); err != nil {
+		return err
+	}
+	if t := strings.TrimSpace(title); t == "" || len(t) > 250 || strings.HasPrefix(t, "-") {
+		return inputErr("invalid PR title")
+	}
+	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--title", title, "--body", body); err != nil {
+		return err
+	}
+	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "ready", prURL)
+	return err
+}
+
+// CommentPR adds a comment to a pull request (a failed job's reason on its draft). GitHub only.
+// WRITE-CLASS: repoWriteAllowed(RepoOpOpenPR).
+func (p *Pool) CommentPR(ctx context.Context, wt, prURL, body string) error {
+	if err := p.prTarget(wt, prURL); err != nil {
+		return err
+	}
+	if strings.TrimSpace(body) == "" {
+		return inputErr("empty comment")
+	}
+	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "comment", prURL, "--body", body)
+	return err
 }
 
 // ParsePRURL finds the pull request URL in gh's output (it prints the URL last).

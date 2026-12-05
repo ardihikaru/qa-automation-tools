@@ -4,6 +4,8 @@ Status: approved by the product owner in chat on 2026-11-14 ("I approve it all")
 
 Amendment (draft, 2026-12-04): [CASE_AUTOMATION_AGENT.md](CASE_AUTOMATION_AGENT.md) adds a role-based v2 of the *case_create* job for products whose automation repo carries `.qa-tool/case-agent.json`; §5 below stays the contract of v1 and of every product without that file.
 
+Amendment (draft, 2026-12-05): [CASE_AUTO_PR.md](CASE_AUTO_PR.md) changes every *case_create* job: each write is a checkpoint commit pushed at once, the first opens a draft pull request, and there is no approval step; the PR is marked ready once the spec passes and the PR review is the human gate. Decision 3's "No push happens before approval" and §5 steps 5–6 no longer apply to create jobs.
+
 ## 1. Goal
 
 On `/products/{id}/knowledge?tab=test-cases` (and the case page):
