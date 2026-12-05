@@ -474,3 +474,93 @@ test('GET view of a run never carries the env values', () => {
   assert.equal((view.params as CaseRunParams).env, undefined);
   assert.equal((run.params as CaseRunParams).env?.ADMIN_PASSWORD, fakePass, 'the queued record keeps it for the run');
 });
+
+// PLAYWRIGHT_HTML_REPORT.md: the html reporter, the publish gate and the move out of the pool.
+function reportCfg(fx: Fx): ExecutorConfig {
+  return { ...fx.cfg, report: { enabled: true, dir: path.join(fx.root, 'reports'), retentionDays: 7, maxBytes: 10 * 1048576, totalBytes: 100 * 1048576 } };
+}
+function writeHtmlReport(call: Call, results: unknown): void {
+  const out = call.opts.env.PLAYWRIGHT_HTML_OUTPUT_DIR as string;
+  fs.mkdirSync(path.join(out, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(out, 'index.html'), '<html>report</html>');
+  fs.writeFileSync(path.join(out, 'data', 'shot.png'), 'png');
+  const runDir = path.dirname(out);
+  fs.writeFileSync(path.join(runDir, 'results.json'), JSON.stringify(results));
+  fs.mkdirSync(path.join(runDir, 'test-results', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(runDir, 'test-results', 'x', 'video.webm'), 'webm');
+}
+
+test('caseRun: html report is generated, published out of the pool and test-results removed', async () => {
+  const fx = fixture();
+  const calls: Call[] = [];
+  const cfg = reportCfg(fx);
+  let seen: unknown;
+  const deps = fakeDeps(fx, (call) => {
+    if (call.cmd === 'npm') return 0;
+    writeHtmlReport(call, { stats: { expected: 0, unexpected: 1 }, suites: [{ title: 'page.goto https://staging.example.test failed' }] });
+    return 1;
+  }, calls);
+  const res = await caseRun({ cfg, signal: new AbortController().signal, runId: 'run-abc', emit: () => undefined, onReport: (r) => (seen = r) }, params(fx), deps);
+  const pw = calls[calls.length - 1];
+  assert.ok(pw.args.includes('--reporter=json,list,html'));
+  assert.equal(pw.opts.env.PLAYWRIGHT_HTML_OPEN, 'never');
+  assert.equal(pw.opts.env.PLAYWRIGHT_HTML_OUTPUT_DIR, path.join(fx.repo, '.runs', runKey('run-abc'), 'report'));
+  assert.equal((res.report_html as { available: boolean }).available, true, 'a base URL in the output does not withhold');
+  assert.deepEqual(seen, res.report_html);
+  assert.ok(fs.existsSync(path.join(fx.root, 'reports', 'run-abc', 'index.html')));
+  assert.ok(fs.existsSync(path.join(fx.root, 'reports', 'run-abc', 'data', 'shot.png')));
+  const meta = JSON.parse(fs.readFileSync(path.join(fx.root, 'reports', 'run-abc', 'meta.json'), 'utf8'));
+  assert.equal(meta.instance, '');
+  const runDir = path.join(fx.repo, '.runs', runKey('run-abc'));
+  assert.ok(!fs.existsSync(path.join(runDir, 'report')));
+  assert.ok(!fs.existsSync(path.join(runDir, 'test-results')));
+});
+
+test('caseRun: a report holding a credential value is withheld and deleted', async () => {
+  const fx = fixture();
+  const events: string[] = [];
+  const deps = fakeDeps(fx, (call) => {
+    if (call.cmd === 'npm') return 0;
+    const body = Buffer.from('{"auth":"supersecretvalue"}').toString('base64');
+    writeHtmlReport(call, { suites: [{ attachments: [{ name: 'graphql.json', contentType: 'application/json', body }] }] });
+    return 0;
+  }, []);
+  const res = await caseRun({ cfg: reportCfg(fx), signal: new AbortController().signal, runId: 'run-sec', emit: (_l, _s, m) => events.push(m) }, params(fx), deps);
+  const rh = res.report_html as { available: boolean; reason: string };
+  assert.equal(rh.available, false);
+  assert.match(rh.reason, /^withheld: secret found/);
+  assert.ok(!fs.existsSync(path.join(fx.root, 'reports', 'run-sec')));
+  assert.ok(!fs.existsSync(path.join(fx.repo, '.runs', runKey('run-sec'), 'report')));
+  assert.ok(!JSON.stringify(events).includes('supersecretvalue'));
+});
+
+test('caseRun: report off by default, no html reporter and reason disabled', async () => {
+  const fx = fixture();
+  const calls: Call[] = [];
+  const deps = fakeDeps(fx, (call) => {
+    if (call.cmd === 'npm') return 0;
+    const runDir = path.join(fx.repo, '.runs', call.opts.env.VENDOR_E2E_RUN);
+    fs.mkdirSync(runDir, { recursive: true });
+    fs.writeFileSync(path.join(runDir, 'results.json'), '{}');
+    return 0;
+  }, calls);
+  const res = await caseRun({ cfg: fx.cfg, signal: new AbortController().signal, runId: 'run-off', emit: () => undefined }, params(fx), deps);
+  assert.ok(!calls[calls.length - 1].args.some((a) => a.includes('html')));
+  assert.equal(calls[calls.length - 1].opts.env.PLAYWRIGHT_HTML_OUTPUT_DIR, undefined);
+  assert.deepEqual(res.report_html, { available: false, reason: 'disabled' });
+});
+
+test('caseRun: an aborted run still publishes what was written and reports it', async () => {
+  const fx = fixture();
+  const ctrl = new AbortController();
+  let seen: { available: boolean } | undefined;
+  const deps = fakeDeps(fx, (call) => {
+    if (call.cmd === 'npm') return 0;
+    writeHtmlReport(call, { suites: [] });
+    setImmediate(() => ctrl.abort(new Error('timeout')));
+    return 'hang';
+  }, []);
+  await assert.rejects(caseRun({ cfg: reportCfg(fx), signal: ctrl.signal, runId: 'run-ab', emit: () => undefined, onReport: (r) => (seen = r) }, params(fx), deps));
+  assert.equal(seen?.available, true);
+  assert.ok(fs.existsSync(path.join(fx.root, 'reports', 'run-ab', 'index.html')));
+});

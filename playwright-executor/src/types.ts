@@ -1,3 +1,5 @@
+import type { ReportHtml } from './reports';
+
 export type RunType = 'case_run' | 'case_check';
 export type RunStatus = 'queued' | 'running' | 'completed' | 'failed';
 
@@ -54,6 +56,8 @@ export interface RunRecord {
   events: RunEvent[];
   result?: Record<string, unknown>;
   error?: string;
+  /** case_run: the HTML report of the run, set when the run ended (also for a failed or aborted run). */
+  report_html?: ReportHtml;
   created_at: string;
   started_at?: string;
   completed_at?: string;

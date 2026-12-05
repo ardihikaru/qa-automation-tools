@@ -18,6 +18,7 @@ import { ExecutorConfig } from '../config';
 import { EmitEvent } from '../queue';
 import { redact, redactLine, secretValues } from '../redact';
 import { CaseRunParams, RunEventLevel } from '../types';
+import { publishReport, ReportHtml, reportSecretValues } from '../reports';
 
 export const MAX_REPORT_BYTES = 2 * 1024 * 1024;
 export const MAX_NAV_BYTES = 256 * 1024;
@@ -63,6 +64,8 @@ export interface CaseRunContext {
   emit: EmitEvent;
   /** qa-tool instance that submitted the run ('' = default); picks the Brain Town config. */
   instance?: string;
+  /** Called once the run's HTML report was published or dropped (also when the run fails). */
+  onReport?: (r: ReportHtml) => void;
 }
 
 export interface ProcResult {
@@ -310,6 +313,9 @@ export async function caseRun(
   const key = runKey(ctx.runId);
   const runDir = path.join(repo, '.runs', key);
   fs.mkdirSync(runDir, { recursive: true });
+  // PLAYWRIGHT_HTML_REPORT.md: the HTML report goes to <runDir>/report, then out of the pool.
+  const htmlReport = cfg.report?.enabled === true;
+  if (htmlReport) fs.rmSync(path.join(runDir, 'report'), { recursive: true, force: true });
   const args = [
     'playwright',
     'test',
@@ -320,7 +326,7 @@ export async function caseRun(
     '--workers=1',
     '--retries=0',
     ...(params.repeat_each !== undefined ? [`--repeat-each=${params.repeat_each}`] : []),
-    `--reporter=${['json', 'list', cfg.navReporter, bt?.reporter].filter(Boolean).join(',')}`,
+    `--reporter=${['json', 'list', htmlReport ? 'html' : '', cfg.navReporter, bt?.reporter].filter(Boolean).join(',')}`,
   ];
   const navFile = path.join(runDir, 'nav.json');
   fs.rmSync(navFile, { force: true });
@@ -332,11 +338,27 @@ export async function caseRun(
     VENDOR_E2E_RUN: key,
     TEST_ENV: 'staging',
     ...(cfg.navReporter ? { QA_NAV_OUTPUT: navFile } : {}),
+    ...(htmlReport ? { PLAYWRIGHT_HTML_OUTPUT_DIR: path.join(runDir, 'report'), PLAYWRIGHT_HTML_OPEN: 'never' } : {}),
     // Last, like the others: an env file cannot redirect or silence the reporting.
     ...(bt ? { BRAIN_TOWN_URL: bt.url, BRAIN_TOWN_TOKEN: bt.token, BRAIN_TOWN_ORG: bt.org, BRAIN_TOWN_PRODUCT: productFor(bt, params.env_file) } : {}),
   };
   emit('info', 'run', `npx playwright test ${params.spec_paths.join(' ')} -g ${params.case_code}${params.repeat_each !== undefined ? ` --repeat-each=${params.repeat_each}` : ''}`);
-  const r = await runProc(deps, ctx, 'run', 'npx', args, { cwd: repo, env, secrets });
+  let reportHtml: ReportHtml = { available: false, reason: htmlReport ? 'no report written' : 'disabled' };
+  const publish = () => {
+    if (htmlReport && cfg.report) {
+      const gate = reportSecretValues(envVars).concat(bt && bt.token.length >= 4 ? [bt.token] : []);
+      reportHtml = publishReport(cfg.report, runDir, ctx.runId, ctx.instance ?? '', gate, emit);
+    }
+    ctx.onReport?.(reportHtml);
+  };
+  let r: ProcResult;
+  try {
+    r = await runProc(deps, ctx, 'run', 'npx', args, { cwd: repo, env, secrets });
+  } catch (e) {
+    // Aborted or timed out: whatever report was written is still published (or dropped).
+    publish();
+    throw e;
+  }
 
   const { report, error: reportError } = readReport(repo, key);
   emit(reportError ? 'warn' : 'info', 'report', reportError ?? 'results.json read');
@@ -348,6 +370,7 @@ export async function caseRun(
     if (ok) nav = n.report;
     else emit('warn', 'report', `navigation not recorded: ${n.error ?? 'nav.json has no entries'}`);
   }
+  publish();
   const tail = redact(r.tail, secrets).slice(-TAIL_BYTES);
   emit(r.code === 0 ? 'info' : 'warn', 'done', `exit ${r.code}`);
   return {
@@ -356,6 +379,7 @@ export async function caseRun(
     report,
     ...(reportError ? { report_error: reportError } : {}),
     ...(nav !== undefined ? { nav } : {}),
+    report_html: reportHtml,
     tail,
   };
 }
