@@ -11,6 +11,8 @@ import {
   JobEvent,
   JobEvents,
   JobReport,
+  JobReportHtml,
+  jobReportUrl,
   answerApproval,
   entityHref,
   errorText,
@@ -386,6 +388,7 @@ export default function JobView() {
               ) : (
                 <p className="text-sm text-gray-500">{terminal ? 'No test report for this job.' : 'The report appears after the test run.'}</p>
               )}
+              {meta.report_html && <HtmlReportLink jobId={id} rh={meta.report_html} caseCreate={meta.job_type === 'case_create'} />}
             </div>
           </section>
 
@@ -423,6 +426,38 @@ export default function JobView() {
       </div>
 
       {meta.job_type === 'case_create' && <JobConversationCard jobId={id} terminal={terminal} />}
+    </div>
+  );
+}
+
+/** Why a run has no HTML report, in words. */
+function htmlReportReason(reason?: string): string {
+  if (!reason) return 'No HTML report for this run.';
+  if (reason === 'disabled') return 'HTML reports are turned off on the executor.';
+  if (reason === 'no report written') return 'Playwright wrote no HTML report for this run.';
+  if (reason === 'too large') return 'The HTML report was over the size limit and was not kept.';
+  if (reason.startsWith('withheld')) return 'The HTML report was not kept: the test output contained a credential.';
+  return 'The HTML report could not be saved.';
+}
+
+/** PLAYWRIGHT_HTML_REPORT.md: opens the Playwright HTML report in a new tab, or says why there is none. */
+function HtmlReportLink({ jobId, rh, caseCreate }: { jobId: string; rh: JobReportHtml; caseCreate: boolean }) {
+  if (!rh.available) return <p className="mt-3 text-xs text-gray-500">{htmlReportReason(rh.reason)}</p>;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+      <a
+        href={jobReportUrl(jobId)}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-primary-700 hover:underline min-h-8"
+      >
+        Open Playwright report
+        <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span className="sr-only">(opens in a new tab)</span>
+      </a>
+      <span className="text-xs text-gray-500">
+        {caseCreate && rh.repair !== undefined ? `Latest run (attempt ${rh.repair + 1}). ` : ''}Kept for a limited time.
+      </span>
     </div>
   );
 }
