@@ -30,6 +30,9 @@ type RunIn struct {
 	JobID     string
 	CaseCode  string
 	RunIndex  *int
+	// ExecutorRunID is the playwright-executor run behind a case-run / case-create report
+	// (PLAYWRIGHT_HTML_REPORT.md section 14); '' for CI and upload.
+	ExecutorRunID string
 }
 
 // TimeLayout is how started_at is written: UTC with milliseconds.
@@ -62,10 +65,10 @@ func Record(ctx context.Context, d *db.DB, in RunIn, rep *caseresults.Report) (i
 	var id int64
 	err := d.WithTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `INSERT INTO pw_runs
-			(product_id, source, run_ref, job_id, case_code, run_index, started_at, duration_ms, tests, expected, unexpected, flaky, skipped, cases)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			(product_id, source, run_ref, job_id, executor_run_id, case_code, run_index, started_at, duration_ms, tests, expected, unexpected, flaky, skipped, cases)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`,
-			in.ProductID, in.Source, in.RunRef, in.JobID, in.CaseCode, idx, rep.StartedAt.UTC().Format(TimeLayout), dur,
+			in.ProductID, in.Source, in.RunRef, in.JobID, in.ExecutorRunID, in.CaseCode, idx, rep.StartedAt.UTC().Format(TimeLayout), dur,
 			rep.Tests, rep.Stats.Expected, rep.Stats.Unexpected, rep.Stats.Flaky, rep.Stats.Skipped, len(codes))
 		if err != nil {
 			return err

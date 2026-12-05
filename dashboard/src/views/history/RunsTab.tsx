@@ -1,8 +1,8 @@
 // Playwright runs: every report the QA tools received, with its duration and per-case durations.
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
-import { absoluteTime, entityHref, errorText, formatMs, isAbort } from '../knowledge/api';
+import { ChevronRight, ExternalLink } from 'lucide-react';
+import { absoluteTime, entityHref, errorText, formatMs, isAbort, jobRunReportUrl } from '../knowledge/api';
 import { jobHref } from '../knowledge/CaseAutomation';
 import { Empty, ErrorNote, Loading, Pagination, RelTime, SkeletonRows } from '../knowledge/ui';
 import { OUTCOME_CLASS, RunDetail, SOURCE_LABEL, TabProps, getRun, listRuns, plural, productLabel, useHistoryList } from './api';
@@ -167,9 +167,24 @@ export default function RunsTab({ filters, setFilter, refreshKey }: TabProps) {
                       </td>
                       <td className="px-3 py-2 max-w-[16rem]">
                         {r.job_id ? (
-                          <Link to={jobHref(r.job_id)} state={{ pid: r.product_id, code: r.case_code }} className="font-mono text-primary-700 hover:underline break-all">
-                            {r.job_id}
-                          </Link>
+                          <>
+                            <Link to={jobHref(r.job_id)} state={{ pid: r.product_id, code: r.case_code }} className="font-mono text-primary-700 hover:underline break-all">
+                              {r.job_id}
+                            </Link>
+                            {r.executor_run_id && (
+                              <a
+                                href={jobRunReportUrl(r.job_id, r.executor_run_id)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Playwright HTML report of this run (kept for a limited time)"
+                                className="mt-0.5 flex items-center gap-1 text-xs text-primary-700 hover:underline w-fit"
+                              >
+                                Report
+                                <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span className="sr-only">(opens in a new tab)</span>
+                              </a>
+                            )}
+                          </>
                         ) : (
                           <span className="font-mono text-gray-700 break-all">{r.run_ref}</span>
                         )}

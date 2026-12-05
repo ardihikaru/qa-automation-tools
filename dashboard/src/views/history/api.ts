@@ -63,6 +63,8 @@ export interface Run {
   source: 'ci' | 'upload' | 'case-run' | 'case-create' | string;
   run_ref: string;
   job_id: string;
+  /** PLAYWRIGHT_HTML_REPORT.md section 14: the executor run of a case-run / case-create report ('' otherwise). */
+  executor_run_id?: string;
   case_code: string;
   run_index: number | null;
   started_at: string;

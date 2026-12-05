@@ -756,6 +756,20 @@ export interface JobAgent {
   auto_merge?: string;
 }
 
+/** PLAYWRIGHT_HTML_REPORT.md: the Playwright HTML report of the job's (latest) executor run. */
+export interface JobReportHtml {
+  executor_run_id?: string;
+  available?: boolean;
+  bytes?: number;
+  /** Why there is none: disabled, no report written, too large, withheld: …, error. */
+  reason?: string;
+  /** case_create: the attempt the report belongs to. */
+  repair?: number;
+}
+/** Same-origin URL of a job's HTML report (GET /api/jobs/{id}/report/index.html, cookie auth). */
+export const jobReportUrl = (jobId: number | string) => `/api/jobs/${enc(String(jobId))}/report/index.html`;
+/** One executor run's HTML report (GET /api/jobs/{id}/reports/{run}/index.html): the run id is in the path so the report's relative links stay on that run. */
+export const jobRunReportUrl = (jobId: number | string, runId: string) => `/api/jobs/${enc(String(jobId))}/reports/${enc(runId)}/index.html`;
 /** Answer of GET /api/jobs/{id}/events. Everything but `events` may be missing. */
 export interface JobEvents {
   events: JobEvent[];
@@ -772,6 +786,7 @@ export interface JobEvents {
   product_id?: number;
   spec?: { path?: string; content?: string } | null;
   report?: JobReport | null;
+  report_html?: JobReportHtml | null;
   /** case_run verdict (pass|fail|skipped|none) and the skip reason; a skipped run is status completed. */
   outcome?: string;
   skip_reason?: string;

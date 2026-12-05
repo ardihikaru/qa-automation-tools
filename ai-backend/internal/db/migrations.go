@@ -1259,6 +1259,10 @@ CREATE TABLE IF NOT EXISTS config_audit (
   ip VARCHAR(64) NOT NULL DEFAULT '',
   INDEX idx_config_audit_scope (scope, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// PLAYWRIGHT_HTML_REPORT.md section 14: the playwright-executor run behind a case-run / case-create report,
+	// so the Runs tab can open that run's HTML report. '' for CI/upload reports and rows from before.
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'pw_runs' AND column_name = 'executor_run_id'
+ALTER TABLE pw_runs ADD COLUMN executor_run_id VARCHAR(64) NOT NULL DEFAULT '' AFTER job_id;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

@@ -25,6 +25,8 @@ export interface ExecutorConfig {
    * own BRAIN_TOWN_URL (see playwright-executor/README.md); a named instance never uses the default's.
    */
   brainTownFor?: (instance: string) => BrainTownConfig;
+  /** case_run: the Playwright HTML report (docs/designs/PLAYWRIGHT_HTML_REPORT.md); absent = off. */
+  report?: ReportConfig;
 }
 
 export const INSTANCE_NAME = /^[a-z][a-z0-9_-]{0,31}$/i;
@@ -47,6 +49,7 @@ export function parseExtraToken(entry: string): { instance: string; token: strin
 
 import { BRAIN_TOWN_REPORTER_PATH, BrainTownConfig, loadBrainTownConfig } from './brainTownReporter';
 import { resolveNavReporter } from './navReporter';
+import { ReportConfig } from './reports';
 
 type Env = Record<string, string | undefined>;
 
@@ -106,5 +109,12 @@ export function loadConfig(env: Env = process.env): ExecutorConfig {
     navReporter: resolveNavReporter(env),
     tokenInstances,
     brainTownFor,
+    report: {
+      enabled: env.EXECUTOR_HTML_REPORT !== '0',
+      dir: env.EXECUTOR_REPORT_DIR || `${env.HOME ?? '/home/qa'}/.local/share/playwright-executor/reports`,
+      retentionDays: int(env, 'EXECUTOR_REPORT_RETENTION_DAYS', 7, 1, 365),
+      maxBytes: int(env, 'EXECUTOR_REPORT_MAX_MB', 100, 1, 4096) * 1048576,
+      totalBytes: int(env, 'EXECUTOR_REPORT_TOTAL_MB', 3072, 10, 1_048_576) * 1048576,
+    },
   };
 }

@@ -4,6 +4,7 @@
  *   GET  /health        public: status, queue, Chromium, cgroup memory
  *   POST /v1/runs       bearer: enqueue {job_id, type, params}  -> 202 {id, status}
  *   GET  /v1/runs/:id   bearer: run status/result; ?since=n returns only events with n > since
+ *   GET  /v1/runs/:id/report/<path>  bearer: a file of the run's Playwright HTML report (Range supported)
  *
  * The executor never calls ai-backend or any LLM: the backend submits runs and
  * polls for results.
@@ -19,6 +20,7 @@ import { caseCheck } from './runs/caseCheck';
 import { caseRun } from './runs/caseRun';
 import { CaseCheckParams, CaseRunParams, RunRecord } from './types';
 import { parseRunRequest } from './validate';
+import { contentTypeFor, reportStoreStats, resolveReportFile, sweepReports } from './reports';
 
 const MAX_BODY = 64 * 1024;
 
@@ -48,10 +50,11 @@ function cgroupMemory(): { current_mb?: number; max_mb?: number; peak_mb?: numbe
 
 function makeHandler(cfg: ExecutorConfig) {
   // Both run types drive child processes in the repo pool, not an executor-owned browser.
+  // case_run also keeps its Playwright HTML report (PLAYWRIGHT_HTML_REPORT.md).
   return (run: RunRecord, signal: AbortSignal, emit: EmitEvent) =>
     run.type === 'case_check'
       ? caseCheck({ cfg, signal, runId: run.id, emit }, run.params as CaseCheckParams)
-      : caseRun({ cfg, signal, runId: run.id, emit, instance: run.instance ?? '' }, run.params as CaseRunParams);
+      : caseRun({ cfg, signal, runId: run.id, emit, instance: run.instance ?? '', onReport: (r) => (run.report_html = r) }, run.params as CaseRunParams);
 }
 
 /** The run as GET /v1/runs/:id returns it: never the runner env values (CONFIGURATION_AND_SECRETS.md 7.2). */
@@ -106,6 +109,7 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
           chromium: chromiumInstalled ? 'installed' : 'missing',
           memory: cgroupMemory(),
           rss_mb: Math.round(process.memoryUsage().rss / 1048576),
+          ...(cfg.report?.enabled ? { report_store: reportStoreStats(cfg.report) } : {}),
         });
       }
 
@@ -129,6 +133,19 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
         return send(res, 202, { id: run.id, status: run.status, job_id: run.job_id });
       }
 
+      const rep = /^\/v1\/runs\/([A-Za-z0-9-]+)\/report\/(.+)$/.exec(url.pathname);
+      if (rep && (req.method === 'GET' || req.method === 'HEAD')) {
+        let rel: string;
+        try {
+          rel = decodeURIComponent(rep[2]);
+        } catch {
+          return send(res, 404, { error: 'not found' });
+        }
+        const file = cfg.report ? resolveReportFile(cfg.report, rep[1], rel, instance) : null;
+        if (!file) return send(res, 404, { error: 'report file not found' });
+        return serveFile(req, res, file);
+      }
+
       const m = /^\/v1\/runs\/([A-Za-z0-9-]+)$/.exec(url.pathname);
       if (m && req.method === 'GET') {
         const sinceRaw = url.searchParams.get('since');
@@ -148,6 +165,45 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
   });
 }
 
+/** Streams one report file, honouring a single `bytes=a-b` Range (videos seek with it). */
+export function serveFile(req: http.IncomingMessage, res: http.ServerResponse, file: string): void {
+  const size = fs.statSync(file).size;
+  const headers: http.OutgoingHttpHeaders = {
+    'Content-Type': contentTypeFor(file),
+    'Accept-Ranges': 'bytes',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, max-age=300',
+  };
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const range = req.headers.range;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (m && (m[1] !== '' || m[2] !== '')) {
+      if (m[1] === '') {
+        start = Math.max(0, size - Number(m[2]));
+      } else {
+        start = Number(m[1]);
+        if (m[2] !== '') end = Math.min(end, Number(m[2]));
+      }
+      if (start > end || start >= size) {
+        res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+        return void res.end();
+      }
+      status = 206;
+      headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    }
+  }
+  headers['Content-Length'] = size === 0 ? 0 : end - start + 1;
+  res.writeHead(status, headers);
+  if (req.method === 'HEAD' || size === 0) return void res.end();
+  const stream = fs.createReadStream(file, { start, end });
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
 async function main(): Promise<void> {
   const cfg = loadConfig();
   const queue = new RunQueue(makeHandler(cfg), {
@@ -157,6 +213,20 @@ async function main(): Promise<void> {
     log,
   });
   const server = createServer(cfg, queue);
+  // PLAYWRIGHT_HTML_REPORT.md: retention and total cap, at start and every hour.
+  if (cfg.report?.enabled) {
+    const report = cfg.report;
+    const sweep = () => {
+      try {
+        const n = sweepReports(report);
+        if (n > 0) log('reports swept', { deleted: n });
+      } catch (err) {
+        log('report sweep failed', { error: (err as Error).message });
+      }
+    };
+    sweep();
+    setInterval(sweep, 3_600_000).unref();
+  }
   server.listen(cfg.port, cfg.bind, () =>
     log('listening', {
       bind: cfg.bind,
