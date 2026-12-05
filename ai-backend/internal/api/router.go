@@ -207,6 +207,18 @@ func (r *Router) handleJobs(w http.ResponseWriter, req *http.Request) {
 	}
 
 	jobID := strings.TrimPrefix(req.URL.Path, "/api/jobs/")
+	// PLAYWRIGHT_HTML_REPORT.md: /api/jobs/{id}/report/{path...}.
+	if id, rest, ok := strings.Cut(jobID, "/"); ok && id != "" && strings.HasPrefix(rest, "report/") {
+		r.handleJobReport(w, req, id, "", strings.TrimPrefix(rest, "report/"))
+		return
+	}
+	// /api/jobs/{id}/reports/{executor run}/{path...}: one executor run of the job (the Runs tab).
+	if id, rest, ok := strings.Cut(jobID, "/"); ok && id != "" && strings.HasPrefix(rest, "reports/") {
+		if run, p, ok := strings.Cut(strings.TrimPrefix(rest, "reports/"), "/"); ok && run != "" {
+			r.handleJobReport(w, req, id, run, p)
+			return
+		}
+	}
 	// /api/jobs/{id}/events and /api/jobs/{id}/approval (CASE_AUTOMATION.md).
 	if id, sub, ok := strings.Cut(jobID, "/"); ok && id != "" && !strings.Contains(sub, "/") {
 		r.handleJobSub(w, req, id, sub)

@@ -150,6 +150,10 @@ func (r *Router) runExecutorJob(id, jobType string, payload map[string]interface
 		result = map[string]interface{}{}
 	}
 	result["executor_run_id"] = final.ID
+	// PLAYWRIGHT_HTML_REPORT.md: the report status is on the run record too, so a failed run has it.
+	if _, ok := result["report_html"]; !ok && final.ReportHTML != nil {
+		result["report_html"] = final.ReportHTML
+	}
 	if final.Status == executor.StatusFailed {
 		r.updateJob(id, func(j *jobRecord) { j.Result = result })
 		fail(fmt.Errorf("playwright-executor: %s", final.Error))

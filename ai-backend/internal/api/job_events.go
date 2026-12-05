@@ -191,6 +191,9 @@ func (r *Router) handleJobEvents(w http.ResponseWriter, req *http.Request, jobID
 		}
 		out["agent"] = agent
 	}
+	if rh := jobReportHTML(job); rh != nil {
+		out["report_html"] = rh
+	}
 	if vd, ok := job.Result["verdict"].(map[string]interface{}); ok {
 		if res, _ := vd["result"].(string); res != "" {
 			out["outcome"] = res

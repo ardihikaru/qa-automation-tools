@@ -55,6 +55,7 @@ func TestGuardedMigrationsAreKnown(t *testing.T) {
 		"ALTER TABLE kb_stories ADD COLUMN description",          // KNOWLEDGE_AUTHORING.md
 		"CREATE TABLE IF NOT EXISTS config_values",               // CONFIGURATION_AND_SECRETS.md
 		"CREATE TABLE IF NOT EXISTS config_audit",                // CONFIGURATION_AND_SECRETS.md
+		"ALTER TABLE pw_runs ADD COLUMN executor_run_id",         // PLAYWRIGHT_HTML_REPORT.md section 14
 	}
 	var got []string
 	for _, m := range migrations {

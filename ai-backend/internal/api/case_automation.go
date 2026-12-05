@@ -525,7 +525,8 @@ func (r *Router) finishCaseRun(ctx context.Context, jobID string, payload, resul
 		return errors.New(v.Message)
 	}
 	// RUN_HISTORY.md: every report is logged, skipped cases and a report without this case included.
-	r.recordRun(ctx, runhistory.RunIn{ProductID: pid, Source: runhistory.SourceCaseRun, RunRef: jobID, JobID: jobID, CaseCode: code}, v.Report)
+	execRunID, _ := result["executor_run_id"].(string)
+	r.recordRun(ctx, runhistory.RunIn{ProductID: pid, Source: runhistory.SourceCaseRun, RunRef: jobID, JobID: jobID, CaseCode: code, ExecutorRunID: execRunID}, v.Report)
 	if _, ok := v.Report.Results[code]; !ok {
 		r.addJobEvent(jobID, "error", caseauto.StepDone, v.Message)
 		return errors.New(v.Message)
@@ -1030,6 +1031,14 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 	if err != nil {
 		return caseauto.RunResult{}, err
 	}
+	// PLAYWRIGHT_HTML_REPORT.md: the job page opens the report of the latest attempt.
+	if final.ReportHTML != nil {
+		rh := map[string]interface{}{"executor_run_id": final.ID, "repair": req.Repair}
+		for k, v := range final.ReportHTML {
+			rh[k] = v
+		}
+		e.r.setJobPayload(e.jobID, "report_html", rh)
+	}
 	if final.Status == executor.StatusFailed {
 		return caseauto.RunResult{}, fmt.Errorf("playwright-executor: %s", final.Error)
 	}
@@ -1039,7 +1048,7 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 	v := caseauto.VerdictFromResult(final.Result, req.CaseCode, req.SpecPath, time.Now().UTC())
 	if v.Report != nil {
 		idx := req.Repair
-		e.r.recordRun(ctx, runhistory.RunIn{ProductID: e.pid, Source: runhistory.SourceCaseCreate, RunRef: e.jobID, JobID: e.jobID, CaseCode: req.CaseCode, RunIndex: &idx}, v.Report)
+		e.r.recordRun(ctx, runhistory.RunIn{ProductID: e.pid, Source: runhistory.SourceCaseCreate, RunRef: e.jobID, JobID: e.jobID, CaseCode: req.CaseCode, RunIndex: &idx, ExecutorRunID: final.ID}, v.Report)
 	}
 	tail, _ := final.Result["tail"].(string)
 	return caseauto.RunResult{Pass: v.Pass, Message: v.Message, Tail: tail, Passed: v.Passed, Failed: v.Failed, Skipped: v.Skipped, Report: final.Result}, nil

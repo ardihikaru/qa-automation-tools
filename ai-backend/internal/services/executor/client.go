@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ type Run struct {
 	StartedAt   string                 `json:"started_at,omitempty"`
 	CompletedAt string                 `json:"completed_at,omitempty"`
 	DurationMs  int64                  `json:"duration_ms,omitempty"`
+	// ReportHTML is the run's Playwright HTML report status {available, bytes?, reason?}
+	// (PLAYWRIGHT_HTML_REPORT.md), also set for a failed run; nil from an older executor.
+	ReportHTML map[string]interface{} `json:"report_html,omitempty"`
 	// Events holds only the events newer than the `since` the request carried (an old executor
 	// sends none).
 	Events []Event `json:"events,omitempty"`
@@ -82,6 +86,9 @@ type SubmitRequest struct {
 type Client struct {
 	cfg  Config
 	http *http.Client
+	// files streams report files: no overall timeout (a video may take longer than cfg.Timeout),
+	// only a deadline for the response headers; the caller's context ends the transfer.
+	files *http.Client
 
 	healthMu     sync.Mutex
 	healthAt     time.Time
@@ -97,7 +104,32 @@ func New(cfg Config) *Client {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 15 * time.Second
 	}
-	return &Client{cfg: cfg, http: &http.Client{Timeout: cfg.Timeout}}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = cfg.Timeout
+	return &Client{cfg: cfg, http: &http.Client{Timeout: cfg.Timeout}, files: &http.Client{Transport: tr}}
+}
+
+// ReportFile opens GET (or HEAD) /v1/runs/{runID}/report/{path} on the executor and returns the
+// response as is (any status); the caller must close its body. path is slash-separated and is
+// escaped here segment by segment. rangeHeader, when not empty, is sent as Range.
+func (c *Client) ReportFile(ctx context.Context, method, runID, path, rangeHeader string) (*http.Response, error) {
+	segs := strings.Split(path, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.cfg.URL+"/v1/runs/"+url.PathEscape(runID)+"/report/"+strings.Join(segs, "/"), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	resp, err := c.files.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("playwright-executor report %s: %w", runID, err)
+	}
+	return resp, nil
 }
 
 // Submit enqueues a run and returns it (status "queued").
