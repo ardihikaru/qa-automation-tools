@@ -15,6 +15,8 @@ type PRState struct {
 	State       string // OPEN | CLOSED | MERGED
 	MergedAt    string // RFC 3339, "" unless merged
 	MergeCommit string // 40-hex sha, "" unless merged
+	IsDraft     bool
+	HeadRef     string // the pull request's head branch
 }
 
 var (
@@ -23,7 +25,7 @@ var (
 	labelRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,49}$`)
 )
 
-// PRStatus runs `gh pr view <url> --json state,mergedAt,mergeCommit` in the clone at rootDir.
+// PRStatus runs `gh pr view <url> --json state,mergedAt,mergeCommit,isDraft,headRefName` in the clone at rootDir.
 // Read-only: no write guard is needed. The URL must be a plain GitHub pull request URL.
 func (p *Pool) PRStatus(ctx context.Context, rootDir, prURL string) (PRState, error) {
 	var st PRState
@@ -34,7 +36,7 @@ func (p *Pool) PRStatus(ctx context.Context, rootDir, prURL string) (PRState, er
 	if err != nil {
 		return st, err
 	}
-	out, err := run(ctx, abs, []string{abs}, 30*time.Second, "gh", "pr", "view", prURL, "--json", "state,mergedAt,mergeCommit")
+	out, err := run(ctx, abs, []string{abs}, 30*time.Second, "gh", "pr", "view", prURL, "--json", "state,mergedAt,mergeCommit,isDraft,headRefName")
 	if err != nil {
 		return st, err
 	}
@@ -44,6 +46,8 @@ func (p *Pool) PRStatus(ctx context.Context, rootDir, prURL string) (PRState, er
 		MergeCommit *struct {
 			Oid string `json:"oid"`
 		} `json:"mergeCommit"`
+		IsDraft     bool   `json:"isDraft"`
+		HeadRefName string `json:"headRefName"`
 	}
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		return st, fmt.Errorf("gh pr view: unexpected output")
@@ -54,6 +58,8 @@ func (p *Pool) PRStatus(ctx context.Context, rootDir, prURL string) (PRState, er
 		return st, fmt.Errorf("gh pr view: unknown state %q", raw.State)
 	}
 	st.State = raw.State
+	st.IsDraft = raw.IsDraft
+	st.HeadRef = raw.HeadRefName
 	if raw.State == "MERGED" {
 		st.MergedAt = raw.MergedAt
 		if raw.MergeCommit != nil && shaHexRe.MatchString(raw.MergeCommit.Oid) {
@@ -78,3 +84,6 @@ func (p *Pool) LabelPR(ctx context.Context, wt, prURL, label string) error {
 	_, err := run(ctx, wt, []string{wt}, 30*time.Second, "gh", "pr", "edit", prURL, "--add-label", label)
 	return err
 }
+
+// IsPullRequestURL reports whether u is a plain GitHub pull request URL.
+func IsPullRequestURL(u string) bool { return prURLExactRe.MatchString(u) }

@@ -387,8 +387,9 @@ func (m *Machine) runV2(ctx context.Context, job Job) (*Outcome, error) {
 		return nil, m.fail(ctx, job, StepPrepare, "could not prepare the worktree: %v", err)
 	}
 	v.ws, v.proj = ws, v.repo.ProjectDir(ws)
-	if m.AutoPR {
-		m.cp = &checkpointer{ws: ws}
+	m.startCheckpoints(ctx, job, ws)
+	if err := v.adoptBranchFiles(ctx); err != nil {
+		return nil, err
 	}
 	if hr, ok := m.Repo.(HeadReader); ok {
 		if sha, err := hr.HeadSHA(ctx, ws); err == nil && shaRe.MatchString(sha) {
@@ -432,7 +433,10 @@ func (m *Machine) resumeV2(ctx context.Context, job Job) (*Outcome, error) {
 	}
 	v.ws, v.proj = ws, v.repo.ProjectDir(ws)
 	if m.AutoPR {
-		m.cp = &checkpointer{ws: ws}
+		m.cp = &checkpointer{ws: ws, prURL: job.ReusePRURL, draft: job.ReusePRURL != ""}
+	}
+	if err := v.adoptBranchFiles(ctx); err != nil {
+		return nil, err
 	}
 	v.baseSHA = st.BaseSHA
 	v.epicFile = st.EpicFile
@@ -2054,4 +2058,31 @@ func (v *v2) publish(ctx context.Context, ap *Approval) (*Outcome, error) {
 	v.set(ctx, "auto_merge", AutoMergeRefusedMultiFile)
 	v.ev(ctx, "warn", StepDone, "auto-merge not enabled (multi-file); a person merges the pull request")
 	return &Outcome{PRURL: url, SpecPath: spec, Repairs: v.runs - 1}, nil
+}
+
+// adoptBranchFiles: a job that continues an earlier job's open pull request (CASE_AUTO_PR.md
+// §3.1) starts on that branch, so the files it added (the earlier spec, page objects...) are on
+// disk. They count as created by this job, not as files that existed at prepare: the spec role may
+// rewrite them and no lint baseline is taken for them. A listing error only warns.
+func (v *v2) adoptBranchFiles(ctx context.Context) error {
+	if v.job.ReusePRURL == "" {
+		return nil
+	}
+	bf, ok := v.m.Repo.(BranchFiler)
+	if !ok {
+		return nil
+	}
+	files, err := bf.BranchAddedFiles(ctx, v.ws)
+	if err != nil {
+		v.ev(ctx, "warn", StepPrepare, "could not list the files of the reused branch: "+Clip(v.m.Redact.Redact(err.Error()), 300))
+		return nil
+	}
+	for _, f := range files {
+		v.orig[f] = origEntry{}
+		v.created[f] = true
+	}
+	if len(files) > 0 {
+		v.ev(ctx, "info", StepPrepare, fmt.Sprintf("the reused branch already adds %d file(s); this job may rewrite them", len(files)))
+	}
+	return nil
 }
