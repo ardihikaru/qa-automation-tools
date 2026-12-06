@@ -33,6 +33,13 @@ func TestHealthEndpointNoDB(t *testing.T) {
 		t.Errorf("Expected status 'ok', got '%v'", response["status"])
 	}
 
+	// Build identity is always present ("unknown" when the binary was not stamped).
+	for _, key := range []string{"commit", "built_at"} {
+		if v, _ := response[key].(string); v == "" {
+			t.Errorf("Expected non-empty %q, got %v", key, response[key])
+		}
+	}
+
 	if response["database"] != "disconnected" {
 		t.Errorf("Expected database 'disconnected', got '%v'", response["database"])
 	}

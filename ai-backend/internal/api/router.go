@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qa-automation/ai-backend/internal/buildinfo"
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/models"
 	"github.com/qa-automation/ai-backend/internal/services/ai"
@@ -706,10 +707,17 @@ func (r *Router) serveHealth(w http.ResponseWriter) {
 	if r.executor != nil {
 		executorStatus = r.executor.Health(context.Background())
 	}
+	build := buildinfo.Get()
+	commit := build.Commit
+	if build.Dirty {
+		commit += "-dirty"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"status":      "ok",
+		"commit":      commit,
+		"built_at":    build.BuiltAt,
 		"database":    dbStatus,
 		"ai_provider": aiProvider,
 		"ai_upstream": aiUpstream,

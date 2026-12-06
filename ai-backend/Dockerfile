@@ -13,8 +13,14 @@ RUN go mod download
 # Copy source code
 COPY . .
 
+# Build identity, reported by /health (deploy.sh passes these; .git is not in the build context).
+ARG GIT_SHA=""
+ARG BUILD_TIME=""
+
 # Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o server ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo \
+    -ldflags "-X github.com/qa-automation/ai-backend/internal/buildinfo.commit=${GIT_SHA} -X github.com/qa-automation/ai-backend/internal/buildinfo.builtAt=${BUILD_TIME}" \
+    -o server ./cmd/server
 
 # Runtime stage
 FROM alpine:3.19

@@ -61,6 +61,7 @@ QATOOL_INSTANCE=personal deploy/qa-tool/deploy.sh   # uses .env.personal
 ## Verification
 - Deploy: `ssh app-host '~/devel/projects/qa-automation-tools/deploy/qa-tool/deploy.sh'`
 - Health from WG: `curl -s http://10.8.0.9:8140/health` should show `database: connected`, `ai_provider: ai-manager`, `ai_upstream: claude-v3`, `ai: ok`, `executor: ok`.
+- **Which commit is live:** `curl -s https://qa-tool.mfardiansyah.id/health` → `commit` (and `built_at`); the dashboard sidebar shows `UI <sha>` / `API <sha>` (amber API sha = the two images differ). `deploy.sh` exports `GIT_SHA` (short HEAD, `-dirty` if `ai-backend/` or `dashboard/` has uncommitted tracked changes) and `BUILD_TIME` as compose build args, and its health gate waits until `/health` reports that `GIT_SHA`. A bare `docker compose up --build` without them shows `unknown`.
 - Public: `curl -sI https://qa-tool.mfardiansyah.id` returns `200`. `/api/auth/me` returns `401` until you log in.
 - AI round trip on app-host: `docker compose -f deploy/qa-tool/docker-compose.prod.yml exec backend wget -qO- localhost:8080/health`
 - Logs: `docker compose -f deploy/qa-tool/docker-compose.prod.yml logs -f backend`

@@ -12,6 +12,11 @@ RUN npm ci
 # Copy source
 COPY . .
 
+# Build identity, shown in the sidebar (deploy.sh passes these; .git is not in the build context).
+ARG GIT_SHA=""
+ARG BUILD_TIME=""
+ENV VITE_GIT_SHA=${GIT_SHA} VITE_BUILD_TIME=${BUILD_TIME}
+
 # Build the app
 RUN npm run build
 

@@ -14,6 +14,10 @@ services:
   backend:
     build:
       context: ../../ai-backend
+      args:
+        # Exported by deploy.sh; empty (shown as "unknown") on a bare `compose up --build`.
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     image: qa-automation/backend:${QATOOL_IMAGE_TAG:-latest}
     # One instance per env file; deploy.sh sets these for QATOOL_INSTANCE=<name> (see README).
     env_file: ${QATOOL_ENV_FILE:-.env.prod}
@@ -42,6 +46,8 @@ services:
       context: ../../dashboard
       args:
         NGINX_CONF: nginx.conf.example
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     image: qa-automation/dashboard:${QATOOL_IMAGE_TAG:-latest}
     depends_on:
       backend:
