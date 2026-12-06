@@ -81,6 +81,11 @@ type Job struct {
 	// AutomationRepo the name of its automation repo (v2: Manifest.Check).
 	ProductRepos   []string
 	AutomationRepo string
+
+	// ReusePRURL is the still-open pull request of an earlier job of this case whose branch
+	// (Branch) this job continues (CASE_AUTO_PR.md §3.1): no new draft is opened; checkpoints
+	// are pushed onto it and publish updates it. "" = a fresh branch and pull request.
+	ReusePRURL string
 }
 
 // Workspace identifies the prepared worktree to the adapters.
@@ -332,9 +337,7 @@ func (m *Machine) Run(ctx context.Context, job Job) (*Outcome, error) {
 		return nil, m.fail(ctx, job, StepPrepare, "could not prepare the worktree: %v", err)
 	}
 	r := &run{job: job, ws: ws}
-	if m.AutoPR {
-		m.cp = &checkpointer{ws: ws}
-	}
+	m.startCheckpoints(ctx, job, ws)
 	if err := m.initialConvo(ctx, r); err != nil {
 		return nil, err
 	}
@@ -363,7 +366,7 @@ func (m *Machine) Resume(ctx context.Context, job Job) (*Outcome, error) {
 	}
 	r := &run{job: job, ws: ws, file: GeneratedFile{Path: job.SpecPath, Content: string(data)}, result: RunResult{Pass: true, Message: "passed before the restart"}}
 	if m.AutoPR {
-		m.cp = &checkpointer{ws: ws}
+		m.cp = &checkpointer{ws: ws, prURL: job.ReusePRURL, draft: job.ReusePRURL != ""}
 	}
 	m.ev(ctx, job, "info", StepApproval, "resuming after a backend restart")
 	return m.finish(ctx, r)

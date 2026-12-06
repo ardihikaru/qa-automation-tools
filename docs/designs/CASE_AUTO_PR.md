@@ -22,6 +22,17 @@ Every `case_create` job (v1 and v2) wrote its files into a local worktree only, 
 
 The case's branch was `qa-auto/<code>`. A failed job now leaves that branch pushed, so the next job's (non-forced) push would be rejected. A create job's branch is therefore `qa-auto/<code>-<UTC yyyymmddhhmmss>` (`repopool.AutoJobBranch`), chosen at enqueue and stored in `payload.branch`; `caseJobFor` reads it back (`jobBranch`), falling back to `qa-auto/<code>` for a job enqueued before this change so its worktree is found on resume. `activeCaseJob` still allows one active job per case.
 
+### 3.1 Continuing a still-open pull request (amendment, 2026-12-06)
+
+Requested by the product owner: "ketika sudah bikin automation (create-automation) otomatis buat worktree dan otomatis PR, harusnya kalau sudah pernah dilakukan tidak perlu buat worktree lagi dan PR lagi (kalau masih ada)". One branch per job left one draft PR per attempt of the same case.
+
+* When a new (not resumed) `case_create` job starts, `adoptOpenPR` (`internal/api/case_automation.go`) looks at the last five earlier `case_create` jobs of the same product and case. A candidate has a `qa-auto/<code>` branch and a PR URL (`payload.pr_url`, else `payload.draft_pr_url`). The newest one whose PR is **OPEN** (`gh pr view`, `PRStatus`) and whose head branch equals the recorded branch wins: its branch replaces the fresh one in `payload.branch`, and its URL goes to `payload.reuse_pr_url` (`Job.ReusePRURL`; a resumed job reads it back).
+* Prepare then uses `repopool.ContinueWorktree`: the worktree starts at `origin/<branch>` (so the checkpoint push is a fast-forward, never forced), and an existing worktree that is still on that branch is kept (reset to `origin/<branch>`, untracked files cleaned) instead of being created again.
+* No new draft: the checkpointer starts with the reused PR; every checkpoint is pushed onto it, `publish` edits its title and body and marks it ready (a no-op when it already is), and a failure comments on it.
+* v2: the files the branch already adds over the default branch (`BranchAddedFiles`) count as created by this job, so the spec role may rewrite the earlier job's spec.
+* A merged or closed PR, a GitLab automation repo (`PRStatus` is GitHub-only) or any lookup error keeps the fresh `qa-auto/<code>-<timestamp>` branch and opens a new draft, as before. `activeCaseJob` still allows one active job per case, so two jobs never share the branch.
+* Limit: files of the earlier job that the new job does not write again stay on the branch (for example an earlier spec under a different file name). Reviewers see them in the PR.
+
 ## 4. Resume and migration
 
 * Orphan rule unchanged: a job with a `push`/`pr` event is not re-run (now true from the first checkpoint); the job fails with "check the automation repo, then start a new job", and its draft PR shows what it pushed.
@@ -29,7 +40,7 @@ The case's branch was `qa-auto/<code>`. A failed job now leaves that branch push
 
 ## 5. Target files
 
-`ai-backend/internal/services/caseauto/{checkpoint.go,machine.go,machine_v2.go,answer_source.go,auto_pr_test.go,README.md}`, `ai-backend/internal/services/repopool/{worktree.go,auto_pr_test.go,README.md}`, `ai-backend/internal/api/{case_automation.go,case_auto_pr_test.go}`, `docs/designs/{CASE_AUTO_PR.md,CASE_AUTOMATION.md,SITEMAP.md}`.
+`ai-backend/internal/services/caseauto/{checkpoint.go,machine.go,machine_v2.go,answer_source.go,auto_pr_test.go,README.md}`, `ai-backend/internal/services/repopool/{worktree.go,prstatus.go,auto_pr_test.go,worktree_test.go,README.md}`, `ai-backend/internal/services/caseauto/reuse_pr_test.go`, `ai-backend/internal/api/{case_automation.go,case_auto_pr_test.go}`, `docs/designs/{CASE_AUTO_PR.md,CASE_AUTOMATION.md,SITEMAP.md}`.
 
 ## 6. Out of scope
 

@@ -31,6 +31,30 @@ type checkpointer struct {
 	pushed bool
 }
 
+// BranchFiler is optional on RepoOps: the files (project-relative) the job's branch already adds
+// over the default branch. Only a job that continues an earlier job's open pull request asks.
+type BranchFiler interface {
+	BranchAddedFiles(ctx context.Context, ws Workspace) ([]string, error)
+}
+
+// startCheckpoints sets up the checkpoint state of a new job run. A job that continues an earlier
+// job's open pull request (Job.ReusePRURL, CASE_AUTO_PR.md §3.1) starts with that pull request:
+// the first checkpoint pushes onto it instead of opening a draft, and publish edits it and marks
+// it ready (draft is set so finalPR always refreshes its title and body; marking an already-ready
+// pull request ready is a no-op).
+func (m *Machine) startCheckpoints(ctx context.Context, job Job, ws Workspace) {
+	if !m.AutoPR {
+		return
+	}
+	m.cp = &checkpointer{ws: ws}
+	if job.ReusePRURL == "" {
+		return
+	}
+	m.cp.prURL, m.cp.draft = job.ReusePRURL, true
+	m.setPayload(ctx, job, "draft_pr_url", job.ReusePRURL)
+	m.ev(ctx, job, "info", StepPR, "continuing the open pull request of an earlier job: "+job.ReusePRURL+" (branch "+job.Branch+")")
+}
+
 // fingerprint hashes the paths and current content of rels; a file that cannot be read counts as
 // absent.
 func (m *Machine) fingerprint(ws Workspace, rels []string) string {

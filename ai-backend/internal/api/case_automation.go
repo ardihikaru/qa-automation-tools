@@ -692,6 +692,9 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 		}
 	}
 	job.UpdateNote, _ = payload["update_note"].(string)
+	if u, _ := payload["reuse_pr_url"].(string); repopool.IsPullRequestURL(u) {
+		job.ReusePRURL = u // CASE_AUTO_PR.md §3.1 (a resumed job keeps the pull request it continued)
+	}
 	// CASE_AUTOMATION_AGENT.md: a job enqueued before the field existed has none and runs v1.
 	if intFrom(payload["agent_version"]) == caseauto.AgentVersion2 && job.UpdateNote == "" {
 		job.AgentVersion = caseauto.AgentVersion2
@@ -775,6 +778,9 @@ func (r *Router) runCaseCreate(id string, payload map[string]interface{}, resume
 		fail(err, caseauto.StepPrepare)
 		return
 	}
+	if !resume {
+		r.adoptOpenPR(ctx, d, id, &job, repo)
+	}
 	m := r.newMachine(d, id, job.ProductID, repo)
 	var out *caseauto.Outcome
 	if resume {
@@ -788,6 +794,61 @@ func (r *Router) runCaseCreate(id string, payload map[string]interface{}, resume
 	}
 	r.finishJob(id, jobStatusCompleted, "", map[string]interface{}{"pr_url": out.PRURL, "spec_path": out.SpecPath, "repairs": out.Repairs})
 	log.Printf("job %s (case_create) completed: PR opened", id)
+}
+
+// prStatusOf is the pool's PRStatus; tests replace it to answer without gh.
+var prStatusOf = func(r *Router, ctx context.Context, rootDir, prURL string) (repopool.PRState, error) {
+	return r.repoPool.PRStatus(ctx, rootDir, prURL)
+}
+
+// adoptOpenPR (CASE_AUTO_PR.md §3.1): when an earlier case_create job of the same case left a
+// pull request that is still open, this job continues it: its branch becomes the job's branch
+// (the worktree starts at origin/<branch>, or is kept when it is still there) and no new pull
+// request is opened. The newest open one of the last five jobs wins; a merged or closed pull
+// request, a GitLab repo or any lookup error keeps the fresh branch chosen at enqueue.
+func (r *Router) adoptOpenPR(ctx context.Context, d *db.DB, jobID string, job *caseauto.Job, repo *automationRepo) {
+	if repo == nil || !repopool.IsGitHub(repo.RepoURL) {
+		return
+	}
+	code := job.Case.Code
+	rows, err := d.Query(ctx, `SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branch')), ''),
+		COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.pr_url')), ''), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.draft_pr_url')), ''), '')
+		FROM job_runs WHERE type = 'case_create' AND id <> ?
+		AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.case_code')) = ? AND CAST(JSON_EXTRACT(payload, '$.product_id') AS UNSIGNED) = ?
+		ORDER BY created_at DESC LIMIT 5`, jobID, code, job.ProductID)
+	if err != nil {
+		log.Printf("job %s: earlier pull requests: %v", jobID, err)
+		return
+	}
+	type cand struct{ branch, url string }
+	var cands []cand
+	for rows.Next() {
+		var c cand
+		if rows.Scan(&c.branch, &c.url) == nil {
+			cands = append(cands, c)
+		}
+	}
+	rows.Close()
+	seen := map[string]bool{}
+	for _, c := range cands {
+		if c.url == "" || seen[c.url] || !repopool.IsPullRequestURL(c.url) ||
+			!strings.HasPrefix(c.branch, repopool.AutoBranch(code)) || repopool.ValidateBranch(c.branch) != nil {
+			continue
+		}
+		seen[c.url] = true
+		st, err := prStatusOf(r, ctx, repo.RootDir, c.url)
+		if err != nil {
+			log.Printf("job %s: status of %s: %v", jobID, c.url, err)
+			continue
+		}
+		if st.State != "OPEN" || st.HeadRef != c.branch {
+			continue
+		}
+		job.Branch, job.ReusePRURL = c.branch, c.url
+		r.setJobPayload(jobID, "branch", c.branch)
+		r.setJobPayload(jobID, "reuse_pr_url", c.url)
+		return
+	}
 }
 
 // ResumeCaseApprovals restarts the approval wait of case_create jobs whose approval was open
@@ -831,7 +892,11 @@ func (p *poolRepo) Prepare(ctx context.Context, job caseauto.Job) (caseauto.Work
 	if err := pool.FetchOrigin(ctx, p.repo.RootDir); err != nil {
 		return caseauto.Workspace{}, err
 	}
-	wt, err := pool.AddWorktree(ctx, p.repo.RootDir, job.Branch, job.DefaultBranch)
+	add := pool.AddWorktree
+	if job.ReusePRURL != "" {
+		add = pool.ContinueWorktree // CASE_AUTO_PR.md §3.1: the branch of the open pull request
+	}
+	wt, err := add(ctx, p.repo.RootDir, job.Branch, job.DefaultBranch)
 	if err != nil {
 		return caseauto.Workspace{}, err
 	}
@@ -1009,6 +1074,23 @@ func (p *poolRepo) CommentPR(ctx context.Context, ws caseauto.Workspace, prURL, 
 		return err
 	}
 	return p.r.repoPool.CommentPR(ctx, ws.Dir, prURL, body)
+}
+
+// BranchAddedFiles implements caseauto.BranchFiler: the files the job's branch adds over the
+// default branch, relative to the automation project (sub_dir) like every machine path.
+func (p *poolRepo) BranchAddedFiles(ctx context.Context, ws caseauto.Workspace) ([]string, error) {
+	files, err := p.r.repoPool.BranchAddedFiles(ctx, ws.Dir, ws.Base)
+	if err != nil || p.repo.SubDir == "" {
+		return files, err
+	}
+	prefix := strings.Trim(p.repo.SubDir, "/") + "/"
+	out := []string{}
+	for _, f := range files {
+		if rel, ok := strings.CutPrefix(f, prefix); ok {
+			out = append(out, rel)
+		}
+	}
+	return out, nil
 }
 
 // jobBranch is the branch a case_create job recorded at enqueue (payload.branch), or the case's

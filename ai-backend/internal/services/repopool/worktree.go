@@ -87,6 +87,19 @@ func (p *Pool) FetchOrigin(ctx context.Context, rel string) error {
 // rootDir and returns its absolute path. A leftover worktree and local branch of the same name (a
 // failed earlier job) are removed first; both are ours by the qa-auto/ prefix.
 func (p *Pool) AddWorktree(ctx context.Context, rootDir, branch, base string) (string, error) {
+	return p.addWorktree(ctx, rootDir, branch, base, false)
+}
+
+// ContinueWorktree is AddWorktree for a branch that already exists on origin: a case_create job
+// continuing the open pull request of an earlier job (CASE_AUTO_PR.md §3.1). The worktree starts
+// at origin/<branch>, so the next push is a fast-forward; when the branch's worktree is still
+// there and checked out on it, it is kept and reset to origin/<branch> instead of being created
+// again. A branch missing on origin is an error.
+func (p *Pool) ContinueWorktree(ctx context.Context, rootDir, branch, base string) (string, error) {
+	return p.addWorktree(ctx, rootDir, branch, base, true)
+}
+
+func (p *Pool) addWorktree(ctx context.Context, rootDir, branch, base string, cont bool) (string, error) {
 	if err := validAutoBranch(branch); err != nil {
 		return "", err
 	}
@@ -113,6 +126,16 @@ func (p *Pool) AddWorktree(ctx context.Context, rootDir, branch, base string) (s
 	if _, err := run(ctx, abs, sd, 10*time.Second, "git", "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+base); err != nil {
 		return "", inputErr("branch " + base + " not found on origin")
 	}
+	start := "origin/" + base
+	if cont {
+		if _, err := run(ctx, abs, sd, 10*time.Second, "git", "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch); err != nil {
+			return "", inputErr("branch " + branch + " not found on origin")
+		}
+		start = "origin/" + branch
+		if p.reuseWorktree(ctx, wt, branch) {
+			return wt, nil
+		}
+	}
 	if _, err := os.Lstat(wt); err == nil {
 		if _, err := run(ctx, abs, sd, 30*time.Second, "git", "worktree", "remove", "--force", wt); err != nil {
 			return "", err
@@ -124,11 +147,58 @@ func (p *Pool) AddWorktree(ctx context.Context, rootDir, branch, base string) (s
 			return "", err
 		}
 	}
-	if _, err := run(ctx, abs, sd, 60*time.Second, "git", "worktree", "add", "-b", branch, wt, "origin/"+base); err != nil {
+	if _, err := run(ctx, abs, sd, 60*time.Second, "git", "worktree", "add", "-b", branch, wt, start); err != nil {
 		return "", err
 	}
 	p.FixOwner(filepath.Dir(wt))
 	return wt, nil
+}
+
+// reuseWorktree keeps the existing worktree wt of branch: it must be a pool worktree checked out on
+// branch; it is then reset to origin/<branch> and cleaned of untracked files (ignored files such as
+// the node_modules link stay). False means "create it again".
+func (p *Pool) reuseWorktree(ctx context.Context, wt, branch string) bool {
+	if fi, err := os.Lstat(wt); err != nil || !fi.IsDir() {
+		return false
+	}
+	if p.checkWorktree(wt) != nil {
+		return false
+	}
+	sd := []string{wt}
+	head, err := run(ctx, wt, sd, 10*time.Second, "git", "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil || strings.TrimSpace(head) != branch {
+		return false
+	}
+	if _, err := run(ctx, wt, sd, 30*time.Second, "git", "reset", "--hard", "origin/"+branch); err != nil {
+		return false
+	}
+	if _, err := run(ctx, wt, sd, 30*time.Second, "git", "clean", "-fd"); err != nil {
+		return false
+	}
+	return true
+}
+
+// BranchAddedFiles lists the files the worktree's HEAD adds over origin/base (git diff
+// --diff-filter=A from the merge base), repo-relative with forward slashes. A job continuing an
+// earlier job's pull request treats them as its own (CASE_AUTO_PR.md §3.1).
+func (p *Pool) BranchAddedFiles(ctx context.Context, wt, base string) ([]string, error) {
+	if err := ValidateBranch(base); err != nil {
+		return nil, err
+	}
+	if err := p.checkWorktree(wt); err != nil {
+		return nil, err
+	}
+	out, err := run(ctx, wt, []string{wt}, 20*time.Second, "git", "diff", "--name-only", "--no-renames", "--diff-filter=A", "origin/"+base+"...HEAD")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			files = append(files, l)
+		}
+	}
+	return files, nil
 }
 
 // OpenWorktree returns the path of an existing automation worktree (resume after a restart).
