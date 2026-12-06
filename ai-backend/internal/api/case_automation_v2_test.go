@@ -170,3 +170,50 @@ func TestProductQueueBlockingJob(t *testing.T) {
 		t.Fatalf("the oldest waits for nobody: %q %v", id, err)
 	}
 }
+
+// TestPoolRepoReadsManifest: the v2 machine reads its manifest through poolRepo.ReadFile, whose
+// path pattern refuses a leading dot. The manifest (and only it) must read; other dot-paths, a
+// symlinked manifest and writes to .qa-tool stay refused.
+func TestPoolRepoReadsManifest(t *testing.T) {
+	for _, sub := range []string{"", "e2e"} {
+		dir := t.TempDir()
+		proj := dir
+		if sub != "" {
+			proj = filepath.Join(dir, sub)
+		}
+		mf := filepath.Join(proj, filepath.FromSlash(caseauto.ManifestPath))
+		if err := os.MkdirAll(filepath.Dir(mf), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mf, []byte(`{"version":1}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("SECRET=x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p := &poolRepo{repo: &automationRepo{SubDir: sub}}
+		ws := caseauto.Workspace{Dir: dir}
+		if b, err := p.ReadFile(ws, caseauto.ManifestPath); err != nil || string(b) != `{"version":1}` {
+			t.Fatalf("sub %q: manifest read = %q, %v", sub, b, err)
+		}
+		if _, err := p.ReadFile(ws, ".env"); err == nil {
+			t.Fatalf("sub %q: .env must stay unreadable", sub)
+		}
+		if _, err := p.ReadFile(ws, ".qa-tool/other.json"); err == nil {
+			t.Fatalf("sub %q: only the manifest path is let through", sub)
+		}
+		if _, err := confined(ws, caseauto.ManifestPath); err == nil {
+			t.Fatalf("sub %q: confined (writes) must still refuse the manifest path", sub)
+		}
+		// A symlinked manifest stays refused.
+		if err := os.Remove(mf); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(proj, ".env"), mf); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ReadFile(ws, caseauto.ManifestPath); err == nil {
+			t.Fatalf("sub %q: a symlinked manifest must be refused", sub)
+		}
+	}
+}

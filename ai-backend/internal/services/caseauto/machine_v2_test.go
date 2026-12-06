@@ -903,7 +903,7 @@ func TestV2ManifestRemovedAndInvalid(t *testing.T) {
 	if err := os.Remove(filepath.Join(r.repo.dir, ManifestPath)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.Run(context.Background(), v2Job()); err == nil || err.Error() != "manifest removed" || !strings.HasPrefix(lastEvent(r.ev), "error/context: ") {
+	if _, err := r.m.Run(context.Background(), v2Job()); err == nil || !strings.HasPrefix(err.Error(), "manifest removed or unreadable: ") || !strings.HasPrefix(lastEvent(r.ev), "error/context: ") {
 		t.Fatalf("%v", err)
 	}
 	if len(r.llm.calls) != 0 {
