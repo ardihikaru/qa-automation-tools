@@ -83,6 +83,29 @@ func TestCaseRoutesWithoutDatabase(t *testing.T) {
 	}
 }
 
+// A local draft code is refused as 409 "draft" before any DB access; any other bad code stays 404.
+func TestCaseActionRefusesLocalDraft(t *testing.T) {
+	r := &Router{}
+	for _, tc := range []struct {
+		code, action string
+		want         int
+	}{
+		{"L-G1500D8D6-0", "create-automation", http.StatusConflict},
+		{"L-CABCDEF0123", "run", http.StatusConflict},
+		{"L-G1500D8D6-0", "jobs", http.StatusNotFound},
+		{"bogus", "create-automation", http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		r.handleCaseAction(rec, httptest.NewRequest(http.MethodPost, "/x", nil), 1, tc.code, tc.action, true)
+		if rec.Code != tc.want {
+			t.Errorf("%s %s: got %d, want %d (%s)", tc.code, tc.action, rec.Code, tc.want, rec.Body.String())
+		}
+		if tc.want == http.StatusConflict && !strings.Contains(rec.Body.String(), `"code":"draft"`) {
+			t.Errorf("%s: body %s", tc.code, rec.Body.String())
+		}
+	}
+}
+
 func TestApprovalPermissionAndBody(t *testing.T) {
 	r := NewRouter(nil, nil, nil, nil)
 	if w := dispatchAs(r, asUser("Viewer"), http.MethodPost, "/api/jobs/job-1/approval", `{"decision":"approve"}`); w.Code != http.StatusForbidden {

@@ -35,6 +35,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/caseresults"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
+	"github.com/qa-automation/ai-backend/internal/services/knowledge"
 	"github.com/qa-automation/ai-backend/internal/services/repopool"
 	"github.com/qa-automation/ai-backend/internal/services/runhistory"
 )
@@ -154,6 +155,12 @@ func activeCaseJob(ctx context.Context, d *db.DB, pid int, code string) (string,
 // handleCaseAction serves the three case routes. canVerify is the caller's productRole verdict.
 func (r *Router) handleCaseAction(w http.ResponseWriter, req *http.Request, pid int, code, action string, canVerify bool) {
 	if !caseauto.CaseCodeRe.MatchString(code) {
+		// A local draft (L-…, e.g. a GAOS proposal) exists but has no TC- code yet: say so
+		// instead of a misleading "not found". It is run or automated once it is published.
+		if action != "jobs" && knowledge.LocalCodeRe.MatchString(code) {
+			writeCodedError(w, http.StatusConflict, "draft", "the case is a local draft; publish it first to run or automate it")
+			return
+		}
 		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
