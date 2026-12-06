@@ -216,6 +216,11 @@ The product views share `views/products/api.ts` (fetch helper, types, form valid
 - Container image: nginx serves `/health` (in `nginx.conf.example`) used by the
   `Dockerfile` `HEALTHCHECK`; the production compose healthcheck uses `/nginx-health`
   from `deploy/qa-tool/nginx.dashboard.conf`.
+- Build identity: `components/BuildInfo.tsx` (sidebar footer) shows `UI <sha>` from the
+  build-time `__APP_COMMIT__` (`vite.config.ts` `define`: `VITE_GIT_SHA`, passed by the
+  `Dockerfile` `GIT_SHA` build arg, else the local `git rev-parse`, else `unknown`) and
+  `API <sha>` from `GET /health` `commit`, which turns amber when the two differ. Behind the
+  example nginx (`/health` is a plain `OK`) the API value reads `unavailable`.
 
 ## Verification
 
