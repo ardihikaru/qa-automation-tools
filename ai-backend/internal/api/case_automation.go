@@ -946,6 +946,12 @@ func confined(ws caseauto.Workspace, rel string) (string, error) {
 	if len(rel) > 300 || !safeRelRe.MatchString(rel) || path.Clean(rel) != rel || strings.Contains(rel, "..") {
 		return "", errors.New("invalid path")
 	}
+	return resolveConfined(ws, rel)
+}
+
+// resolveConfined is confined without the path pattern: rel must already be a clean relative
+// path. Callers other than confined pass a constant (caseauto.ManifestPath).
+func resolveConfined(ws caseauto.Workspace, rel string) (string, error) {
 	root, err := filepath.EvalSymlinks(ws.Dir)
 	if err != nil {
 		return "", err
@@ -970,7 +976,15 @@ func confined(ws caseauto.Workspace, rel string) (string, error) {
 }
 
 func (p *poolRepo) ReadFile(ws caseauto.Workspace, rel string) ([]byte, error) {
-	abs, err := confined(p.project(ws), rel)
+	var abs string
+	var err error
+	if rel == caseauto.ManifestPath {
+		// The v2 manifest lives in a dot-directory, which safeRelRe refuses by its leading dot.
+		// Only this exact path is let through, and only for reading; writes stay on confined.
+		abs, err = resolveConfined(p.project(ws), rel)
+	} else {
+		abs, err = confined(p.project(ws), rel)
+	}
 	if err != nil {
 		return nil, err
 	}

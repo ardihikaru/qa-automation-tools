@@ -548,7 +548,7 @@ func (v *v2) context(ctx context.Context, resume bool) error {
 	job := v.job
 	raw, err := v.m.Repo.ReadFile(v.ws, ManifestPath)
 	if err != nil {
-		return v.fail(ctx, StepContext, "manifest removed")
+		return v.fail(ctx, StepContext, "manifest removed or unreadable: %v", err)
 	}
 	man, err := ParseManifest(raw)
 	if err != nil {
