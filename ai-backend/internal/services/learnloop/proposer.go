@@ -223,7 +223,7 @@ func (p *Proposer) draft(ctx context.Context, job ProposalJob, changeText string
 	convo := []models.Message{{Role: "user", Content: p.Redact.Redact(Prompt(in)), Kind: "prompt"}}
 	var lastErr error
 	for attempt := 1; attempt <= 2; attempt++ {
-		p.ev(ctx, job, "info", caseauto.StepGenerate, fmt.Sprintf("asking claude-v3 for a policy draft (attempt %d)", attempt))
+		p.ev(ctx, job, "info", caseauto.StepGenerate, fmt.Sprintf("asking %s for a policy draft (attempt %d)", caseauto.UpstreamName(p.LLM), attempt))
 		reply, err := p.LLM.ChatMessages(ctx, convo, ai.ChatOpts{Temperature: 0.2, Feature: "learning-policy", Caller: "qa-learning-loop",
 			Conversation: &ai.ConvRef{Kind: ai.ConvJob, Ref: job.ID, ProductID: job.ProductID, Title: "learned policy"}})
 		if err != nil {

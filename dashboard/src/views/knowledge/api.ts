@@ -1259,7 +1259,7 @@ export interface StoryDetailsBody {
   links: StoryLink[];
 }
 
-/** Can take minutes (claude-v3 via ai-manager); pass a signal so the user can cancel. */
+/** Can take minutes (claude-ardi via ai-manager); pass a signal so the user can cancel. */
 export const composeStory = (pid: number, body: ComposeRequest, signal?: AbortSignal) =>
   api<ComposeProposal>(`${kb(pid)}/stories/compose`, json('POST', body, signal)).then((r) => ({
     story_text: r?.story_text ?? '',

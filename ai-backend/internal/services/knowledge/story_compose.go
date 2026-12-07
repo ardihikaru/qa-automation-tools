@@ -45,7 +45,7 @@ type ComposeError struct{ Err error }
 func (e *ComposeError) Error() string { return "the AI could not compose the story: " + e.Err.Error() }
 func (e *ComposeError) Unwrap() error { return e.Err }
 
-// SetComposer wires the model of the story composer (*ai.Service; the default model of claude-v3).
+// SetComposer wires the model of the story composer (*ai.Service; the default model of the pinned upstream).
 func (s *Syncer) SetComposer(c Chatter) { s.composer = c }
 
 // ComposeLink is an existing test case a story reuses.

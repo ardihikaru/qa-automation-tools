@@ -204,7 +204,7 @@ type AIConfig struct {
 	// ManagerNoFallback pins every call to ManagerProvider (no cross-provider fallback).
 	ManagerNoFallback bool `yaml:"-"`
 
-	// TranslationModel is AI_TRANSLATION_MODEL: the claude-v3 model used for knowledge translation
+	// TranslationModel is AI_TRANSLATION_MODEL: the model used for knowledge translation
 	// (KNOWLEDGE_TRANSLATION.md). Empty disables translation. TranslateConcurrency is
 	// TRANSLATE_CONCURRENCY: products translated in parallel (1 or 2).
 	TranslationModel     string `yaml:"-"`

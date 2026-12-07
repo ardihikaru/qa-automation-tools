@@ -1,5 +1,5 @@
 // AI story composer (KNOWLEDGE_AUTHORING.md). Step 1: the user describes a story in detail (EN or
-// ID) and asks the AI (claude-v3 via ai-manager, may take minutes). Step 2: everything the AI
+// ID) and asks the AI (claude-ardi via ai-manager, may take minutes). Step 2: everything the AI
 // proposed is editable (story text, description, testing flow, reused cases, new case drafts);
 // Submit creates the story draft, its new case drafts and the links in one request.
 import { FormEvent, useEffect, useRef, useState } from 'react';

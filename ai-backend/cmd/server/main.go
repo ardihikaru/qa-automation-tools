@@ -218,7 +218,7 @@ func main() {
 			syncer.SetDraftTranslator(tr)   // a draft typed in Indonesian is converted to English on save
 			syncer.OnTextSaved = tr.Trigger // KNOWLEDGE_AUTHORING.md: EN->ID right after a save
 			if aiService != nil {
-				syncer.SetComposer(aiService) // the AI story composer (KNOWLEDGE_AUTHORING.md), default claude-v3 model
+				syncer.SetComposer(aiService) // the AI story composer (KNOWLEDGE_AUTHORING.md), default model of the pinned upstream
 			}
 			// Draft write-back (KNOWLEDGE_TRANSLATION.md step 8): after a sync, the drafts of a merged (or
 			// closed) publication PR are reconciled first, then translation is queued. The hook returns at once.

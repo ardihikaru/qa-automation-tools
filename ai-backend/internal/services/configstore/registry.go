@@ -68,10 +68,10 @@ var fixed = []Entry{
 	{Key: "QA_GIT_HOSTS", Group: "git", Label: "Other git hosts", Help: "Self-hosted git hosts besides GitHub, comma-separated hostnames. Each gets its own token below.", Placeholder: "git.example.com", AllowEmpty: true, Validate: gitHosts},
 	{Key: "REPO_POOL_ALLOWED_OWNERS", Group: "git", Label: "Allowed GitHub owners", Help: "Comma-separated GitHub owners whose repos may be added. Empty allows any.", AllowEmpty: true, Validate: owners},
 
-	{Key: "AI_MANAGER_URL", Group: "ai", Label: "ai-manager URL", Help: "Base URL of ai-manager. Every LLM call goes through it, pinned to claude-v3.", Placeholder: "http://10.8.0.4:8099", Validate: httpURL},
+	{Key: "AI_MANAGER_URL", Group: "ai", Label: "ai-manager URL", Help: "Base URL of ai-manager. Every LLM call goes through it, pinned to one upstream (AI_MANAGER_PROVIDER).", Placeholder: "http://10.8.0.4:8099", Validate: httpURL},
 	{Key: "AI_MANAGER_LOGIN_ID", Group: "ai", Label: "ai-manager login id", Help: "The client id ai-manager knows this instance by.", Validate: printable(1, 100)},
 	{Key: "AI_MANAGER_SECRET_KEY", Group: "ai", Label: "ai-manager secret key", Help: "The client secret for ai-manager.", Secret: true, Validate: minLen(8)},
-	{Key: "AI_MANAGER_MODEL", Group: "ai", Label: "Model", Help: "Empty uses claude-v3's default model.", AllowEmpty: true, Validate: model},
+	{Key: "AI_MANAGER_MODEL", Group: "ai", Label: "Model", Help: "Empty uses the upstream's default model.", AllowEmpty: true, Validate: model},
 	{Key: "AI_TRANSLATION_MODEL", Group: "ai", Label: "Translation model", Help: "Model for the Indonesian knowledge translation. Empty turns translation off.", AllowEmpty: true, Validate: model},
 
 	{Key: "PLAYWRIGHT_EXECUTOR_URL", Group: "executor", Label: "Executor URL", Help: "playwright-executor base URL. Empty makes case runs fail.", Placeholder: "http://10.8.0.9:8141", Validate: httpURL},

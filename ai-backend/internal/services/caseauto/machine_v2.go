@@ -1,7 +1,7 @@
 package caseauto
 
 // The v2 case_create machine (CASE_AUTOMATION_AGENT.md §7): the automation repo's SOP phases 2-6
-// as separate claude-v3 conversations, one per role (slice, reviewer, spec), with the role
+// as separate claude-ardi conversations, one per role (slice, reviewer, spec), with the role
 // prompts loaded from the repos that own them (manifest.go), the read protocol (readproto.go),
 // the per-role write rules (rules_v2.go), the counters (counters.go), static checks and repeated
 // runs on the executor, and the catalog row flipped to automated in the same branch.
@@ -1010,7 +1010,7 @@ func (v *v2) reset(ctx context.Context, name string) {
 }
 
 // call is one ChatMessages call of a role: llm_calls, the per-call cap (oldest read results
-// dropped first), then ai.Service (ai-manager, claude-v3: the only LLM path).
+// dropped first), then ai.Service (ai-manager, claude-ardi: the only LLM path).
 func (v *v2) call(ctx context.Context, rc *roleConv, step string) (string, error) {
 	if err := v.inc(ctx, step, CounterLLMCalls, ""); err != nil {
 		return "", err
@@ -1023,7 +1023,7 @@ func (v *v2) call(ctx context.Context, rc *roleConv, step string) (string, error
 		rc.msgs = msgs
 		v.ev(ctx, "warn", step, fmt.Sprintf("%d older read result(s) dropped to fit the call", len(dropped)))
 	}
-	v.ev(ctx, "info", step, fmt.Sprintf("asking claude-v3 (%s, call %d)", rc.role, v.counters.LLMCalls))
+	v.ev(ctx, "info", step, fmt.Sprintf("asking %s (%s, call %d)", UpstreamName(v.m.LLM), rc.role, v.counters.LLMCalls))
 	ref := rc.ref
 	reply, err := v.m.LLM.ChatMessages(ctx, msgs, ai.ChatOpts{Temperature: 0.2, Feature: "case-automation", Caller: "qa-case-automation",
 		Conversation: &ref, ReplyKind: replyKind(rc.role)})
