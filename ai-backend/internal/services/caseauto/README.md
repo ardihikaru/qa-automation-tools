@@ -1,11 +1,7 @@
 # caseauto
 
 ## Overview
-<<<<<<< HEAD
-The "create automation" state machine of [CASE_AUTOMATION.md](../../../../docs/designs/CASE_AUTOMATION.md): for one test case without a spec it asks claude-ardi for a Playwright spec, runs it through playwright-executor, repairs it up to 3 times, waits for a human approval and then commits, pushes and opens a pull request on the product's automation repo. Every side effect sits behind an interface, so the machine is unit-tested with fakes.
-=======
-The "create automation" state machine of [CASE_AUTOMATION.md](../../../../docs/designs/CASE_AUTOMATION.md): for one test case without a spec it asks claude-v3 for a Playwright spec, runs it through playwright-executor, repairs it up to 3 times, waits for a human approval and then commits, pushes and opens a pull request on the product's automation repo. With `Machine.AutoPR` (set for every job by the api, [CASE_AUTO_PR.md](../../../../docs/designs/CASE_AUTO_PR.md)) the approval is skipped and the PR is opened as soon as the spec passes. Every side effect sits behind an interface, so the machine is unit-tested with fakes.
->>>>>>> origin/main
+The "create automation" state machine of [CASE_AUTOMATION.md](../../../../docs/designs/CASE_AUTOMATION.md): for one test case without a spec it asks claude-ardi for a Playwright spec, runs it through playwright-executor, repairs it up to 3 times, waits for a human approval and then commits, pushes and opens a pull request on the product's automation repo. With `Machine.AutoPR` (set for every job by the api, [CASE_AUTO_PR.md](../../../../docs/designs/CASE_AUTO_PR.md)) the approval is skipped and the PR is opened as soon as the spec passes. Every side effect sits behind an interface, so the machine is unit-tested with fakes.
 
 ## Interface
 - `Machine.Run(ctx, Job) (*Outcome, error)`: `prepare -> generate -> write -> run -> repair (<= MaxRepairs, default 3) -> approval -> push -> pr -> done`. `Machine.Resume` skips to the approval step for a job whose approval was open when the backend restarted. A `Job` with `UpdateNote` (GAOS mode `update`) rewrites the existing spec at `Job.SpecPath`: `initialConvo` fails unless `UpdatePathOK` holds and the file is in the worktree, adds the note and the current file (clipped to `MaxSpecBytes`) to the first prompt, and sets `ValidateOptions.UpdatePath`, so `Validate` accepts only that path (any `tests/` folder; the `kind` folder rule is skipped); the commit reads `update` instead of `automate`.
@@ -39,10 +35,7 @@ Events and approvals in MySQL; LLM calls; through the adapters: git worktree, ex
 - The prompt also carries the head and method names of every client class the fixture files import from `@api/*.client` (`clientDocs`), so the model only calls methods that exist.
 - **Learned policies** (LEARNING_LOOP.md decision 8, `learned.go`): `RepoOps.ReadLearned` returns the worktree's `.claude/rules/learned-*.md`; `initialConvo` adds a `LEARNED POLICIES` block after the repo guide with each file's title and policy part (`LearnedPolicyPart`: no provenance comment, no Why / Evidence), ≤ 1,500 bytes each, 16,000 in total; a file over the budget is left out with a `warn` event. The `AGENTS.md` clip (`GuideClip`, 12,000 bytes) now writes a `warn` event when it cuts. The `run` warn `the spec did not pass: …` carries the first error line of the output tail (`FailureExcerpt`) so the learning loop's findings name the real failure.
 - `AwaitApproval` (`approval.go`) is the approval wait (record, GAOS item, polls, 72 h expiry); `Machine.approve` and the learning loop's proposer both call it.
-<<<<<<< HEAD
 - Operational: the claude-ardi upstream (`ai-claude-cli` on app-host) had `MemoryMax=512M`; large generate/repair prompts got its `claude` subprocess OOM-killed (symptom: ai-manager 502 `connection refused` on :8106). It is now 1024M.
-=======
-- Operational: the claude-v3 upstream (`ai-claude-cli` on app-host) had `MemoryMax=512M`; large generate/repair prompts got its `claude` subprocess OOM-killed (symptom: ai-manager 502 `connection refused` on :8105). It is now 1024M.
 
 ## v2 building blocks (CASE_AUTOMATION_AGENT.md, PR A)
 
@@ -74,4 +67,3 @@ Resolutions where the spec met the code (CASE_AUTOMATION_AGENT.md §9 names):
 - The spec role's turns keep v1's step names `generate`/`repair` (and `write`, `run`): §7.2 lists no step for it, and the learning loop already reads them.
 - The pinned read-only worktrees need the checked manifest, so they are created at the start of `context` (events at `context`), not in `prepare`.
 - The app map's format is the standards repo's page object app config: an object whose `apps` keys are the apps. The case's route comes from the navigation map (`nav_links` of the case, web surface); without a matching route a single-app map is used, else the job fails at `context`.
->>>>>>> origin/main
