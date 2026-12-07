@@ -1,6 +1,6 @@
 package learnloop
 
-// The policy draft (LEARNING_LOOP.md decisions 1 and 7): the prompt sent to claude-v3, the
+// The policy draft (LEARNING_LOOP.md decisions 1 and 7): the prompt sent to claude-ardi, the
 // strict parse of its JSON answer, and the file and PR text that a merged policy becomes.
 
 import (

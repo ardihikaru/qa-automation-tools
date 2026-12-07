@@ -29,15 +29,15 @@ type SettingsInfo struct {
 func (r *Router) SetSettings(s SettingsInfo) { r.settings = s }
 
 type settingsAI struct {
-	Provider         string `json:"provider"`
-	Gateway          string `json:"gateway"`
-	GatewayHost      string `json:"gateway_host"`
-	Upstream         string `json:"upstream"`
-	Model            string `json:"model"`
-	NoFallback       bool   `json:"no_fallback"`
-	TimeoutSeconds   int    `json:"timeout_seconds"`
-	Health           string `json:"health"`
-	Pinned           bool   `json:"pinned"`
+	Provider       string `json:"provider"`
+	Gateway        string `json:"gateway"`
+	GatewayHost    string `json:"gateway_host"`
+	Upstream       string `json:"upstream"`
+	Model          string `json:"model"`
+	NoFallback     bool   `json:"no_fallback"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	Health         string `json:"health"`
+	Pinned         bool   `json:"pinned"`
 }
 
 type settingsResponse struct {
@@ -153,15 +153,15 @@ func (r *Router) handleSettings(w http.ResponseWriter, req *http.Request) {
 
 	resp := settingsResponse{
 		AI: settingsAI{
-			Provider:         s.AIProvider,
-			Gateway:          "ai-manager",
-			GatewayHost:      hostOnly(s.ManagerURL),
-			Upstream:         upstream,
-			Model:            model,
-			NoFallback:       s.NoFallback,
-			TimeoutSeconds:   s.TimeoutSeconds,
-			Health:           aiHealth,
-			Pinned:           s.AIProvider == "ai-manager" && s.ManagerProvider != "" && s.NoFallback,
+			Provider:       s.AIProvider,
+			Gateway:        "ai-manager",
+			GatewayHost:    hostOnly(s.ManagerURL),
+			Upstream:       upstream,
+			Model:          model,
+			NoFallback:     s.NoFallback,
+			TimeoutSeconds: s.TimeoutSeconds,
+			Health:         aiHealth,
+			Pinned:         s.AIProvider == "ai-manager" && s.ManagerProvider != "" && s.NoFallback,
 		},
 		Executor: map[string]string{
 			"host":   hostOnly(s.ExecutorURL),

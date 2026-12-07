@@ -4,7 +4,7 @@
 //
 // Everything with a side effect is behind an interface (repo, LLM, executor, approvals, events,
 // GAOS Inbox) so the machine is unit-tested with fakes. The only LLM path is ai.Service
-// (ai-manager, claude-v3). Every event, log line and LLM-bound text goes through Redactor.
+// (ai-manager, claude-ardi). Every event, log line and LLM-bound text goes through Redactor.
 package caseauto
 
 import (
@@ -141,6 +141,18 @@ type AutoMergeIn struct {
 // LLM is satisfied by *ai.Service: the only way this package talks to a model.
 type LLM interface {
 	ChatMessages(ctx context.Context, messages []models.Message, opts ai.ChatOpts) (string, error)
+}
+
+// UpstreamName names the AI upstream behind l for job event text (for example "claude-ardi"), read
+// from the live config through the optional Upstream method of *ai.Service, so the text can never
+// drift from the setting. It falls back to "the AI" when l does not say (test fakes).
+func UpstreamName(l LLM) string {
+	if u, ok := l.(interface{ Upstream() string }); ok {
+		if n := u.Upstream(); n != "" {
+			return n
+		}
+	}
+	return "the AI"
 }
 
 // RunRequest asks the executor to run the case's spec in a workspace.
@@ -649,7 +661,7 @@ func (m *Machine) build(ctx context.Context, r *run, first string) error {
 		if i > 0 {
 			step = StepRepair
 		}
-		m.ev(ctx, job, "info", step, fmt.Sprintf("asking claude-v3 (%s, round %d)", step, i+1))
+		m.ev(ctx, job, "info", step, fmt.Sprintf("asking %s (%s, round %d)", UpstreamName(m.LLM), step, i+1))
 		reply, err := m.LLM.ChatMessages(ctx, r.convo, ai.ChatOpts{Temperature: 0.2, Feature: "case-automation", Caller: "qa-case-automation",
 			Conversation: &ai.ConvRef{Kind: ai.ConvJob, Ref: job.ID, ProductID: job.ProductID, Title: job.Case.Code}})
 		if err != nil {

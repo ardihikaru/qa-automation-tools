@@ -85,7 +85,7 @@ func (s *Service) ProviderName() string {
 	return s.provider.Name()
 }
 
-// Upstream returns the pinned upstream provider/model (e.g. "claude-v3").
+// Upstream returns the pinned upstream provider/model (e.g. "claude-ardi").
 func (s *Service) Upstream() string {
 	if s == nil || s.provider == nil {
 		return ""

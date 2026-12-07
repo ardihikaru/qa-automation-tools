@@ -8,7 +8,7 @@ import (
 )
 
 // COST_VENDOR: groups the ai_call_log ledger by AI vendor (derived from the model id, because the
-// gateway provider is always "claude-v3") with a friendly model label. The mapping is code, not
+// gateway provider is always "claude-ardi") with a friendly model label. The mapping is code, not
 // data, so a new model family needs one case here.
 
 const (
