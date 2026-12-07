@@ -2,7 +2,7 @@
 
 This guide explains how to run the backend service locally with:
 - MySQL 8 connected (schema `qa_automation` on the shared db-host MySQL, `10.8.0.4:5306`, over WireGuard)
-- LLM calls going through ai-manager, pinned to upstream `claude-v3`
+- LLM calls going through ai-manager, pinned to upstream `claude-ardi`
 - Database migrations executed explicitly via `cmd/databasemigration`
 
 MySQL is the only supported database.
@@ -102,7 +102,7 @@ curl -s http://localhost:8080/health
 Interpretation:
 - `database=connected`: the backend connected to MySQL at startup (a snapshot, not a live ping).
 - `database=disconnected`: the backend runs in limited mode **and auth is disabled**. Treat it as an incident.
-- `ai_provider` / `ai_upstream`: should be `ai-manager` / `claude-v3`.
+- `ai_provider` / `ai_upstream`: should be `ai-manager` / `claude-ardi`.
 
 ---
 
@@ -140,4 +140,4 @@ go run -mod=mod ./cmd/verifyai "say hello"
 2. Migration command fails
    - Read the failing migration index from the output, fix the SQL or permissions, and re-run.
 3. AI errors (401/502/503)
-   - Check `AI_MANAGER_*` and that `AI_MANAGER_PROVIDER=claude-v3`.
+   - Check `AI_MANAGER_*` and that `AI_MANAGER_PROVIDER=claude-ardi`.

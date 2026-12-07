@@ -4,7 +4,7 @@
 
 Package `ai` is ai-backend's single LLM facade. `Service` sends every chat call
 through a `ChatProvider`. The production ai-manager gateway, reached directly
-over WireGuard and pinned to upstream **`claude-v3`** with `no_fallback`, is
+over WireGuard and pinned to upstream **`claude-ardi`** with `no_fallback`, is
 the **only supported provider**. The MiniMax provider (`AI_PROVIDER=minimax`)
 is **dormant**: it stays in the code, but enabling it requires the owner's
 explicit approval. Callers include `internal/api/jobs_executor.go`
@@ -20,7 +20,7 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
 - `provider.go:ChatProvider` - interface with `Name()`, `Configured()`,
   `Chat(ctx, []models.Message, ChatOpts) (ChatResult, error)`, `Health(ctx) string`, `Upstream() string`.
 - `conversation.go` (AI_CONVERSATIONS.md): `ConvRef{Kind job|sync|call|translation, Ref, ProductID, Title}`, `Exchange`, `ConversationStore`; `Service.SetConversationStore`. After the provider returns, `ChatMessages` hands every call (sent messages, reply or error, provider, model) to the store with its own 5 s deadline inside `recover()`; a call without `ChatOpts.Conversation` gets its own `call-<nanos>-<hex>` conversation. The store can never change the call's result. `models.Message.Kind` labels a message for the store and is `json:"-"`: providers never send it (`TestKindIsNotSentToProviders`).
-- `provider.go:ChatOpts` (`Temperature`, `MaxTokens`, `Model`, `Feature`, `Caller`, `Conversation`; zero = provider default). `Model` overrides `AIManagerConfig.Model` for one call (knowledge translation uses `AI_TRANSLATION_MODEL`); the upstream provider stays pinned to `claude-v3` with `no_fallback`, and the pin check on the reply still applies
+- `provider.go:ChatOpts` (`Temperature`, `MaxTokens`, `Model`, `Feature`, `Caller`, `Conversation`; zero = provider default). `Model` overrides `AIManagerConfig.Model` for one call (knowledge translation uses `AI_TRANSLATION_MODEL`); the upstream provider stays pinned to `claude-ardi` with `no_fallback`, and the pin check on the reply still applies
   and `provider.go:ChatResult` (`Text`, `Provider`, `Model`, `InputTokens`,
   `OutputTokens`, `CostUSD`).
 - `provider.go:ProviderAIManager` (`"ai-manager"`), `provider.go:ProviderMiniMax` (`"minimax"`).
@@ -40,7 +40,7 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
 - `aiService.go:EmbeddingRequest` / `aiService.go:EmbeddingResponse` types.
 
 ## Invariants
-- **Pinned upstream.** In production `Provider` is `claude-v3`, the Claude CLI REST on app-host `10.8.0.9:8105`, reached via ai-manager, and `NoFallback` is true. `Chat` sends `no_fallback`, and returns an error if the reply has `fallback: true` or comes from any provider other than `Provider`. `Health` returns `upstream_disabled:<provider>` when ai-manager's `/v1/health` lists the pinned provider as not enabled.
+- **Pinned upstream.** In production `Provider` is `claude-ardi`, the Claude CLI REST on app-host `10.8.0.9:8106`, reached via ai-manager, and `NoFallback` is true. `Chat` sends `no_fallback`, and returns an error if the reply has `fallback: true` or comes from any provider other than `Provider`. `Health` returns `upstream_disabled:<provider>` when ai-manager's `/v1/health` lists the pinned provider as not enabled.
 - `ClassifyIssue` never fails because of the AI: a chat error falls through to the keyword heuristic.
 
 - `aiService.go:NewFromConfig` uses MiniMax only when `Provider == "minimax"`.
@@ -99,7 +99,7 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
 
 - Run: `cd ai-backend && go test -mod=mod ./internal/services/ai/...`
   (`aimanager_test.go` covers ai-manager success, error statuses, empty text,
-  timeout, not-configured, health caching, `Service` usage recording, claude-v3
+  timeout, not-configured, health caching, `Service` usage recording, claude-ardi
   pinning / fallback rejection / upstream-disabled health, and the `ClassifyIssue`
   heuristic fallback)
 
