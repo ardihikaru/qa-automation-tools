@@ -95,13 +95,14 @@ A role reply is **either** requests **or** a result (§6.1); both in one reply i
 
 ```
 NEED: <repo>:<path>              # one file
+NEED: <repo>:<path>#L<a>-<b>     # lines a..b of one file (or #L<a> = to the end), each "<n>| ", after "[lines a-b of N]"
 LIST: <repo>:<dir>               # one level, ≤ 200 entries, symlinks shown but not followed
 GREP: <repo>:<dir> <RE2 pattern> # ≤ 50 hits "path:line: text" (line ≤ 200 chars); in Go, no shell;
                                  # walks ≤ 5,000 files, never follows symlinks; says "[truncated]" when a cap cut it
 ```
 
 * `<repo>` is a key of `manifest.repos`. Paths must resolve inside a read root, or be a `read_files` entry.
-* **Clipping**: a file inside the role's write rules (§6.2) is served **unclipped** up to 20 KiB; any other file is clipped at 12 KiB with a `[clipped at 12 KiB of N]` marker. The backend records, per role conversation, which files were served unclipped (`servedFull`).
+* **Clipping**: a file inside the role's write rules (§6.2) is served **unclipped** up to 20 KiB; any other file is clipped at 12 KiB with a `[clipped at 12 KiB of N; read on with NEED: <repo>:<path>#L<a>-<b>]` marker naming the line the clip cut and the last line. A line range is clipped at 12 KiB the same way (its marker names the next range), is served through the same confinement, deny list and secret screen, has status `range` and never counts as served unclipped (a range never makes a file writable, §6.2); a range past the last line is refused. The backend records, per role conversation, which files were served unclipped (`servedFull`).
 * Budgets per role turn (a turn = from the role's prompt to its result): ≤ 8 requests per reply, ≤ 4 request replies, ≤ 64 KiB served. After the budget, the next request reply is answered once with "budget spent: return your result now"; a further request reply is a refused reply (§7.1).
 
 ### 5.2 Deny list and secret screen (built in, manifest cannot change)

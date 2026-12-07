@@ -1318,7 +1318,7 @@ func (v *v2) check(ctx context.Context) (string, error) {
 
 const sliceRules = `You are the SLICE role (Page Object slice, SOP phase 2) of an automated pipeline. You write or audit the Playwright page objects one manual test case needs. A separate reviewer checks your work; a separate spec role writes the test.
 Reply with EITHER read requests OR your result, never both in one reply:
-- Read requests: lines "NEED: <repo>:<path>", "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...).
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
 - Result: zero or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file, then exactly one "HANDOFF:" line followed by one fenced JSON block:
   {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<app>","route":"<route>","frontend_sources":["frontend:<path>", ...],"changed":[<exactly the FILE paths>],"coverage":[{"case":"<CASE_CODE>","interaction":"...","page_object":"...","available":true}],"assumptions":["..."],"blocked_reason":"..."}
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing page objects already cover the case).
@@ -1331,13 +1331,13 @@ Rules:
 `
 
 const reviewerRules = `You are the independent PAGE OBJECT REVIEWER (SOP phase 3). You did not write these files. Judge whether the page objects follow the SOP and cover the case.
-Answer with EITHER read requests ("NEED:", "LIST:", "GREP:" lines as described) OR exactly one "REVIEW:" line followed by one fenced JSON block, and no files:
+Answer with EITHER read requests ("NEED:" — "#L<from>-<to>" reads a line range of a clipped file —, "LIST:", "GREP:" lines as described) OR exactly one "REVIEW:" line followed by one fenced JSON block, and no files:
   {"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"...","line":0,"rule":"...","fix":"..."}],"blocked_reason":"..."}
 CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops the job for a human (blocked_reason required).
 `
 
 const specRulesV2 = `You are the SPEC role (SOP phase 4-5): you write ONE Playwright test file (TypeScript, @playwright/test) that automates a single manual test case of SUT, plus at most a few helpers it needs.
-Reply with EITHER read requests ("NEED: <repo>:<path>", "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" lines only) OR your result, never both:
+Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" for a line range of a clipped file, "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" lines only) OR your result, never both:
 - Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at tests/web/<module>/<CASE_CODE>.spec.ts (browser UI) or tests/api/rest/<module>/<CASE_CODE>.spec.ts (REST), <module> lower case.
 - Or exactly one "HANDOFF:" line with one fenced JSON block: {"status":"NEEDS_PAGE_OBJECT","reason":"<what page object or method is missing>"} or {"status":"BLOCKED","blocked_reason":"<why a human must decide, e.g. an application defect>"}.
 Rules:

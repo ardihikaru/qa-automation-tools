@@ -214,7 +214,7 @@ func TestReadClippingAndServedFull(t *testing.T) {
 	if ans.Items[0].Status != ReadStatusFull || ans.Items[0].Bytes != 15<<10 {
 		t.Fatalf("in scope: %s %d", ans.Items[0].Status, ans.Items[0].Bytes)
 	}
-	if it := ans.Items[1]; it.Status != ReadStatusClipped || !strings.HasSuffix(it.Text, fmt.Sprintf("[clipped at 12 KiB of %d]", 15<<10)) || !strings.HasPrefix(it.Text, strings.Repeat("c", 12<<10)+"\n") {
+	if it := ans.Items[1]; it.Status != ReadStatusClipped || !strings.HasSuffix(it.Text, fmt.Sprintf("[clipped at 12 KiB of %d; read on with NEED: automation:src/data/notes.md#L1-1]", 15<<10)) || !strings.HasPrefix(it.Text, strings.Repeat("c", 12<<10)+"\n") {
 		t.Fatalf("clip: %s %q", it.Status, it.Text[len(it.Text)-40:])
 	}
 	if ans.Items[2].Status != ReadStatusClipped {
@@ -398,5 +398,87 @@ func TestLooksSecret(t *testing.T) {
 		if LooksSecret(s) {
 			t.Errorf("%q caught", s)
 		}
+	}
+}
+
+func TestParseNeedLineRange(t *testing.T) {
+	for in, want := range map[string][2]int{
+		"frontend:src/a.tsx":           {0, 0},
+		"frontend:src/a.tsx#L390-560":  {390, 560},
+		"frontend:src/a.tsx#L390-L560": {390, 560},
+		"frontend:src/a.tsx#L7":        {7, 0},
+	} {
+		r := need(in)
+		if r.FromLine != want[0] || r.ToLine != want[1] || r.Target != (RepoPath{"frontend", "src/a.tsx"}) {
+			t.Fatalf("%s: %+v", in, r)
+		}
+		if r.Label() != strings.Replace(in, "-L", "-", 1) {
+			t.Fatalf("%s: label %q", in, r.Label())
+		}
+	}
+	for _, bad := range []string{"NEED: frontend:src/a.tsx#L0-5", "NEED: frontend:src/a.tsx#L9-3"} {
+		if _, _, err := ClassifyReply(bad); err == nil {
+			t.Fatalf("%s: want an error", bad)
+		}
+	}
+	// A range is NEED-only: on LIST the "#L" stays part of the path.
+	if _, reqs, _ := ClassifyReply("LIST: frontend:src#L1"); reqs[0].FromLine != 0 || reqs[0].Target.Path != "src#L1" {
+		t.Fatalf("LIST: %+v", reqs[0])
+	}
+}
+
+func TestReadLineRange(t *testing.T) {
+	s, dirs := readRig(t)
+	var src strings.Builder
+	for n := 1; n <= 600; n++ {
+		fmt.Fprintf(&src, "  <Button aria-label=\"line %03d\">%s</Button>\n", n, strings.Repeat("x", 10))
+	}
+	writeTree(t, dirs["fe"], map[string]string{"src/pages/long.tsx": src.String()})
+
+	ans := s.Answer([]ReadRequest{
+		need("frontend:src/pages/long.tsx"),          // whole file: clipped, the marker names the next range
+		need("frontend:src/pages/long.tsx#L390-392"), // a small range, numbered
+		need("frontend:src/pages/long.tsx#L599"),     // to the end
+		need("frontend:src/pages/long.tsx#L601-700"), // past the end
+		need("frontend:src/pages/long.tsx#L1-600"),   // a range over 12 KiB: clipped
+		need("frontend:.env#L1-2"),                   // the deny list still applies
+	})
+	it := ans.Items[0]
+	cut := strings.Count(clipBytes(src.String(), ReadClipBytes), "\n") + 1
+	if it.Status != ReadStatusClipped || !strings.HasSuffix(it.Text, fmt.Sprintf("read on with NEED: frontend:src/pages/long.tsx#L%d-600]", cut)) {
+		t.Fatalf("whole: %s %q", it.Status, it.Text[len(it.Text)-80:])
+	}
+	want := "[lines 390-392 of 600]\n390|   <Button aria-label=\"line 390\">xxxxxxxxxx</Button>\n391|   <Button aria-label=\"line 391\">xxxxxxxxxx</Button>\n392|   <Button aria-label=\"line 392\">xxxxxxxxxx</Button>\n"
+	if it := ans.Items[1]; it.Status != ReadStatusRange || it.Text != want {
+		t.Fatalf("range: %s %q", it.Status, it.Text)
+	}
+	if it := ans.Items[1]; it.Log != "NEED frontend:src/pages/long.tsx#L390-392 ("+fmt.Sprint(len(want))+", range)" || !strings.HasPrefix(it.Stub, "[read frontend:src/pages/long.tsx#L390-392 @ffff222 ") {
+		t.Fatalf("log/stub: %q %q", it.Log, it.Stub)
+	}
+	if it := ans.Items[2]; !strings.HasPrefix(it.Text, "[lines 599-600 of 600]\n599| ") || !strings.HasSuffix(it.Text, "600|   <Button aria-label=\"line 600\">xxxxxxxxxx</Button>\n") {
+		t.Fatalf("to end: %q", it.Text)
+	}
+	if it := ans.Items[3]; it.Status != ReadStatusRefused || it.Text != "[refused: the file has 600 lines]" {
+		t.Fatalf("past end: %s %q", it.Status, it.Text)
+	}
+	it = ans.Items[4]
+	if it.Status != ReadStatusRange || len(it.Text) > ReadClipBytes+200 || !strings.Contains(it.Text, "[clipped at 12 KiB; read on with NEED: frontend:src/pages/long.tsx#L") {
+		t.Fatalf("big range: %s %d", it.Status, len(it.Text))
+	}
+	if !strings.Contains(ans.Text, "=== NEED frontend:src/pages/long.tsx#L390-392 (") {
+		t.Fatal("answer header without the range")
+	}
+	if ans.Items[5].Status != ReadStatusRefused {
+		t.Fatalf("deny: %s", ans.Items[5].Status)
+	}
+	if got := DropReadResultPaths(ans.Text); got[1] != "frontend:src/pages/long.tsx#L390-392" {
+		t.Fatalf("dropped paths: %v", got)
+	}
+
+	// A range never counts as served in full, even of a write-scope file read whole.
+	s2, _ := readRig(t)
+	s2.Answer([]ReadRequest{need("automation:src/web/app/login.page.ts#L1-1")})
+	if s2.ServedFull(RepoPath{"automation", "src/web/app/login.page.ts"}) {
+		t.Fatal("a range was recorded as served in full")
 	}
 }
