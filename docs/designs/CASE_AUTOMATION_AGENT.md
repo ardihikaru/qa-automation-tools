@@ -150,6 +150,7 @@ Conversation messages are visible to every `canVerify` user regardless of produc
   * plus `manifest.extra_imports.<kind>`.
 * **Deny floor** (wins over every allow-list, including `extra_imports` and imports that existing files happen to use): any `node:*` or Node built-in (`fs`, `path`, `child_process`, `os`, `net`, `http`, `https`, `crypto`, `vm`, `worker_threads`), `@config/env` and anything resolving to `config/env*`, `@utils/credentials` and anything resolving to `**/credentials*`, anything resolving to `**/*.db` / `**/*.db.ts`.
 * Relative imports are resolved and must not land in a deny-floor file either.
+* The floor and the allow-list judge the imports a role **adds**. When a role rewrites an existing file, the specifiers that file already imported (for example a registry that imports `@config/env` and the credential helpers) are kept as they are and skipped; a new or changed specifier is checked in full. A new file has no such allowance.
 
 ### 6.4 Source checks
 

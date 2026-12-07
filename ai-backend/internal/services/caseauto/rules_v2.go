@@ -589,7 +589,14 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 	if wc.Imports != nil {
 		allowed = wc.Imports(kind, f.Path)
 	}
-	if err := CheckImports(f.Path, c, kind, allowed); err != nil {
+	// An existing file keeps the imports it already has (a registry such as his-frontend.app.ts
+	// legitimately imports @config/env and the credential helpers); the rules apply to what the
+	// role adds or changes, like the source rows of CheckSource.
+	var existing map[string]bool
+	if existed {
+		existing = importSet(string(old))
+	}
+	if err := CheckImports(f.Path, c, kind, allowed, existing); err != nil {
 		return err
 	}
 	if wc.Role == RoleSpec && isCaseSpec(f.Path, wc.Guard) {
@@ -668,11 +675,25 @@ func ImportDenied(spec, from string) (string, bool) {
 	return "", false
 }
 
+// importSet is the set of module specifiers imported by src.
+func importSet(src string) map[string]bool {
+	out := map[string]bool{}
+	for _, s := range ImportSpecs(src) {
+		out[s] = true
+	}
+	return out
+}
+
 // CheckImports applies §6.3 to one file: the deny floor first (relative imports resolved), then
 // the allow-list: @playwright/test, @config/targets, relative paths inside the repo, @fixtures
 // (and @fixtures/*) for specs, plus allowed (the caller's per-kind set and extra_imports).
-func CheckImports(rel, content, kind string, allowed map[string]bool) error {
+// existing holds the specifiers the file already imported before this write (nil for a new
+// file): they are kept as they are and skipped, so only imports the role adds are judged.
+func CheckImports(rel, content, kind string, allowed, existing map[string]bool) error {
 	for _, spec := range ImportSpecs(content) {
+		if existing[spec] {
+			continue
+		}
 		if why, denied := ImportDenied(spec, rel); denied {
 			return fmt.Errorf("%s: import %q: %s", rel, Clip(spec, 80), why)
 		}
