@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -33,11 +34,13 @@ const (
 	ReadBudgetSpent      = "budget spent: return your result now"
 	ReadStatusFull       = "full"
 	ReadStatusClipped    = "clipped"
+	ReadStatusRange      = "range" // a NEED of a line range: never counts as served in full
 	ReadStatusRefused    = "refused"
 	readRefusedTooMany   = "[refused: more than 8 requests in one reply]"
 	readRefusedBudget    = "[refused: the read budget of 64 KiB is spent]"
 	readTruncated        = "[truncated]"
-	readClippedMarkerFmt = "\n[clipped at 12 KiB of %d]"
+	readClippedMarkerFmt = "\n[clipped at 12 KiB of %d; read on with NEED: %s#L%d-%d]"
+	readRangeHeaderFmt   = "[lines %d-%d of %d]\n"
 )
 
 // Read request operations.
@@ -52,13 +55,28 @@ type ReadRequest struct {
 	Op      string // NEED | LIST | GREP
 	Target  RepoPath
 	Pattern string // GREP only
+	// FromLine/ToLine (1-based, inclusive) make a NEED read a line range ("#L<from>-<to>"):
+	// FromLine 0 = the whole file; ToLine 0 = up to the last line.
+	FromLine int
+	ToLine   int
+}
+
+// Label is the request's target as written: "<repo>:<path>", plus "#L<from>-<to>" for a range.
+func (r ReadRequest) Label() string {
+	if r.FromLine == 0 {
+		return r.Target.String()
+	}
+	if r.ToLine == 0 {
+		return fmt.Sprintf("%s#L%d", r.Target, r.FromLine)
+	}
+	return fmt.Sprintf("%s#L%d-%d", r.Target, r.FromLine, r.ToLine)
 }
 
 func (r ReadRequest) String() string {
 	if r.Op == ReadGrep {
 		return r.Op + " " + r.Target.String() + " " + r.Pattern
 	}
-	return r.Op + " " + r.Target.String()
+	return r.Op + " " + r.Label()
 }
 
 var (
@@ -66,6 +84,7 @@ var (
 	resultMarkRe  = regexp.MustCompile(`(?m)^[ \t]*(?:FILE|HANDOFF|REVIEW):`)
 	anyFenceRe    = regexp.MustCompile("(?m)^[ \t]*```")
 	readStubDropR = regexp.MustCompile(`(?m)^=== (?:NEED|LIST|GREP) (\S+)`)
+	lineRangeRe   = regexp.MustCompile(`#L([0-9]+)(?:-L?([0-9]+))?$`)
 )
 
 // ReplyKind says what a role reply is.
@@ -119,6 +138,20 @@ func parseReadRequest(op, arg string) (ReadRequest, error) {
 	i := strings.IndexByte(target, ':')
 	if i <= 0 {
 		return req, fmt.Errorf("%s needs <repo>:<path>: %q", op, Clip(arg, 120))
+	}
+	if op == ReadNeed {
+		if m := lineRangeRe.FindStringSubmatchIndex(target); m != nil {
+			from, _ := strconv.Atoi(target[m[2]:m[3]])
+			to := 0
+			if m[4] >= 0 {
+				to, _ = strconv.Atoi(target[m[4]:m[5]])
+			}
+			if from < 1 || (m[4] >= 0 && to < from) {
+				return req, fmt.Errorf("NEED needs a line range #L<from>-<to> with 1 <= from <= to: %q", Clip(arg, 120))
+			}
+			req.FromLine, req.ToLine = from, to
+			target = target[:m[0]]
+		}
 	}
 	req.Target = RepoPath{Repo: target[:i], Path: target[i+1:]}
 	if op != ReadNeed && (req.Target.Path == "" || req.Target.Path == "/") {
@@ -255,7 +288,7 @@ func (s *ReadSession) Answer(reqs []ReadRequest) ReadAnswer {
 	var text, stub strings.Builder
 	text.WriteString(ReadPreface + "\n")
 	for i, it := range ans.Items {
-		fmt.Fprintf(&text, "\n=== %s %s (%d bytes, %s) ===\n%s\n", it.Request.Op, it.Request.Target, it.Bytes, it.Status, it.Text)
+		fmt.Fprintf(&text, "\n=== %s %s (%d bytes, %s) ===\n%s\n", it.Request.Op, it.Request.Label(), it.Bytes, it.Status, it.Text)
 		if i > 0 {
 			stub.WriteByte('\n')
 		}
@@ -299,9 +332,55 @@ func (s *ReadSession) item(req ReadRequest, status, text string) ReadServed {
 		n = len(text)
 	}
 	verb := map[string]string{ReadNeed: "read", ReadList: "list", ReadGrep: "grep"}[req.Op]
+	label := req.Target.String()
+	if req.Op == ReadNeed {
+		label = req.Label()
+	}
 	return ReadServed{Request: req, Status: status, Bytes: n, Text: text,
-		Log:  fmt.Sprintf("%s %s (%d, %s)", req.Op, req.Target, n, status),
-		Stub: fmt.Sprintf("[%s %s @%s (%d, %s)]", verb, req.Target, s.sha(req.Target.Repo), n, status)}
+		Log:  fmt.Sprintf("%s %s (%d, %s)", req.Op, label, n, status),
+		Stub: fmt.Sprintf("[%s %s @%s (%d, %s)]", verb, label, s.sha(req.Target.Repo), n, status)}
+}
+
+// serveRange serves lines FromLine..ToLine of text, each prefixed "<n>| ", after a
+// "[lines a-b of N]" header. It is clipped at 12 KiB like any file outside the write scope, with
+// a marker naming the next range; a range is never served in full (no blind rewrites, §6.2).
+func (s *ReadSession) serveRange(req ReadRequest, text string) ReadServed {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	total := countLines(text)
+	if req.FromLine > total {
+		return s.refuse(req, fmt.Sprintf("[refused: the file has %d lines]", total))
+	}
+	to := req.ToLine
+	if to == 0 || to > total {
+		to = total
+	}
+	var sb strings.Builder
+	last := req.FromLine - 1
+	for n := req.FromLine; n <= to; n++ {
+		l := fmt.Sprintf("%d| %s\n", n, lines[n-1])
+		if sb.Len()+len(l) > ReadClipBytes {
+			if n == req.FromLine { // one line over 12 KiB: serve its head
+				sb.WriteString(clipBytes(l, ReadClipBytes))
+				last = n
+			}
+			break
+		}
+		sb.WriteString(l)
+		last = n
+	}
+	out := fmt.Sprintf(readRangeHeaderFmt, req.FromLine, last, total) + sb.String()
+	if last < to {
+		out += fmt.Sprintf("[clipped at 12 KiB; read on with NEED: %s#L%d-%d]", req.Target, last+1, to)
+	}
+	return s.item(req, ReadStatusRange, out)
+}
+
+// countLines is the number of lines of text (a last line without "\n" counts; "" has none).
+func countLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	return strings.Count(strings.TrimSuffix(text, "\n"), "\n") + 1
 }
 
 func (s *ReadSession) refuse(req ReadRequest, why string) ReadServed {
@@ -316,6 +395,9 @@ func (s *ReadSession) serve(req ReadRequest) ReadServed {
 			return s.refuse(req, refusal)
 		}
 		text := string(b)
+		if req.FromLine > 0 {
+			return s.serveRange(req, text)
+		}
 		limit := ReadClipBytes
 		if s.cfg.WriteScope != nil && s.cfg.WriteScope(req.Target) {
 			limit = ReadFullBytes
@@ -324,7 +406,9 @@ func (s *ReadSession) serve(req ReadRequest) ReadServed {
 			return s.item(req, ReadStatusFull, text)
 		}
 		// A write-scope file over 20 KiB is read-only (§6.2) and clipped like any other file.
-		return s.item(req, ReadStatusClipped, clipBytes(text, ReadClipBytes)+fmt.Sprintf(readClippedMarkerFmt, len(b)))
+		cut := clipBytes(text, ReadClipBytes)
+		next := strings.Count(cut, "\n") + 1 // the line the clip cut (or the first unread one)
+		return s.item(req, ReadStatusClipped, cut+fmt.Sprintf(readClippedMarkerFmt, len(b), req.Target, next, countLines(text)))
 	case ReadList:
 		return s.list(req)
 	case ReadGrep:
