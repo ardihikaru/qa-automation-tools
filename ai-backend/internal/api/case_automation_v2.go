@@ -257,10 +257,10 @@ type navRoutes struct{ d *db.DB }
 // CaseRoutes returns the web routes linked to the case in the navigation map (direct links
 // first: scenario, spec; then through the story's features).
 func (n navRoutes) CaseRoutes(ctx context.Context, job caseauto.Job) ([]caseauto.CaseRoute, error) {
-	rows, err := n.d.Query(ctx, `SELECT r.app, r.path, r.page_objects, MIN(CASE l.source WHEN 'spec' THEN 0 WHEN 'scenario' THEN 1 ELSE 2 END) AS rank
+	rows, err := n.d.Query(ctx, `SELECT r.app, r.path, r.page_objects, MIN(CASE l.source WHEN 'spec' THEN 0 WHEN 'scenario' THEN 1 ELSE 2 END) AS link_rank
 		FROM nav_links l JOIN nav_routes r ON r.product_id = l.product_id AND r.route_key = l.route_key
 		WHERE l.product_id = ? AND l.ref_type = 'case' AND l.ref = ? AND r.surface = 'web'
-		GROUP BY r.route_key, r.app, r.path, r.page_objects ORDER BY rank, r.path LIMIT 20`, job.ProductID, job.Case.Code)
+		GROUP BY r.route_key, r.app, r.path, r.page_objects ORDER BY link_rank, r.path LIMIT 20`, job.ProductID, job.Case.Code)
 	if err != nil {
 		return nil, err
 	}
