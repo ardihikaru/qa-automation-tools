@@ -8,6 +8,8 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { unzipSync, Unzip, UnzipInflate } from 'fflate';
+import { createHash } from 'crypto';
 import { within } from './caseFs';
 
 export interface ReportConfig {
@@ -129,6 +131,67 @@ function* reportStrings(node: unknown): Generator<string> {
   }
 }
 
+/** Inspect ZIP attachments before exposing them. Limits apply to the sum of expanded entries. */
+function scanArchive(file: string, secrets: string[]): string {
+  try {
+    if (fs.statSync(file).size > MAX_SCAN_BYTES) throw new Error('archive too large');
+    let count = 0;
+    let expanded = 0;
+    const names = new Set<string>();
+    const archive = fs.readFileSync(file);
+    const entries = unzipSync(archive, { filter: (entry) => {
+      if (names.has(entry.name)) throw new Error('duplicate archive entry');
+      names.add(entry.name);
+      if (++count > 10000 || entry.originalSize > MAX_SCAN_BYTES ||
+          (expanded += entry.originalSize) > MAX_SCAN_BYTES) throw new Error('archive too large');
+      return true;
+    } });
+    // unzipSync trusts central-directory sizes; verify the complete streamed contents too.
+    const seen = new Set<string>();
+    let streamedBytes = 0;
+    let pending = 0;
+    const unzip = new Unzip((entry) => {
+      if (seen.has(entry.name) || !Object.hasOwn(entries, entry.name)) throw new Error('entry mismatch');
+      seen.add(entry.name);
+      pending++;
+      let size = 0;
+      const hash = createHash('sha256');
+      entry.ondata = (error, chunk, final) => {
+        if (error) throw error;
+        size += chunk.length;
+        streamedBytes += chunk.length;
+        if (streamedBytes > MAX_SCAN_BYTES) throw new Error('archive too large');
+        hash.update(chunk);
+        if (final) {
+          const expected = entries[entry.name];
+          if (size !== expected.length || hash.digest('hex') !== createHash('sha256').update(expected).digest('hex'))
+            throw new Error('entry content mismatch');
+          pending--;
+        }
+      };
+      entry.start();
+    });
+    unzip.register(UnzipInflate);
+    for (let offset = 0; offset < archive.length; offset += 1024)
+      unzip.push(archive.subarray(offset, offset + 1024), offset + 1024 >= archive.length);
+    if (pending || seen.size !== names.size) throw new Error('incomplete archive');
+    for (const [name, data] of Object.entries(entries)) {
+      if (name.toLowerCase().endsWith('.zip')) throw new Error('nested archive');
+      const content = Buffer.from(data).toString('utf8');
+      if (leaksSecret(content, secrets)) return 'withheld: secret found in archive';
+      for (const line of content.split('\n')) {
+        try {
+          for (const part of reportStrings(JSON.parse(line)))
+            if (leaksSecret(part, secrets)) return 'withheld: secret found in archive';
+        } catch { /* Binary and non-JSON entries are scanned as text above. */ }
+      }
+    }
+    return '';
+  } catch {
+    return 'withheld: archive could not be checked';
+  }
+}
+
 /**
  * The publish gate: '' when the report may be published, else the reason it is withheld. Reads
  * results.json in full (parsed, so JSON escaping cannot hide a value) and every text file in
@@ -153,8 +216,14 @@ export function secretCheck(runDir: string, reportDir: string, secrets: string[]
     /* no attachments */
   }
   for (const f of files) {
-    if (!f.isFile() || !TEXT_EXT.has(path.extname(f.name).toLowerCase())) continue;
+    if (!f.isFile()) continue;
     const p = path.join(data, f.name);
+    if (path.extname(f.name).toLowerCase() === '.zip') {
+      const reason = scanArchive(p, secrets);
+      if (reason) return reason;
+      continue;
+    }
+    if (!TEXT_EXT.has(path.extname(f.name).toLowerCase())) continue;
     if (fs.statSync(p).size > MAX_SCAN_BYTES) return `withheld: attachment ${f.name} too large to check`;
     if (leaksSecret(fs.readFileSync(p, 'utf8'), secrets)) return `withheld: secret found in attachment ${f.name}`;
   }

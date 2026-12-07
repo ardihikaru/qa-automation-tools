@@ -252,7 +252,7 @@ test('caseRun: npm ci then playwright, minimal env, redacted events, report and 
   assert.deepEqual(calls.map((c) => [c.cmd, c.args[0]]), [['npm', 'ci'], ['npx', 'playwright'], ['npx', 'playwright']]);
   assert.deepEqual(calls[1].args, ['playwright', 'install', 'chromium'], 'web specs install the repo\'s browser build');
   const pw = calls[2];
-  assert.deepEqual(pw.args, ['playwright', 'test', 'tests/web/a.spec.ts', '--project=web-*', '-g', 'TC-REG-001', '--workers=1', '--retries=0', '--reporter=json,list']);
+  assert.deepEqual(pw.args, ['playwright', 'test', 'tests/web/a.spec.ts', '--project=web-*', '-g', 'TC-REG-001', '--workers=1', '--retries=0', '--trace=retain-on-failure', '--reporter=json,list']);
   for (const c of calls) {
     assert.equal(c.opts.shell, false);
     assert.equal(c.opts.detached, true);

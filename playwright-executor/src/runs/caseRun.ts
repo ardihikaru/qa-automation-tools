@@ -325,6 +325,7 @@ export async function caseRun(
     params.case_code,
     '--workers=1',
     '--retries=0',
+    '--trace=retain-on-failure',
     ...(params.repeat_each !== undefined ? [`--repeat-each=${params.repeat_each}`] : []),
     `--reporter=${['json', 'list', htmlReport ? 'html' : '', cfg.navReporter, bt?.reporter].filter(Boolean).join(',')}`,
   ];

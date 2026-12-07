@@ -5,6 +5,7 @@ import { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { strToU8, zipSync } from 'fflate';
 import { ExecutorConfig } from '../src/config';
 import { RunQueue } from '../src/queue';
 import {
@@ -166,4 +167,32 @@ test('GET /v1/runs/:id/report/<path>: bearer, instance, content type, Range and 
   } finally {
     srv.close();
   }
+});
+
+
+test('trace archives are inspected before publication, including compressed secrets', () => {
+  for (const [contents, available] of [['safe content', true], ['password=secretvalue', false]] as const) {
+    const root = tmp();
+    const d = runDir(root);
+    fs.writeFileSync(path.join(d, 'report/data/trace.zip'), zipSync({ 'trace.network': strToU8(contents) }));
+    const result = publishReport(cfgIn(root), d, 'run-trace', '', ['secretvalue'], noop);
+    assert.equal(result.available, available);
+  }
+});
+
+test('malformed trace archives are withheld', () => {
+  const root = tmp();
+  const d = runDir(root, { suites: [] }, { 'trace.zip': 'invalid archive' });
+  assert.match(publishReport(cfgIn(root), d, 'run-bad', '', [], noop).reason ?? '', /^withheld/);
+});
+
+test('trace archive with a forged uncompressed size is withheld', () => {
+  const root = tmp();
+  const d = runDir(root);
+  const zip = Buffer.from(zipSync({ 'trace.network': strToU8('password=secretvalue') }));
+  const central = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  assert.ok(central >= 0);
+  zip.writeUInt32LE(0, central + 24);
+  fs.writeFileSync(path.join(d, 'report/data/trace.zip'), zip);
+  assert.match(publishReport(cfgIn(root), d, 'run-forged', '', ['secretvalue'], noop).reason ?? '', /^withheld/);
 });
