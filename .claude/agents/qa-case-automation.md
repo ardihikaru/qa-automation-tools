@@ -1,6 +1,6 @@
 ---
 name: qa-case-automation
-description: Runs and creates SUT test-case automation end to end through the qa-tool (Run an existing spec, or Create automation with claude-v3), watches the live job events, handles the approval step (dashboard or GAOS Inbox) and reports the verdict, PR and any failure cause. Use to execute or debug one case's run/create job, or to verify the pipeline after a deploy. Not for deploys, schema changes or editing the automation repo by hand.
+description: Runs and creates SUT test-case automation end to end through the qa-tool (Run an existing spec, or Create automation with claude-ardi), watches the live job events, handles the approval step (dashboard or GAOS Inbox) and reports the verdict, PR and any failure cause. Use to execute or debug one case's run/create job, or to verify the pipeline after a deploy. Not for deploys, schema changes or editing the automation repo by hand.
 tools: Bash, Read, Grep, Glob
 skills:
   - case-automation-runbook

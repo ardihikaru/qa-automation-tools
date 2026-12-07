@@ -1,6 +1,6 @@
 ---
 name: case-automation-runbook
-description: Run an existing SUT test case's Playwright spec, or create a new automation spec for a case with claude-v3, through the qa-tool (job states, live event log, approval via dashboard or GAOS Inbox, PR on the automation repo). Use when asked to run/rerun/create automation for a case, watch or debug a case_run/case_create job, or fix why one is stuck or failed.
+description: Run an existing SUT test case's Playwright spec, or create a new automation spec for a case with claude-ardi, through the qa-tool (job states, live event log, approval via dashboard or GAOS Inbox, PR on the automation repo). Use when asked to run/rerun/create automation for a case, watch or debug a case_run/case_create job, or fix why one is stuck or failed.
 ---
 
 # Case automation runbook
@@ -9,7 +9,7 @@ Contract: [docs/designs/CASE_AUTOMATION.md](../../../docs/designs/CASE_AUTOMATIO
 
 ## Flow
 - **Run** (case has `spec_paths`): `POST /api/products/{id}/knowledge/test-cases/{code}/run` → job `case_run` → executor runs `playwright test <spec> -g <CODE>` in the product's automation clone → report → `caseresults.Save` (`kb_case_results`) → GAOS push.
-- **Create** (no spec): `POST .../create-automation` → job `case_create`: `prepare` (worktree `<root>.branches/qa-auto--<code>`, branch `qa-auto/<code>`) → `generate` (claude-v3 via `ai.Service` only) → `write` → `run` → `repair` (≤3) → `approval` → `push` → `pr` → `done`.
+- **Create** (no spec): `POST .../create-automation` → job `case_create`: `prepare` (worktree `<root>.branches/qa-auto--<code>`, branch `qa-auto/<code>`) → `generate` (claude-ardi via `ai.Service` only) → `write` → `run` → `repair` (≤3) → `approval` → `push` → `pr` → `done`.
 - **Approval** has two doors: dashboard card (Approve / Reject / Needs changes) and, if the product is GAOS-integrated, an Inbox item `qa-<job>-pr`. First answer wins. `changes` loops ≤2 times (`qa-<job>-pr2`). Nothing is pushed before approval.
 
 ## Watching
@@ -32,6 +32,6 @@ Contract: [docs/designs/CASE_AUTOMATION.md](../../../docs/designs/CASE_AUTOMATIO
 | orphaned job after restart | a job with an open approval resumes; others are failed by `FailOrphanedJobs` |
 
 ## Rules
-- All LLM calls: `ai.Service` / claude-v3 via ai-manager. Never from the executor.
+- All LLM calls: `ai.Service` / claude-ardi via ai-manager. Never from the executor.
 - Writes to the automation repo only through `repoWriteAllowed(push|open_pr)`; staging only; never print env files, tokens or the executor bearer.
 - Verify DB-backed code with a scratch MySQL (`QA_TEST_MYSQL_DSN`, e.g. `docker run mysql:8.0`); never the `qa_automation` schema.

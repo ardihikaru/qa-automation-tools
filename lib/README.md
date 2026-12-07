@@ -55,7 +55,7 @@ Who imports it (checked by grep across `dashboard`, `playwright-executor` and `t
   | `AI_MANAGER_URL` | an in-code default URL |
   | `AI_MANAGER_LOGIN_ID` | empty string |
   | `AI_MANAGER_SECRET_KEY` | empty string |
-  | `AI_MANAGER_PROVIDER` | `claude-v3` |
+  | `AI_MANAGER_PROVIDER` | `claude-ardi` |
   | `AI_MANAGER_NO_FALLBACK` | `true` (any value other than `false`) |
   | `AI_MANAGER_MODEL` | empty string |
   | `AI_TIMEOUT_SECONDS` | `180` |

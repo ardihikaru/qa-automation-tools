@@ -16,7 +16,7 @@ func TestHandleSettings_NoSecrets(t *testing.T) {
 	r := &Router{}
 	r.SetSettings(SettingsInfo{
 		AIProvider: "ai-manager", ManagerURL: "http://user:pw@10.8.0.4:8099/v1/chat?k=secret",
-		ManagerProvider: "claude-v3", NoFallback: true, TimeoutSeconds: 180,
+		ManagerProvider: "claude-ardi", NoFallback: true, TimeoutSeconds: 180,
 		ExecutorURL: "http://10.8.0.9:8141",
 	})
 	rec := httptest.NewRecorder()
@@ -34,19 +34,19 @@ func TestHandleSettings_NoSecrets(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.AI.GatewayHost != "10.8.0.4:8099" || !got.AI.PinnedToClaudeV3 {
+	if got.AI.GatewayHost != "10.8.0.4:8099" || !got.AI.Pinned {
 		t.Fatalf("unexpected: %+v", got.AI)
 	}
 }
 
 func TestHandleSettings_PinnedFalseWhenFallbackOn(t *testing.T) {
 	r := &Router{}
-	r.SetSettings(SettingsInfo{AIProvider: "ai-manager", ManagerProvider: "claude-v3", NoFallback: false})
+	r.SetSettings(SettingsInfo{AIProvider: "ai-manager", ManagerProvider: "claude-ardi", NoFallback: false})
 	rec := httptest.NewRecorder()
 	r.handleSettings(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
 	var got settingsResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
-	if got.AI.PinnedToClaudeV3 {
+	if got.AI.Pinned {
 		t.Fatal("must not report pinned when fallback is enabled")
 	}
 }

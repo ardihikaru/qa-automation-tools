@@ -11,8 +11,8 @@ Everything private travels over the WireGuard mesh `10.8.0.0/24` (hub: `edge-hos
 | Edge | `edge-host` | 203.0.113.10 / 10.8.0.1 | nginx, TLS (Let's Encrypt lineage `qa-tool-mfardiansyah`), `/etc/nginx/conf.d/qa-tool.conf` |
 | App | `app-host` | 10.8.0.9:8140 (default instance), 10.8.0.9:8150 (`personal`, the public domain) | Docker Compose: `dashboard` (nginx + SPA, proxies `/api`, `/health`) and `backend` (Go, :8080 internal) |
 | DB | `db-host` | 10.8.0.4:5306 | MySQL 8 `master-compose-ai-mysqldb-master-1`, database `qa_automation`, user `qa_automation` |
-| AI | `db-host` | 10.8.0.4:8099 | ai-manager (`POST /v1/chat`, Basic auth), always with `provider: claude-v3`, `no_fallback` |
-| LLM | `app-host` | 10.8.0.9:8105 | ai-claude-cli, ai-manager's `claude-v3` upstream (`claude-opus-5`). Same host as the app, but it is only ever called *through* ai-manager. **The only LLM path** (MiniMax is dormant) |
+| AI | `db-host` | 10.8.0.4:8099 | ai-manager (`POST /v1/chat`, Basic auth), always with `provider: claude-ardi`, `no_fallback` |
+| LLM | `app-host` | 10.8.0.9:8106 | ai-claude-cli, ai-manager's `claude-ardi` upstream (`claude-opus-5`). Same host as the app, but it is only ever called *through* ai-manager. **The only LLM path** (MiniMax is dormant) |
 | Browser | `app-host` | 10.8.0.9:8141 | playwright-executor: systemd **user** unit, not part of this compose stack. Capped at 2.5 GiB / 60 % CPU. The backend calls it for `/api/jobs/*`. See [../playwright-executor](../playwright-executor/README.md) |
 
 ## Interface
@@ -60,7 +60,7 @@ QATOOL_INSTANCE=personal deploy/qa-tool/deploy.sh   # uses .env.personal
 
 ## Verification
 - Deploy: `ssh app-host '~/devel/projects/qa-automation-tools/deploy/qa-tool/deploy.sh'`
-- Health from WG: `curl -s http://10.8.0.9:8140/health` should show `database: connected`, `ai_provider: ai-manager`, `ai_upstream: claude-v3`, `ai: ok`, `executor: ok`.
+- Health from WG: `curl -s http://10.8.0.9:8140/health` should show `database: connected`, `ai_provider: ai-manager`, `ai_upstream: claude-ardi`, `ai: ok`, `executor: ok`.
 - Public: `curl -sI https://qa-tool.mfardiansyah.id` returns `200`. `/api/auth/me` returns `401` until you log in.
 - AI round trip on app-host: `docker compose -f deploy/qa-tool/docker-compose.prod.yml exec backend wget -qO- localhost:8080/health`
 - Logs: `docker compose -f deploy/qa-tool/docker-compose.prod.yml logs -f backend`

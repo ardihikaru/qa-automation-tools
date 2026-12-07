@@ -415,7 +415,7 @@ func LoadConfig() *Config {
 				ManagerURL:        getEnvString("AI_MANAGER_URL", "http://127.0.0.1:8099"),
 				ManagerLoginID:    getEnvString("AI_MANAGER_LOGIN_ID", ""),
 				ManagerSecretKey:  getEnvString("AI_MANAGER_SECRET_KEY", ""),
-				ManagerProvider:   getEnvString("AI_MANAGER_PROVIDER", "claude-v3"),
+				ManagerProvider:   getEnvString("AI_MANAGER_PROVIDER", "claude-ardi"),
 				ManagerModel:      getEnvString("AI_MANAGER_MODEL", ""),
 				ManagerNoFallback: getEnvBool("AI_MANAGER_NO_FALLBACK", true),
 				// Unset = default model; set but empty = translation disabled.

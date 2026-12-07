@@ -19,7 +19,7 @@ interface SettingsResponse {
     no_fallback: boolean;
     timeout_seconds: number;
     health: string;
-    pinned_to_claude_v3: boolean;
+    pinned: boolean;
   };
   executor: { host: string; status: string };
   database: string;
@@ -233,13 +233,13 @@ function OverviewTab() {
           <section className="card">
             <div className="card-header flex items-center justify-between">
               <h3 className="text-lg font-semibold">AI</h3>
-              {data.ai.pinned_to_claude_v3 ? (
+              {data.ai.pinned ? (
                 <span className="badge badge-success inline-flex gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5" /> Pinned to claude-v3
+                  <ShieldCheck className="w-3.5 h-3.5" /> Pinned to {data.ai.upstream || "upstream"}
                 </span>
               ) : (
                 <span className="badge badge-error inline-flex gap-1">
-                  <ShieldAlert className="w-3.5 h-3.5" /> Not pinned to claude-v3
+                  <ShieldAlert className="w-3.5 h-3.5" /> Not pinned (fallback on)
                 </span>
               )}
             </div>
@@ -293,8 +293,8 @@ function OverviewTab() {
             <li>The dashboard calls the Go backend on same-origin <code>/api</code> (cookie auth).</li>
             <li>Run QA / Generate docs: the backend submits a run to <b>playwright-executor</b> and polls it.</li>
             <li>The executor drives Chromium against SUT staging (one run at a time, 2.5 GiB / 60% CPU cap).</li>
-            <li>Issues are stored in MySQL; docs are written by <b>claude-v3</b> through <b>ai-manager</b>.</li>
-            <li>Every LLM call goes ai-manager → claude-v3, with fallback disabled.</li>
+            <li>Issues are stored in MySQL; docs are written by the pinned Claude upstream through <b>ai-manager</b>.</li>
+            <li>Every LLM call goes ai-manager → the pinned upstream, with fallback disabled.</li>
           </ol>
         </div>
       </section>
@@ -334,7 +334,7 @@ function ArchitectureDiagram() {
         <Arrow x1={330} y1={44} x2={400} y2={44} />
 
         <Box x={200} y={120} label="ai-manager" sub="db-host :8099" />
-        <Box x={400} y={120} label="claude-v3" sub="ai-claude-cli :8105" tone="green" w={150} />
+        <Box x={400} y={120} label="claude-ardi" sub="ai-claude-cli :8106" tone="green" w={150} />
         <Arrow x1={265} y1={68} x2={265} y2={120} />
         <Arrow x1={330} y1={144} x2={400} y2={144} />
 

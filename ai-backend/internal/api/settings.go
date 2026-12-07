@@ -18,7 +18,7 @@ const DefaultTimezone = "Asia/Jakarta"
 type SettingsInfo struct {
 	AIProvider      string // AI_PROVIDER
 	ManagerURL      string // AI_MANAGER_URL (host only is returned)
-	ManagerProvider string // AI_MANAGER_PROVIDER (expected: claude-v3)
+	ManagerProvider string // AI_MANAGER_PROVIDER (production: claude-ardi)
 	ManagerModel    string // AI_MANAGER_MODEL ("" = upstream default)
 	NoFallback      bool   // AI_MANAGER_NO_FALLBACK
 	TimeoutSeconds  int    // AI_TIMEOUT_SECONDS
@@ -37,7 +37,7 @@ type settingsAI struct {
 	NoFallback       bool   `json:"no_fallback"`
 	TimeoutSeconds   int    `json:"timeout_seconds"`
 	Health           string `json:"health"`
-	PinnedToClaudeV3 bool   `json:"pinned_to_claude_v3"`
+	Pinned           bool   `json:"pinned"`
 }
 
 type settingsResponse struct {
@@ -140,7 +140,7 @@ func (r *Router) handleSettings(w http.ResponseWriter, req *http.Request) {
 	}
 	model := s.ManagerModel
 	if model == "" {
-		model = "(claude-v3 default)"
+		model = "(upstream default)"
 	}
 	execStatus := "not_configured"
 	if r.executor != nil {
@@ -161,7 +161,7 @@ func (r *Router) handleSettings(w http.ResponseWriter, req *http.Request) {
 			NoFallback:       s.NoFallback,
 			TimeoutSeconds:   s.TimeoutSeconds,
 			Health:           aiHealth,
-			PinnedToClaudeV3: s.AIProvider == "ai-manager" && s.ManagerProvider == "claude-v3" && s.NoFallback,
+			Pinned:           s.AIProvider == "ai-manager" && s.ManagerProvider != "" && s.NoFallback,
 		},
 		Executor: map[string]string{
 			"host":   hostOnly(s.ExecutorURL),

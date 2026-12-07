@@ -40,7 +40,7 @@ The result is cached in a package-level singleton. Consumers include
 | `AI_MANAGER_URL` | `Backend.AI.ManagerURL` | `http://10.8.0.4:8099` |
 | `AI_MANAGER_LOGIN_ID` | `Backend.AI.ManagerLoginID` | empty (secret) |
 | `AI_MANAGER_SECRET_KEY` | `Backend.AI.ManagerSecretKey` | empty (secret) |
-| `AI_MANAGER_PROVIDER` | `Backend.AI.ManagerProvider` | `claude-v3` |
+| `AI_MANAGER_PROVIDER` | `Backend.AI.ManagerProvider` | `claude-ardi` |
 | `AI_MANAGER_NO_FALLBACK` | `Backend.AI.ManagerNoFallback` | `true` |
 | `AI_MANAGER_MODEL` | `Backend.AI.ManagerModel` | empty |
 | `AI_TRANSLATION_MODEL` | `Backend.AI.TranslationModel` | `claude-haiku-5-5`; set but empty disables knowledge translation |

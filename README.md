@@ -117,21 +117,21 @@ for details.
  │                                 │ 1 browser at a time   │  │                              │
  │                                 └───────────────────────┘  │                              │
  │  systemd --user                 ┌───────────────────────┐  │                              │
- │                                 │ ai-claude-cli :8105   │◀─┼───────────────┐              │
- │                                 │ ("claude-v3")         │  │               │              │
+ │                                 │ ai-claude-cli :8106   │◀─┼───────────────┐              │
+ │                                 │ ("claude-ardi")       │  │               │              │
  │                                 └───────────────────────┘  │               │              │
  └────────────────────────────────────────────────────────────┼───────────────┼──────────────┘
                                                               │ WireGuard     │
  ┌──────────────── db-host 10.8.0.4 ──────────────────────▼───────────────┼──────┐
  │  MySQL 8 :5306 (schema qa_automation)   ai-manager :8099 POST /v1/chat ─────┘      │
- │                                         provider=claude-v3, no_fallback=true       │
+ │                                         provider=claude-ardi, no_fallback=true     │
  └────────────────────────────────────────────────────────────────────────────────────┘
 
   this-qa-automation-system-playwright ──▶ ai-backend + dashboard (self-tests)
 ```
 
 - **ai-backend** is the Go API. It stores flows, issues, skills, learning data, cost data and jobs in MySQL 8.
-  Every LLM call goes through `internal/services/ai` (`ai.Service` → ai-manager → **claude-v3**, with `no_fallback`).
+  Every LLM call goes through `internal/services/ai` (`ai.Service` → ai-manager → **claude-ardi**, with `no_fallback`).
   Case automation jobs (`case_run`, `case_create`) are enqueued by the case endpoints; `case_run` is dispatched to playwright-executor (`internal/api/jobs_executor.go`).
 - **playwright-executor** is the only place Playwright runs. It is a small Node/TS service on app-host, run as a
   systemd user unit with Node from mise, and capped by its cgroup at 2.5 GiB RAM and 60 % of all CPUs.
@@ -140,7 +140,7 @@ for details.
 - **dashboard** is the React + Vite UI. Every route except `/login` is gated by a cookie-session login.
 - The old `playwright-qa`, `playwright-docs` prototypes and the dashboard-driven `qa_run` / `docs_generate` jobs were removed (legacy cleanup). Git history keeps them.
 - **this-qa-automation-system-playwright** is the E2E self-verification suite for the backend API and the dashboard.
-- **LLM policy:** ai-manager pinned to `claude-v3` (the Claude CLI REST on app-host) is the only supported path.
+- **LLM policy:** ai-manager pinned to `claude-ardi` (the Claude CLI REST on app-host) is the only supported path.
   The MiniMax provider code is **dormant**: it is never selected by default and must not be switched on without the owner's explicit approval.
 
 ## Subdirectories & System Boundaries
@@ -150,7 +150,7 @@ for details.
   - [internal/auth](./ai-backend/internal/auth/README.md): bcrypt passwords, MySQL `sessions`, `Require` middleware.
   - [internal/config](./ai-backend/internal/config/README.md): `LoadConfig` (env > `.env` > `config.yaml`) and the `GetDatabaseURL` MySQL DSN.
   - [internal/db](./ai-backend/internal/db/README.md): MySQL 8 connection pool and idempotent `RunMigrations`.
-  - [internal/services/ai](./ai-backend/internal/services/ai/README.md): `ChatProvider`. `aiManagerProvider` (claude-v3) is the only supported provider; `minimaxProvider` is dormant.
+  - [internal/services/ai](./ai-backend/internal/services/ai/README.md): `ChatProvider`. `aiManagerProvider` (claude-ardi) is the only supported provider; `minimaxProvider` is dormant.
   - `internal/services/executor`: playwright-executor client (`Submit`, `Get`, `Wait`, `Health`).
   - [internal/services/skills](./ai-backend/internal/services/skills/README.md): skill registry (`skills`, `skill_logs`) and built-in skills.
   - [internal/services/learning](./ai-backend/internal/services/learning/README.md): legacy learning cache and navigation edges of the removed crawler (no longer read by the dashboard).
@@ -169,7 +169,7 @@ for details.
 - **Auth depends on the DB.** `ai-backend/cmd/server/main.go` wires cookie-session auth (`router.SetAuth`) only when `db.NewConnection` succeeds.
   If `/health` reports `"database":"disconnected"`, the API is open.
 - **Migrations are explicit.** The server never migrates. Run `go run ./cmd/databasemigration`. It is idempotent: `CREATE TABLE IF NOT EXISTS`, append-only.
-- **One LLM path: ai-manager → claude-v3.** Backend LLM calls go through `ChatProvider`, which is pinned to `AI_MANAGER_PROVIDER=claude-v3` with `AI_MANAGER_NO_FALLBACK=true`.
+- **One LLM path: ai-manager → claude-ardi.** Backend LLM calls go through `ChatProvider`, which is pinned to `AI_MANAGER_PROVIDER=claude-ardi` with `AI_MANAGER_NO_FALLBACK=true`.
   `AI_PROVIDER=minimax` still exists in code but is dormant and needs explicit owner approval. playwright-executor makes no LLM calls.
 - **Playwright runs only in playwright-executor.** It is bound to the WireGuard IP, runs one browser at a time, and its systemd cgroup caps it at `MemoryMax=2560M` and `CPUQuota = nproc × 60 %`.
   It only runs specs from the configured repo pool against allow-listed hosts. When `PLAYWRIGHT_EXECUTOR_URL` is empty, `case_run` jobs fail with "playwright-executor is not configured".
@@ -180,7 +180,7 @@ for details.
 ## Global Side Effects
 
 - MySQL 8 database (`qa_automation`): see [ai-backend/internal/db](./ai-backend/internal/db/README.md) for tables.
-- Outbound LLM calls to ai-manager (`POST {AI_MANAGER_URL}/v1/chat`, default `http://10.8.0.4:8099` over WireGuard), always answered by `claude-v3`. ai-manager bills and logs these calls.
+- Outbound LLM calls to ai-manager (`POST {AI_MANAGER_URL}/v1/chat`, default `http://10.8.0.4:8099` over WireGuard), always answered by `claude-ardi`. ai-manager bills and logs these calls.
 - playwright-executor runs `npx playwright test` inside the product's repo-pool checkout on app-host for `case_run`.
 - Read-only user import from the taskmgr Neo4j at backend startup, when `TASKMGR_NEO4J_URI` is set.
 - The self-test suite mutates backend data: it creates and deletes learning records.
@@ -210,7 +210,7 @@ for details.
 ### Required Access
 
 - A MySQL 8 database (production uses `qa_automation` on db-host over WireGuard)
-- ai-manager credentials (`AI_MANAGER_LOGIN_ID` / `AI_MANAGER_SECRET_KEY`) and WireGuard access to it. No other LLM credentials are needed: claude-v3 via ai-manager is the only supported path.
+- ai-manager credentials (`AI_MANAGER_LOGIN_ID` / `AI_MANAGER_SECRET_KEY`) and WireGuard access to it. No other LLM credentials are needed: claude-ardi via ai-manager is the only supported path.
 - For real Playwright jobs: a reachable playwright-executor (`PLAYWRIGHT_EXECUTOR_URL` and `_TOKEN`). Without it, `case_run` jobs fail.
 
 ---
@@ -339,7 +339,7 @@ go build -o server ./cmd/server
 curl http://localhost:8080/health
 
 # Expected response shape:
-# {"ai":"ok","ai_provider":"ai-manager","ai_upstream":"claude-v3","database":"connected","executor":"ok","minimax":"not_configured","status":"ok"}
+# {"ai":"ok","ai_provider":"ai-manager","ai_upstream":"claude-ardi","database":"connected","executor":"ok","minimax":"not_configured","status":"ok"}
 ```
 
 ---
@@ -413,9 +413,9 @@ Loaded by `ai-backend/internal/config/config.go:LoadConfig` and `cmd/server/main
 | `AI_PROVIDER` | `ai-manager` (only supported value; `minimax` is dormant) | `ai-manager` |
 | `AI_MANAGER_URL` | ai-manager base URL | `http://10.8.0.4:8099` |
 | `AI_MANAGER_LOGIN_ID`, `AI_MANAGER_SECRET_KEY` | ai-manager HTTP Basic credentials | — |
-| `AI_MANAGER_PROVIDER`, `AI_MANAGER_NO_FALLBACK`, `AI_MANAGER_MODEL` | Upstream pinned inside ai-manager (Claude CLI REST on app-host `10.8.0.9:8105`) | `claude-v3`, `true`, empty (`claude-opus-5`) |
+| `AI_MANAGER_PROVIDER`, `AI_MANAGER_NO_FALLBACK`, `AI_MANAGER_MODEL` | Upstream pinned inside ai-manager (Claude CLI REST on app-host `10.8.0.9:8106`) | `claude-ardi`, `true`, empty (`claude-opus-5`) |
 | `AI_TIMEOUT_SECONDS` | LLM call timeout | `180` |
-| `AI_TRANSLATION_MODEL`, `TRANSLATE_CONCURRENCY` | Model for the EN to ID knowledge translation (sent per call through ai-manager, still pinned to claude-v3; set but empty disables it) and products translated in parallel | `claude-haiku-5-5`, `1` |
+| `AI_TRANSLATION_MODEL`, `TRANSLATE_CONCURRENCY` | Model for the EN to ID knowledge translation (sent per call through ai-manager, still pinned to claude-ardi; set but empty disables it) and products translated in parallel | `claude-haiku-5-5`, `1` |
 | `MINIMAX_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, `AI_CHAT_ENDPOINT` | **Dormant** MiniMax settings (unused) | `MiniMax-M2.5`, `https://api.minimax.io/v1`, `/chat/completions` |
 | `PLAYWRIGHT_EXECUTOR_URL`, `PLAYWRIGHT_EXECUTOR_TOKEN`, `PLAYWRIGHT_EXECUTOR_TIMEOUT_MINUTES` | playwright-executor endpoint, bearer token, max wait per job | empty (case_run fails), —, `30` |
 | `GAOS_API_URL`, `GAOS_API_TOKEN` | GAOS REST API base URL (https, or http to loopback/`10.8.0.0/24` only) and the QA bearer (`gaos_...`, secret); both empty = the GAOS integration is off ([GAOS_INTEGRATION.md](docs/designs/GAOS_INTEGRATION.md); how the two systems work together, both ways: [GAOS_COLLABORATION.md](docs/GAOS_COLLABORATION.md)) | empty, — |
