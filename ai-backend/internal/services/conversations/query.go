@@ -137,6 +137,28 @@ func GetByRef(ctx context.Context, d *db.DB, kind, ref string) (*Item, error) {
 	return it, err
 }
 
+// RoleConversations returns the role conversations of a v2 case_create job
+// (CASE_AUTOMATION_AGENT.md §9: kind job, ref "<job id>:<role>"), oldest first, at most 50.
+func RoleConversations(ctx context.Context, d *db.DB, jobID string) ([]Item, error) {
+	if strings.ContainsAny(jobID, "%_\\:") {
+		return []Item{}, nil
+	}
+	rows, err := d.Query(ctx, `SELECT `+itemCols+itemFrom+` WHERE c.kind = 'job' AND c.ref LIKE ? ORDER BY c.id LIMIT 50`, jobID+":%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Item{}
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *it)
+	}
+	return out, rows.Err()
+}
+
 // Messages returns the messages with seq > since, in order.
 func Messages(ctx context.Context, d *db.DB, id int64, since int) ([]Message, error) {
 	rows, err := d.Query(ctx, `SELECT seq, role, kind, content, created_at FROM ai_messages WHERE conversation_id = ? AND seq > ? ORDER BY seq`, id, since)
@@ -165,7 +187,8 @@ var (
 
 // ownerActive is true while the job or sync that owns c can still add messages (11.5).
 const ownerActive = `(
-	(c.kind = 'job' AND EXISTS (SELECT 1 FROM job_runs j WHERE j.id = c.ref COLLATE utf8mb4_general_ci AND j.status IN ('queued', 'running')))
+	(c.kind = 'job' AND EXISTS (SELECT 1 FROM job_runs j WHERE (j.id = c.ref COLLATE utf8mb4_general_ci
+		OR j.id = SUBSTRING_INDEX(c.ref, ':', 1) COLLATE utf8mb4_general_ci) AND j.status IN ('queued', 'running')))
 	OR (c.kind = 'sync' AND EXISTS (SELECT 1 FROM kb_syncs s WHERE CAST(s.id AS CHAR) = c.ref AND (s.status = 'running' OR s.ai_status = 'pending'))))`
 
 // Archive hides a conversation; one conditional statement, so the owner check cannot go stale.

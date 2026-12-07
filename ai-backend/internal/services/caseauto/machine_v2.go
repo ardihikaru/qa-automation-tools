@@ -1,0 +1,2088 @@
+package caseauto
+
+// The v2 case_create machine (CASE_AUTOMATION_AGENT.md §7): the automation repo's SOP phases 2-6
+// as separate claude-v3 conversations, one per role (slice, reviewer, spec), with the role
+// prompts loaded from the repos that own them (manifest.go), the read protocol (readproto.go),
+// the per-role write rules (rules_v2.go), the counters (counters.go), static checks and repeated
+// runs on the executor, and the catalog row flipped to automated in the same branch.
+//
+//	prepare - context -+- [WEB] slice - check - review -+- APPROVED --------------------+
+//	                   |        ^                       +- CHANGES_REQUIRED (≤ 2)        |
+//	                   |        +-----------------------+                               |
+//	                   +- [API] ----------------------------------------------------------+
+//	                                                                                     v
+//	        spec - check - run - pass - catalog - check - approval - push - pr - done
+//
+// The spec role's turns use the v1 step names generate/repair/write/run (the learning loop
+// reads them); the new steps are context, slice, review, check, catalog and blocked. v1
+// (machine.go) is untouched; Run and Resume dispatch on Job.AgentVersion.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/qa-automation/ai-backend/internal/models"
+	"github.com/qa-automation/ai-backend/internal/services/ai"
+	"github.com/qa-automation/ai-backend/internal/services/gaossync"
+)
+
+// AgentVersion2 is payload.agent_version of a role-based job.
+const AgentVersion2 = 2
+
+// v2 steps (job_events.step).
+const (
+	StepContext = "context"
+	StepSlice   = "slice"
+	StepReview  = "review"
+	StepCheck   = "check"
+	StepCatalog = "catalog"
+	StepBlocked = "blocked"
+)
+
+// AutoMergeRefusedMultiFile is the auto_merge outcome of every v2 job (decision 9).
+const AutoMergeRefusedMultiFile = "refused:multi-file"
+
+// Decision 10: one active v2 create per product, by queueing.
+const (
+	ProductWaitPoll = 30 * time.Second
+	ProductWaitMax  = 72 * time.Hour
+)
+
+// Event prefixes the learning loop reads (learnloop.Prefix*), besides v1's.
+const (
+	PrefixReviewChanges = "the review asked for changes: "
+	PrefixCheckErrors   = "the check found new errors: "
+)
+
+// maxCheckBack is the most bytes of new check errors that go back to a role (§7.2 check).
+const maxCheckBack = 3500
+
+// RepoV2 is the v2 side of the repo adapter (§9). It is its own interface so v1's RepoOps and
+// its fakes stay unchanged; a v2 job fails at prepare when the adapter lacks it. Paths are
+// relative to the automation project (the repo's sub_dir), as for RepoOps.
+type RepoV2 interface {
+	// ProjectDir is the backend path of the automation project inside ws (the read root of the
+	// automation repo).
+	ProjectDir(ws Workspace) string
+	// PrepareReadOnly creates the pinned, detached, read-only worktree of product repo name
+	// (manifest key key) at sha, or at the current commit of branch ("" = the repo's default
+	// branch) when sha is "". CleanupReadOnly removes them (best effort).
+	PrepareReadOnly(ctx context.Context, job Job, key, name, branch, sha string) (ReadOnlyCheckout, error)
+	CleanupReadOnly(ctx context.Context, job Job, repos map[string]string)
+	// WriteRoleFile writes one role file; the adapter re-checks WriteGuard itself.
+	WriteRoleFile(ws Workspace, role string, g GuardScope, rel string, data []byte) error
+	// WriteCatalog writes the epic file; it accepts only docs/test-catalog/*.md.
+	WriteCatalog(ws Workspace, epicFile string, data []byte) error
+	// ReadDocs returns the project's docs tree (path -> bytes) for the catalog renderer.
+	ReadDocs(ws Workspace) (map[string][]byte, error)
+	// ReadAt returns a project file at commit sha (the worktree's base).
+	ReadAt(ws Workspace, sha, rel string) ([]byte, error)
+	DiffStatFiles(ctx context.Context, ws Workspace, rels []string) (string, error)
+	// CommitFiles commits exactly rels.
+	CommitFiles(ctx context.Context, ws Workspace, message string, rels []string) error
+}
+
+// ReadOnlyCheckout is one pinned read-only worktree.
+type ReadOnlyCheckout struct {
+	Dir    string // the project directory (the repo's sub_dir included)
+	SHA    string
+	Branch string
+}
+
+// CheckRunner is the v2 side of the executor (case_check, §8).
+type CheckRunner interface {
+	Check(ctx context.Context, ws Workspace, checks, files []string, emit func(level, step, msg string)) (CheckResult, error)
+}
+
+// CheckResult is a case_check result.
+type CheckResult struct {
+	ExitCode int
+	Checks   []CheckOutcome
+}
+
+// CheckOutcome is one check: errors are "<file>(<line>): <code> <message>".
+type CheckOutcome struct {
+	Name   string
+	OK     bool
+	Errors []string
+	Tail   string
+}
+
+// CatalogRenderer renders the case's row as automated (knowledge.RenderCaseAutomated).
+type CatalogRenderer interface {
+	RenderAutomated(files map[string][]byte, code string, specPaths []string) (file string, content []byte, err error)
+}
+
+// CaseRoute is a web route of the case (NAVIGATION_MAP.md): the app, the path and the page
+// object classes the map links to it.
+type CaseRoute struct {
+	App         string
+	Path        string
+	PageObjects []string
+}
+
+// RouteSource returns the case's web routes.
+type RouteSource interface {
+	CaseRoutes(ctx context.Context, job Job) ([]CaseRoute, error)
+}
+
+// ProductQueue reports the id of an older v2 create of the job's product that has not ended
+// ("" = none) (decision 10).
+type ProductQueue interface {
+	BlockingJob(ctx context.Context, job Job) (string, error)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Payload (§9)
+
+// AgentSource is one file the job's prompts were built from, with its repo's SHA.
+type AgentSource struct {
+	Repo string `json:"repo"`
+	Path string `json:"path"`
+	SHA  string `json:"sha"`
+}
+
+// ReadRootRecord is one pinned checkout (the automation repo: the job's worktree base).
+type ReadRootRecord struct {
+	Repo   string `json:"repo"`
+	Name   string `json:"name"`
+	Branch string `json:"branch"`
+	SHA    string `json:"sha"`
+}
+
+// JobFile is one file the job wrote, with the role that wrote it.
+type JobFile struct {
+	Path string `json:"path"`
+	Role string `json:"role"`
+}
+
+// ReviewRecord is payload.review: the last review.
+type ReviewRecord struct {
+	Status        string `json:"status"`
+	Changes       int    `json:"changes"`
+	FindingsCount int    `json:"findings_count"`
+}
+
+// CheckBaseline is payload.check_baseline: error keys ("<file>: <code> <message>", no line)
+// that existed before the job touched anything.
+type CheckBaseline struct {
+	Typecheck []string            `json:"typecheck"`
+	Files     map[string][]string `json:"files"`
+}
+
+// CheckRecord is payload.check: the last check.
+type CheckRecord struct {
+	OK        bool     `json:"ok"`
+	Checks    []string `json:"checks"`
+	Files     []string `json:"files"`
+	NewErrors []string `json:"new_errors"`
+}
+
+// RunVerdict is payload.run_verdict: the last repeated run.
+type RunVerdict struct {
+	Pass       bool           `json:"pass"`
+	Message    string         `json:"message"`
+	RepeatEach int            `json:"repeat_each"`
+	Tests      int            `json:"tests"`
+	Results    map[string]int `json:"results"`
+}
+
+// HandoffSummary is the approval card's view of the last slice handoff.
+type HandoffSummary struct {
+	Status      string   `json:"status"`
+	App         string   `json:"app"`
+	Route       string   `json:"route"`
+	Changed     []string `json:"changed"`
+	Assumptions []string `json:"assumptions"`
+}
+
+// ApprovalCard is payload.approval_card (§7.2 approval): what the dashboard card and the GAOS
+// item add for a v2 job.
+type ApprovalCard struct {
+	FilesByRole map[string][]string `json:"files_by_role"`
+	EpicFile    string              `json:"epic_file"`
+	Handoff     *HandoffSummary     `json:"handoff,omitempty"`
+	Review      *ReviewRecord       `json:"review,omitempty"`
+	Check       *CheckRecord        `json:"check,omitempty"`
+	Passed      string              `json:"passed"`
+	DiffStat    string              `json:"diff_stat"`
+}
+
+// V2State is the v2 part of a job's payload, read back for a resume.
+type V2State struct {
+	AgentSources  []AgentSource    `json:"agent_sources"`
+	ReadRoots     []ReadRootRecord `json:"read_roots"`
+	Files         []JobFile        `json:"files"`
+	Handoffs      []SliceHandoff   `json:"handoffs"`
+	Review        *ReviewRecord    `json:"review"`
+	CheckBaseline *CheckBaseline   `json:"check_baseline"`
+	Check         *CheckRecord     `json:"check"`
+	RepeatEach    int              `json:"repeat_each"`
+	Counters      *Counters        `json:"counters"`
+	EpicFile      string           `json:"epic_file"`
+	BaseSHA       string           `json:"base_sha"`
+	RunVerdict    *RunVerdict      `json:"run_verdict"`
+}
+
+// V2StateFromPayload reads the v2 keys of a job payload (decoded JSON or values this process
+// set). Unreadable keys are left empty.
+func V2StateFromPayload(p map[string]interface{}) *V2State {
+	st := &V2State{}
+	keys := []string{"agent_sources", "read_roots", "files", "handoffs", "review", "check_baseline", "check", "repeat_each", "counters", "epic_file", "base_sha", "run_verdict"}
+	sub := map[string]interface{}{}
+	for _, k := range keys {
+		if v, ok := p[k]; ok {
+			sub[k] = v
+		}
+	}
+	for _, k := range keys {
+		one := map[string]interface{}{}
+		if v, ok := sub[k]; ok {
+			one[k] = v
+		}
+		b, err := json.Marshal(one)
+		if err == nil {
+			_ = json.Unmarshal(b, st) // a bad key leaves only that field empty
+		}
+	}
+	return st
+}
+
+// ---------------------------------------------------------------------------------------------
+// The run
+
+type roleParts struct {
+	files  []PromptPart
+	always []PromptPart
+}
+
+type roleConv struct {
+	role string
+	msgs []models.Message
+	sess *ReadSession
+	ref  ai.ConvRef
+}
+
+type origEntry struct {
+	data []byte
+	ok   bool
+}
+
+type v2 struct {
+	m    *Machine
+	job  Job
+	repo RepoV2
+	chk  CheckRunner
+	ws   Workspace
+	proj string
+
+	man       *Manifest
+	web       bool
+	app       string
+	guard     GuardScope
+	checkouts map[string]Checkout
+	roRepos   map[string]string // key -> repo name of every pinned read-only worktree
+	sources   []AgentSource
+	roots     []ReadRootRecord
+	baseSHA   string
+	prompts   map[string]roleParts
+	extraRead []RepoPath // prompt/always/app_map files the backend reads for prompts
+
+	baseline    map[string]bool
+	baselineRec CheckBaseline
+	baselined   map[string]bool
+
+	files    []JobFile
+	fileRole map[string]string
+	created  map[string]bool
+	orig     map[string]origEntry
+
+	counters  Counters
+	handoffs  []SliceHandoff
+	review    *Review
+	reviewRec *ReviewRecord
+	checkRec  *CheckRecord
+	repeat    int
+	verdict   *RunVerdict
+	runs      int
+	epicFile  string
+	routes    []CaseRoute
+	poFiles   []string // page object files of the case's route (automation paths)
+	poImports map[string]bool
+	exImports map[string]bool
+	fixtures  map[string]bool
+	specRest  string // v1's prompt content for the spec role (case, fixtures, clients, examples, policies)
+
+	slice   *roleConv
+	spec    *roleConv
+	reviews int
+}
+
+func (m *Machine) newV2(job Job) (*v2, error) {
+	repo, ok := m.Repo.(RepoV2)
+	if !ok {
+		return nil, errors.New("the repo adapter cannot run agent_version 2 jobs")
+	}
+	chk, ok := m.Exec.(CheckRunner)
+	if !ok {
+		return nil, errors.New("the executor adapter cannot run case_check")
+	}
+	return &v2{m: m, job: job, repo: repo, chk: chk, checkouts: map[string]Checkout{}, roRepos: map[string]string{},
+		prompts: map[string]roleParts{}, baseline: map[string]bool{}, baselined: map[string]bool{},
+		baselineRec: CheckBaseline{Typecheck: []string{}, Files: map[string][]string{}},
+		fileRole:    map[string]string{}, created: map[string]bool{}, orig: map[string]origEntry{},
+		poImports: map[string]bool{}, exImports: map[string]bool{}}, nil
+}
+
+func (v *v2) code() string { return v.job.Case.Code }
+
+func (v *v2) fail(ctx context.Context, step, format string, a ...interface{}) error {
+	return v.m.fail(ctx, v.job, step, format, a...)
+}
+
+func (v *v2) ev(ctx context.Context, level, step, msg string) { v.m.ev(ctx, v.job, level, step, msg) }
+
+func (v *v2) set(ctx context.Context, key string, val interface{}) {
+	v.m.setPayload(ctx, v.job, key, val)
+}
+
+func (m *Machine) maxCall() int {
+	if m.MaxCall > 0 {
+		return m.MaxCall
+	}
+	return MaxCallBytes
+}
+
+// runV2 runs a new v2 job.
+func (m *Machine) runV2(ctx context.Context, job Job) (*Outcome, error) {
+	if !CaseCodeRe.MatchString(job.Case.Code) {
+		return nil, m.fail(ctx, job, StepPrepare, "invalid case code")
+	}
+	v, err := m.newV2(job)
+	if err != nil {
+		return nil, m.fail(ctx, job, StepPrepare, "%v", err)
+	}
+	defer v.cleanup(ctx)
+	// A retried job starts from scratch: what an earlier attempt recorded is not this run's.
+	for _, k := range []string{"files", "handoffs", "review", "check", "approval_card", "run_verdict"} {
+		m.setPayload(ctx, job, k, nil)
+	}
+	m.setPayload(ctx, job, "epic_file", "")
+	if err := v.waitProduct(ctx); err != nil {
+		return nil, err
+	}
+	m.ev(ctx, job, "info", StepPrepare, "preparing the worktree on branch "+job.Branch+" (agent version 2)")
+	ws, err := m.Repo.Prepare(ctx, job)
+	if err != nil {
+		return nil, m.fail(ctx, job, StepPrepare, "could not prepare the worktree: %v", err)
+	}
+	v.ws, v.proj = ws, v.repo.ProjectDir(ws)
+	m.startCheckpoints(ctx, job, ws)
+	if err := v.adoptBranchFiles(ctx); err != nil {
+		return nil, err
+	}
+	if hr, ok := m.Repo.(HeadReader); ok {
+		if sha, err := hr.HeadSHA(ctx, ws); err == nil && shaRe.MatchString(sha) {
+			v.baseSHA = sha
+		}
+	}
+	v.set(ctx, "base_sha", v.baseSHA)
+	if err := v.context(ctx, false); err != nil {
+		return nil, err
+	}
+	if v.web {
+		if err := v.sliceReview(ctx, ""); err != nil {
+			return nil, err
+		}
+	}
+	if err := v.specRound(ctx, ""); err != nil {
+		return nil, err
+	}
+	if err := v.catalog(ctx); err != nil {
+		return nil, err
+	}
+	return v.finish(ctx)
+}
+
+// resumeV2 continues a v2 job whose approval was open (or approved) when the backend stopped
+// (§7.2 Resume): the files of payload.files are checked against the write rules again, the
+// read-only worktrees are re-created at their recorded SHAs and the approval loop resumes.
+func (m *Machine) resumeV2(ctx context.Context, job Job) (*Outcome, error) {
+	st := job.V2
+	if st == nil || len(st.Files) == 0 {
+		return nil, m.fail(ctx, job, StepApproval, "cannot resume: the job has no files")
+	}
+	v, err := m.newV2(job)
+	if err != nil {
+		return nil, m.fail(ctx, job, StepApproval, "cannot resume: %v", err)
+	}
+	defer v.cleanup(ctx)
+	ws, err := m.Repo.Open(ctx, job)
+	if err != nil {
+		return nil, m.fail(ctx, job, StepApproval, "cannot resume: %v", err)
+	}
+	v.ws, v.proj = ws, v.repo.ProjectDir(ws)
+	if m.AutoPR {
+		m.cp = &checkpointer{ws: ws, prURL: job.ReusePRURL, draft: job.ReusePRURL != ""}
+	}
+	if err := v.adoptBranchFiles(ctx); err != nil {
+		return nil, err
+	}
+	v.baseSHA = st.BaseSHA
+	v.epicFile = st.EpicFile
+	v.handoffs = st.Handoffs
+	v.reviewRec, v.checkRec, v.verdict = st.Review, st.Check, st.RunVerdict
+	if st.Counters != nil {
+		v.counters = *st.Counters
+	}
+	if st.CheckBaseline != nil {
+		v.baselineRec = *st.CheckBaseline
+		if v.baselineRec.Files == nil {
+			v.baselineRec.Files = map[string][]string{}
+		}
+		for _, k := range v.baselineRec.Typecheck {
+			v.baseline[k] = true
+		}
+		for f, ks := range v.baselineRec.Files {
+			v.baselined[f] = true
+			for _, k := range ks {
+				v.baseline[k] = true
+			}
+		}
+	}
+	for _, f := range st.Files {
+		v.addFile(f.Path, f.Role)
+	}
+	if err := v.context(ctx, true); err != nil {
+		return nil, err
+	}
+	for _, f := range v.files {
+		data, err := m.Repo.ReadFile(ws, f.Path)
+		if err != nil {
+			return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
+		}
+		if err := WriteGuard(f.Role, f.Path, len(data), v.guard); err != nil {
+			return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
+		}
+		old, existed := v.original(f.Path)
+		if existed && (f.Role == RoleSpec || len(old) > MaxWriteFileBytes) {
+			return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
+		}
+		if !existed {
+			v.created[f.Path] = true
+		}
+	}
+	if v.specPath() == "" {
+		return nil, m.fail(ctx, job, StepApproval, "cannot resume: the job wrote no spec")
+	}
+	m.ev(ctx, job, "info", StepApproval, "resuming after a backend restart")
+	return v.finish(ctx)
+}
+
+// cleanup removes the pinned read-only worktrees (they are re-created on a resume).
+func (v *v2) cleanup(ctx context.Context) {
+	if len(v.roRepos) == 0 {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	v.repo.CleanupReadOnly(cctx, v.job, v.roRepos)
+}
+
+// waitProduct is decision 10: while an older v2 create of the same product has not ended, wait
+// (event once per job waited for, re-checked every 30 s, at most 72 h).
+func (v *v2) waitProduct(ctx context.Context) error {
+	if v.m.Queue == nil {
+		return nil
+	}
+	poll, max := v.m.ProductWaitPoll, v.m.ProductWaitMax
+	if poll <= 0 {
+		poll = ProductWaitPoll
+	}
+	if max <= 0 {
+		max = ProductWaitMax
+	}
+	start := v.m.now()
+	last := ""
+	for {
+		id, err := v.m.Queue.BlockingJob(ctx, v.job)
+		if err != nil {
+			return v.fail(ctx, StepPrepare, "could not check the other jobs of this product: %v", err)
+		}
+		if id == "" {
+			if last != "" {
+				v.ev(ctx, "info", StepPrepare, "job "+last+" of this product has ended; continuing")
+			}
+			return nil
+		}
+		if id != last {
+			v.ev(ctx, "info", StepPrepare, "waiting for job "+id+" of this product")
+			last = id
+		}
+		if v.m.now().Sub(start) >= max {
+			return v.fail(ctx, StepPrepare, "waited too long for job %s", id)
+		}
+		if err := v.m.sleep(ctx, poll); err != nil {
+			return v.fail(ctx, StepPrepare, "stopped while waiting for job %s: %v", id, err)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// context
+
+// context reads and checks the manifest from the job's worktree, pins the read-only worktrees,
+// loads the role prompts, takes the typecheck baseline (not on a resume), and for a web case
+// resolves the app and serves the existing page objects to the slice conversation.
+func (v *v2) context(ctx context.Context, resume bool) error {
+	job := v.job
+	raw, err := v.m.Repo.ReadFile(v.ws, ManifestPath)
+	if err != nil {
+		return v.fail(ctx, StepContext, "manifest removed or unreadable: %v", err)
+	}
+	man, err := ParseManifest(raw)
+	if err != nil {
+		return v.fail(ctx, StepContext, "%v", err)
+	}
+	if err := man.Check(job.ProductRepos, job.AutomationRepo); err != nil {
+		return v.fail(ctx, StepContext, "%v", err)
+	}
+	v.man = man
+	v.sources = []AgentSource{{Repo: RepoAutomation, Path: ManifestPath, SHA: v.baseSHA}}
+
+	// Pinned checkouts: the automation repo is the job's worktree; every other repo a read-only
+	// worktree (at the recorded SHA on a resume).
+	v.checkouts[RepoAutomation] = Checkout{Dir: v.proj, SHA: v.baseSHA}
+	v.roots = []ReadRootRecord{{Repo: RepoAutomation, Name: job.AutomationRepo, Branch: job.DefaultBranch, SHA: v.baseSHA}}
+	recorded := map[string]string{}
+	if resume && job.V2 != nil {
+		for _, r := range job.V2.ReadRoots {
+			recorded[r.Repo] = r.SHA
+		}
+	}
+	keys := make([]string, 0, len(man.Repos))
+	for k := range man.Repos {
+		if k != RepoAutomation {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		branch := ""
+		for _, r := range man.ReadRoots {
+			if r.Repo == k && r.Branch != "" {
+				branch = r.Branch
+			}
+		}
+		sha := recorded[k]
+		if resume && sha == "" {
+			return v.fail(ctx, StepContext, "cannot resume: no recorded commit for the %s checkout", k)
+		}
+		co, err := v.repo.PrepareReadOnly(ctx, job, k, man.Repos[k], branch, sha)
+		if err != nil {
+			return v.fail(ctx, StepContext, "could not pin the %s checkout: %v", k, err)
+		}
+		v.roRepos[k] = man.Repos[k]
+		v.checkouts[k] = Checkout{Dir: co.Dir, SHA: co.SHA}
+		v.roots = append(v.roots, ReadRootRecord{Repo: k, Name: man.Repos[k], Branch: co.Branch, SHA: co.SHA})
+		v.ev(ctx, "info", StepContext, fmt.Sprintf("pinned %s (%s) at %.12s", k, man.Repos[k], co.SHA))
+	}
+	v.set(ctx, "read_roots", v.roots)
+
+	// Level and write scope.
+	switch strings.ToUpper(job.Case.Level) {
+	case "WEB", "E2E":
+		v.web = true
+	}
+	switch job.Kind {
+	case "be":
+		v.web = false
+	case "fullstack":
+		v.web = true
+	}
+	v.guard = GuardScope{Code: job.Case.Code, Kind: job.Kind, Protected: man.Protected}
+	v.repeat = man.RepeatFor(v.web)
+	v.set(ctx, "repeat_each", v.repeat)
+
+	// Every file the backend itself reads for prompts.
+	for _, role := range []string{RoleSlice, RoleReviewer, RoleSpec} {
+		for _, p := range man.RolePrompts(role) {
+			if rp, err := ParseRepoPath(p); err == nil {
+				v.extraRead = append(v.extraRead, rp)
+			}
+		}
+	}
+	for _, a := range man.Always {
+		if rp, err := ParseRepoPath(a.File); err == nil {
+			v.extraRead = append(v.extraRead, rp)
+		}
+	}
+	if man.AppMap != "" {
+		if rp, err := ParseRepoPath(man.AppMap); err == nil {
+			v.extraRead = append(v.extraRead, rp)
+		}
+	}
+	if err := v.loadPrompts(ctx); err != nil {
+		return err
+	}
+
+	// The typecheck baseline on the untouched worktree.
+	if !resume {
+		v.ev(ctx, "info", StepContext, "baseline: typecheck of the untouched worktree")
+		res, err := v.chk.Check(ctx, v.ws, []string{"typecheck"}, nil, v.emit(StepContext))
+		if err != nil {
+			return v.fail(ctx, StepContext, "the baseline check could not run: %v", err)
+		}
+		for _, k := range errorKeys(res) {
+			if !v.baseline[k] {
+				v.baseline[k] = true
+				v.baselineRec.Typecheck = append(v.baselineRec.Typecheck, k)
+			}
+		}
+		v.set(ctx, "check_baseline", v.baselineRec)
+		if n := len(v.baselineRec.Typecheck); n > 0 {
+			v.ev(ctx, "warn", StepContext, fmt.Sprintf("the untouched worktree already has %d typecheck error(s); only new ones count", n))
+		}
+	}
+
+	// The spec role's v1 context (fixtures, client docs, examples, learned policies).
+	if err := v.loadSpecContext(ctx); err != nil {
+		return err
+	}
+	if v.web {
+		if err := v.webContext(ctx, resume); err != nil {
+			return err
+		}
+	}
+	v.set(ctx, "agent_sources", v.sources)
+	path := "API"
+	if v.web {
+		path = "web (app " + v.app + ")"
+	}
+	v.ev(ctx, "info", StepContext, fmt.Sprintf("manifest checked; %s path; %d repo checkout(s); runs repeat %d×", path, len(v.checkouts), v.repeat))
+	return nil
+}
+
+// backendSession is a read session for the prompts the backend assembles: the manifest's read
+// roots and files plus every prompt, always and app_map file.
+func (v *v2) backendSession() *ReadSession {
+	cfg := NewReadConfig(v.man, v.checkouts, nil, v.m.Redact)
+	cfg.Files = append(cfg.Files, v.extraRead...)
+	return NewReadSession(cfg)
+}
+
+// roleSession is the read session of one role conversation (§5): the manifest's roots and files;
+// the role's write scope is served unclipped up to 20 KiB.
+func (v *v2) roleSession(role string) *ReadSession {
+	var scope func(RepoPath) bool
+	if role == RoleSlice || role == RoleSpec {
+		scope = func(rp RepoPath) bool {
+			return rp.Repo == RepoAutomation && WriteGuard(role, rp.Path, 0, v.guard) == nil
+		}
+	}
+	cfg := NewReadConfig(v.man, v.checkouts, scope, v.m.Redact)
+	cfg.Files = append(cfg.Files, v.extraRead...)
+	return NewReadSession(cfg)
+}
+
+func (v *v2) sha(repo string) string { return v.checkouts[repo].SHA }
+
+func (v *v2) addSource(rp RepoPath) {
+	for _, s := range v.sources {
+		if s.Repo == rp.Repo && s.Path == rp.Path {
+			return
+		}
+	}
+	v.sources = append(v.sources, AgentSource{Repo: rp.Repo, Path: rp.Path, SHA: v.sha(rp.Repo)})
+}
+
+// loadPrompts reads every role's prompt files and always sections, and checks that each role's
+// parts 1-2 fit (§7.1): a prompt over 64 KiB fails the job, cut always parts are a warn event.
+func (v *v2) loadPrompts(ctx context.Context) error {
+	sess := v.backendSession()
+	read := func(s string) (string, error) {
+		rp, err := ParseRepoPath(s)
+		if err != nil {
+			return "", err
+		}
+		text, _, err := sess.ReadForPrompt(rp, MaxReadFileBytes)
+		if err != nil {
+			return "", fmt.Errorf("%s: %v", s, err)
+		}
+		v.addSource(rp)
+		return text, nil
+	}
+	always := make([]string, len(v.man.Always))
+	for i, a := range v.man.Always {
+		t, err := read(a.File)
+		if err != nil {
+			return v.fail(ctx, StepContext, "cannot read always[%d]: %v", i, err)
+		}
+		always[i] = t
+	}
+	for _, role := range []string{RoleSlice, RoleReviewer, RoleSpec} {
+		var parts roleParts
+		for _, p := range v.man.RolePrompts(role) {
+			t, err := read(p)
+			if err != nil {
+				return v.fail(ctx, StepContext, "cannot read the %s prompt: %v", role, err)
+			}
+			parts.files = append(parts.files, PromptPart{Name: p, Text: t})
+		}
+		for i, a := range v.man.Always {
+			text := always[i]
+			name := a.File
+			if a.Sections != nil {
+				prefixes, ok := a.Sections[role]
+				if !ok {
+					continue
+				}
+				t, err := ExtractSections(text, prefixes)
+				if err != nil {
+					return v.fail(ctx, StepContext, "manifest: always[%d] %s for %s: %v", i, a.File, role, err)
+				}
+				text, name = t, a.File+" ("+strings.Join(prefixes, ", ")+")"
+			}
+			parts.always = append(parts.always, PromptPart{Name: name, Text: text})
+		}
+		ap, err := AssembleRolePrompt(parts.files, parts.always, "")
+		if errors.Is(err, ErrRolePromptTooLarge) {
+			return v.fail(ctx, StepContext, "role prompt too large (%s)", role)
+		}
+		if err != nil {
+			return v.fail(ctx, StepContext, "%v", err)
+		}
+		if len(ap.Cut) > 0 {
+			v.ev(ctx, "warn", StepContext, fmt.Sprintf("the %s prompt leaves out %s (parts 1-2 over 64 KiB)", role, strings.Join(ap.Cut, ", ")))
+		}
+		v.prompts[role] = parts
+	}
+	return nil
+}
+
+// loadSpecContext gathers v1's spec context: example specs (and their imports), the fixture
+// declarations, the clients behind them, learned policies.
+func (v *v2) loadSpecContext(ctx context.Context) error {
+	job := v.job
+	r := &run{job: job, ws: v.ws}
+	specs, err := v.m.Repo.ListSpecs(v.ws)
+	if err != nil {
+		return v.fail(ctx, StepContext, "could not list the repo's specs: %v", err)
+	}
+	var examples []string
+	for _, p := range pickExamples(specs, job.Case.Code, 2) {
+		b, err := v.m.Repo.ReadFile(v.ws, p)
+		if err != nil {
+			continue
+		}
+		src := Clip(string(b), 6000)
+		for _, imp := range ImportSpecs(src) {
+			if !strings.HasPrefix(imp, ".") {
+				v.exImports[imp] = true
+			}
+		}
+		examples = append(examples, "// "+p+"\n"+src)
+	}
+	var fixtureSrc []string
+	for _, fp := range []string{"src/fixtures/api.fixtures.ts", "src/fixtures/web.fixtures.ts"} {
+		if b, err := v.m.Repo.ReadFile(v.ws, fp); err == nil {
+			fixtureSrc = append(fixtureSrc, string(b))
+		}
+	}
+	v.fixtures = FixtureNames(fixtureSrc...)
+	clientDocs := v.m.clientDocs(r, fixtureSrc)
+	c := job.Case
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "CASE_CODE: %s\nLEVEL: %s\nSCENARIO:\n%s\n", c.Code, c.Level, Clip(c.Scenario, 4000))
+	if c.StoryCode != "" || c.StoryText != "" {
+		fmt.Fprintf(&sb, "USER STORY %s: %s\n", c.StoryCode, Clip(c.StoryText, 1500))
+	}
+	if len(c.Features) > 0 {
+		fmt.Fprintf(&sb, "FEATURES: %s\n", strings.Join(c.Features, ", "))
+	}
+	sb.WriteString(v.m.learnedBlock(ctx, r))
+	if len(v.fixtures) > 0 {
+		names := SortedPaths(v.fixtures)
+		sb.WriteString("\nAVAILABLE FIXTURES (a test callback may destructure ONLY these, plus page, request, context, browser, baseURL): " + strings.Join(names, ", ") + "\n")
+		for _, src := range fixtureSrc {
+			sb.WriteString("\nFIXTURE FILE (clipped):\n```ts\n" + Clip(src, 5000) + "\n```\n")
+		}
+	}
+	if clientDocs != "" {
+		sb.WriteString("\nCLIENTS BEHIND THE FIXTURES (these are the ONLY methods that exist; call nothing else):\n" + clientDocs + "\n")
+	}
+	for _, e := range examples {
+		sb.WriteString("\nEXAMPLE SPEC:\n```ts\n" + e + "\n```\n")
+	}
+	if len(job.AllowedHosts) > 0 {
+		sb.WriteString("\nThe only host a literal URL may name is: " + strings.Join(job.AllowedHosts, ", ") + "\n")
+	}
+	v.specRest = sb.String()
+	return nil
+}
+
+var classDeclRe = regexp.MustCompile(`(?m)^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_]\w*)`)
+
+// webContext resolves the case's app from the app map and starts the slice conversation with
+// the app's page object listing and up to 4 page objects of the route, served unclipped (≤ 20 KiB)
+// and marked servedFull.
+func (v *v2) webContext(ctx context.Context, resume bool) error {
+	if v.m.Routes != nil {
+		routes, err := v.m.Routes.CaseRoutes(ctx, v.job)
+		if err != nil {
+			v.ev(ctx, "warn", StepContext, "the navigation map could not be read: "+err.Error())
+		}
+		v.routes = routes
+	}
+	apps, err := v.appMapApps()
+	if err != nil {
+		return v.fail(ctx, StepContext, "%v", err)
+	}
+	for _, r := range v.routes {
+		if apps[r.App] && v.app == "" {
+			v.app = r.App
+		}
+	}
+	if v.app == "" && len(apps) == 1 {
+		for a := range apps {
+			v.app = a
+		}
+	}
+	if v.app == "" {
+		return v.fail(ctx, StepContext, "the case's route has no app in the app map")
+	}
+	v.guard.App = v.app
+
+	// Page object files: every .ts under src/web/<app>/ at prepare (for the import allow-list),
+	// and the files declaring the route's page object classes.
+	classes := map[string]bool{}
+	for _, r := range v.routes {
+		if r.App != v.app {
+			continue
+		}
+		for _, c := range r.PageObjects {
+			classes[c] = true
+		}
+	}
+	root := filepath.Join(v.proj, "src", "web", v.app)
+	var srcs []string
+	seen := 0
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "node_modules" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".ts") || seen >= 2000 {
+			return nil
+		}
+		seen++
+		rel, err := filepath.Rel(v.proj, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		data, ok := v.original(rel)
+		if !ok || len(data) > MaxReadFileBytes {
+			return nil
+		}
+		text := string(data)
+		srcs = append(srcs, text)
+		if len(v.poFiles) < 4 {
+			for _, m := range classDeclRe.FindAllStringSubmatch(text, -1) {
+				if classes[m[1]] {
+					v.poFiles = append(v.poFiles, rel)
+					break
+				}
+			}
+		}
+		return nil
+	})
+	sort.Strings(v.poFiles)
+	v.poImports = AllowedImportsFrom(srcs...)
+	if resume {
+		return nil
+	}
+	return v.startSlice(ctx)
+}
+
+// appMapApps reads manifest.app_map: a JSON object whose "apps" object is keyed by app name
+// (the standards repo's page object app config); the keys are the apps.
+func (v *v2) appMapApps() (map[string]bool, error) {
+	if v.man.AppMap == "" {
+		return nil, errors.New("manifest: app_map is required for web cases")
+	}
+	rp, err := ParseRepoPath(v.man.AppMap)
+	if err != nil {
+		return nil, fmt.Errorf("manifest: app_map: %v", err)
+	}
+	text, _, err := v.backendSession().ReadForPrompt(rp, MaxReadFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the app map: %v", err)
+	}
+	v.addSource(rp)
+	var doc struct {
+		Apps map[string]json.RawMessage `json:"apps"`
+	}
+	if err := json.Unmarshal([]byte(text), &doc); err != nil || len(doc.Apps) == 0 {
+		return nil, errors.New("the app map has no \"apps\" object")
+	}
+	out := map[string]bool{}
+	for k := range doc.Apps {
+		if appNameRe.MatchString(k) {
+			out[k] = true
+		}
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------------------------
+// Conversations and the read protocol
+
+func (v *v2) newConv(role, refSuffix string) *roleConv {
+	return &roleConv{role: role, sess: v.roleSession(role), ref: ai.ConvRef{Kind: ai.ConvJob, Ref: v.job.ID + ":" + refSuffix,
+		ProductID: v.job.ProductID, Title: v.code() + " · " + role}}
+}
+
+// open assembles the role's first prompt (§7.1 order) with rest as part 3.
+func (v *v2) open(ctx context.Context, rc *roleConv, step, rest string) error {
+	parts := v.prompts[rc.role]
+	ap, err := AssembleRolePrompt(parts.files, parts.always, rest)
+	if err != nil {
+		return v.fail(ctx, step, "role prompt too large (%s)", rc.role)
+	}
+	rc.msgs = []models.Message{{Role: "user", Content: v.m.Redact.Redact(ap.Text), Kind: "prompt"}}
+	return nil
+}
+
+func (rc *roleConv) add(role, content, kind string) {
+	rc.msgs = append(rc.msgs, models.Message{Role: role, Content: content, Kind: kind})
+}
+
+// replyKind labels a stored reply (read_request, handoff, review, reply).
+func replyKind(role string) func(string) string {
+	return func(reply string) string {
+		if k, _, err := ClassifyReply(reply); err == nil && k == ReplyRequests {
+			return "read_request"
+		}
+		switch {
+		case role == RoleReviewer && strings.Contains(reply, "REVIEW:"):
+			return "review"
+		case strings.Contains(reply, "HANDOFF:"):
+			return "handoff"
+		}
+		return "reply"
+	}
+}
+
+func (v *v2) saveCounters(ctx context.Context) {
+	c := v.counters
+	v.set(ctx, "counters", c)
+}
+
+// inc counts one event; past its limit the job fails with the §7.1 text.
+func (v *v2) inc(ctx context.Context, step, name, detail string) error {
+	err := v.counters.Inc(name, detail)
+	v.saveCounters(ctx)
+	if err != nil {
+		return v.fail(ctx, step, "%s", err.Error())
+	}
+	return nil
+}
+
+func (v *v2) reset(ctx context.Context, name string) {
+	_ = v.counters.Reset(name)
+	v.saveCounters(ctx)
+}
+
+// call is one ChatMessages call of a role: llm_calls, the per-call cap (oldest read results
+// dropped first), then ai.Service (ai-manager, claude-v3: the only LLM path).
+func (v *v2) call(ctx context.Context, rc *roleConv, step string) (string, error) {
+	if err := v.inc(ctx, step, CounterLLMCalls, ""); err != nil {
+		return "", err
+	}
+	msgs, dropped, err := FitMessages(rc.msgs, v.m.maxCall())
+	if err != nil {
+		return "", v.fail(ctx, step, "prompt too large")
+	}
+	if len(dropped) > 0 {
+		rc.msgs = msgs
+		v.ev(ctx, "warn", step, fmt.Sprintf("%d older read result(s) dropped to fit the call", len(dropped)))
+	}
+	v.ev(ctx, "info", step, fmt.Sprintf("asking claude-v3 (%s, call %d)", rc.role, v.counters.LLMCalls))
+	ref := rc.ref
+	reply, err := v.m.LLM.ChatMessages(ctx, msgs, ai.ChatOpts{Temperature: 0.2, Feature: "case-automation", Caller: "qa-case-automation",
+		Conversation: &ref, ReplyKind: replyKind(rc.role)})
+	if err != nil {
+		return "", v.fail(ctx, step, "the LLM call failed: %v", err)
+	}
+	return reply, nil
+}
+
+// turn runs one role turn: read requests are served (§5) until the role answers with a result.
+// It returns the parsed result, or the refusal text of a refused reply (the caller counts it).
+func (v *v2) turn(ctx context.Context, rc *roleConv, step string) (*RoleReply, string, error) {
+	rc.sess.StartTurn()
+	for {
+		reply, err := v.call(ctx, rc, step)
+		if err != nil {
+			return nil, "", err
+		}
+		red := v.m.Redact.Redact(reply)
+		kind, reqs, cerr := ClassifyReply(reply)
+		if cerr != nil {
+			rc.add("assistant", red, "reply")
+			return nil, cerr.Error(), nil
+		}
+		if kind == ReplyRequests {
+			rc.add("assistant", red, "read_request")
+			ans := rc.sess.Answer(reqs)
+			if ans.Refused {
+				return nil, "read requests after the read budget was spent", nil
+			}
+			for _, it := range ans.Items {
+				v.ev(ctx, "info", step, it.Log)
+			}
+			if ans.BudgetSpent {
+				v.ev(ctx, "info", step, "read budget spent: the role must return its result now")
+			}
+			rc.msgs = append(rc.msgs, models.Message{Role: "user", Content: ans.Text, Stored: ans.Stub, Kind: MessageKindReadResult})
+			continue
+		}
+		rr, perr := ParseRoleReply(rc.role, reply, v.code(), v.job.Kind)
+		rc.add("assistant", red, replyKind(rc.role)(reply))
+		if perr != nil {
+			return nil, perr.Error(), nil
+		}
+		return rr, "", nil
+	}
+}
+
+func refusalMsg(why, what string) string {
+	return "Your reply was refused: " + why + ". " + what
+}
+
+// blocked ends the job: a BLOCKED answer is an error event with step blocked (§7.2).
+func (v *v2) blocked(ctx context.Context, role, reason string) error {
+	return v.fail(ctx, StepBlocked, "the %s role answered BLOCKED: %s", role, Clip(reason, 700))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files, checks
+
+func (v *v2) addFile(rel, role string) {
+	if _, ok := v.fileRole[rel]; ok {
+		return
+	}
+	v.fileRole[rel] = role
+	v.files = append(v.files, JobFile{Path: rel, Role: role})
+}
+
+func (v *v2) filePaths() []string {
+	out := make([]string, 0, len(v.files))
+	for _, f := range v.files {
+		out = append(out, f.Path)
+	}
+	return out
+}
+
+func (v *v2) specPath() string {
+	for _, f := range v.files {
+		if f.Role == RoleSpec && PathRe(v.code()).MatchString(f.Path) {
+			return f.Path
+		}
+	}
+	return ""
+}
+
+// original is a file's content at prepare (ok=false: it did not exist then). A file the job has
+// not written is read from the worktree; one it wrote (a resume) from the base commit.
+func (v *v2) original(rel string) ([]byte, bool) {
+	if e, ok := v.orig[rel]; ok {
+		return e.data, e.ok
+	}
+	var e origEntry
+	if _, wrote := v.fileRole[rel]; wrote {
+		if v.baseSHA != "" {
+			if b, err := v.repo.ReadAt(v.ws, v.baseSHA, rel); err == nil {
+				e = origEntry{b, true}
+			}
+		}
+	} else if b, err := v.m.Repo.ReadFile(v.ws, rel); err == nil {
+		e = origEntry{b, true}
+	}
+	v.orig[rel] = e
+	return e.data, e.ok
+}
+
+// imports is the §6.3 allow-list of a file kind (CheckReply adds the fixed entries).
+func (v *v2) imports(kind, rel string) map[string]bool {
+	out := map[string]bool{}
+	switch kind {
+	case FileKindSpec:
+		for k := range v.exImports {
+			out[k] = true
+		}
+	case FileKindPageObject:
+		for k := range v.poImports {
+			out[k] = true
+		}
+	case FileKindHelper:
+		dir := path.Dir(rel)
+		ents, _ := os.ReadDir(filepath.Join(v.proj, filepath.FromSlash(dir)))
+		var srcs []string
+		for _, e := range ents {
+			p := dir + "/" + e.Name()
+			if !e.Type().IsRegular() || !strings.HasSuffix(p, ".ts") || v.created[p] {
+				continue
+			}
+			if b, ok := v.original(p); ok && len(b) <= MaxReadFileBytes {
+				srcs = append(srcs, string(b))
+			}
+		}
+		for k := range AllowedImportsFrom(srcs...) {
+			out[k] = true
+		}
+	}
+	for _, e := range v.man.ExtraImportsFor(kind) {
+		out[e] = true
+	}
+	return out
+}
+
+func (v *v2) writeContext(role string, sess *ReadSession) WriteContext {
+	return WriteContext{Role: role, Guard: v.guard, Original: v.original, Created: v.created, ServedFull: sess.ServedFullPaths(),
+		Imports: v.imports, Validate: ValidateOptions{AllowedHosts: v.job.AllowedHosts, Fixtures: v.fixtures}}
+}
+
+// write puts the checked files of one reply on disk. A file that existed at prepare gets its
+// lint + format baseline before its first write (§7.2 check).
+func (v *v2) write(ctx context.Context, role string, files []GeneratedFile) error {
+	var pre []string
+	for _, f := range files {
+		if _, existed := v.original(f.Path); existed && !v.baselined[f.Path] && FileKindOf(f.Path) != "" {
+			pre = append(pre, f.Path)
+		}
+	}
+	if len(pre) > 0 {
+		res, err := v.chk.Check(ctx, v.ws, []string{"lint", "format"}, pre, v.emit(StepCheck))
+		if err != nil {
+			return v.fail(ctx, StepCheck, "the baseline check could not run: %v", err)
+		}
+		keys := errorKeys(res)
+		for _, f := range pre {
+			v.baselined[f] = true
+			v.baselineRec.Files[f] = []string{}
+			for _, k := range keys {
+				if strings.HasPrefix(k, f+": ") {
+					v.baselineRec.Files[f] = append(v.baselineRec.Files[f], k)
+				}
+			}
+		}
+		for _, k := range keys {
+			v.baseline[k] = true
+		}
+		v.set(ctx, "check_baseline", v.baselineRec)
+	}
+	for _, f := range files {
+		if _, existed := v.original(f.Path); !existed {
+			v.created[f.Path] = true
+		}
+		v.ev(ctx, "info", StepWrite, "writing "+f.Path+" ("+role+")")
+		if err := v.repo.WriteRoleFile(v.ws, role, v.guard, f.Path, []byte(f.Content)); err != nil {
+			return v.fail(ctx, StepWrite, "could not write %s: %v", f.Path, err)
+		}
+		v.addFile(f.Path, role)
+		if role == RoleSpec && PathRe(v.code()).MatchString(f.Path) {
+			v.set(ctx, "spec_path", f.Path)
+			v.set(ctx, "spec_content", v.m.Redact.Redact(f.Content))
+			v.set(ctx, "spec_paths", []string{f.Path})
+		}
+	}
+	v.set(ctx, "files", v.files)
+	return v.checkpoint(ctx, role)
+}
+
+// checkpoint commits and pushes the job's files after a write (CASE_AUTO_PR.md).
+func (v *v2) checkpoint(ctx context.Context, label string) error {
+	if !v.m.AutoPR {
+		return nil
+	}
+	rels := v.commitRels()
+	return v.m.checkpoint(ctx, v.job, label, rels, true, func(msg string) error {
+		return v.repo.CommitFiles(ctx, v.ws, msg, rels)
+	})
+}
+
+func (v *v2) emit(step string) func(level, st, msg string) {
+	return func(level, st, msg string) {
+		if st == "" {
+			st = step
+		}
+		v.m.ev(context.Background(), v.job, level, st, msg)
+	}
+}
+
+var errLineRe = regexp.MustCompile(`^(.*?)\(\d+(?:,\d+)?\): `)
+
+// errorKey drops the line number: "<file>(<line>): <code> <message>" -> "<file>: <code> <message>".
+func errorKey(e string) string {
+	return errLineRe.ReplaceAllString(strings.TrimSpace(e), "$1: ")
+}
+
+// errorKeys are the keys of every error of a check result; a failed check without parsed errors
+// counts as one error naming its output.
+func errorKeys(res CheckResult) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(k string) {
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	for _, c := range res.Checks {
+		for _, e := range c.Errors {
+			add(errorKey(e))
+		}
+		if !c.OK && len(c.Errors) == 0 {
+			add(c.Name + ": failed: " + lastLine(c.Tail))
+		}
+	}
+	return out
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			return Clip(l, 200)
+		}
+	}
+	return "no output"
+}
+
+// check runs typecheck, lint and format on the job's files (§7.2 check) and returns the new
+// errors for the role that wrote the last files ("" = green), redacted and ≤ 3.5 KiB.
+func (v *v2) check(ctx context.Context) (string, error) {
+	files := v.filePaths()
+	if len(files) > 20 {
+		files = files[len(files)-20:]
+	}
+	checks := []string{"typecheck", "lint", "format"}
+	v.ev(ctx, "info", StepCheck, fmt.Sprintf("checking %d file(s): typecheck, lint, format", len(files)))
+	res, err := v.chk.Check(ctx, v.ws, checks, files, v.emit(StepCheck))
+	if err != nil {
+		return "", v.fail(ctx, StepCheck, "the check could not run: %v", err)
+	}
+	var fresh []string
+	for _, k := range errorKeys(res) {
+		if !v.baseline[k] {
+			fresh = append(fresh, k)
+		}
+	}
+	rec := &CheckRecord{OK: len(fresh) == 0, Checks: checks, Files: files, NewErrors: []string{}}
+	for i, e := range fresh {
+		if i >= 20 {
+			break
+		}
+		rec.NewErrors = append(rec.NewErrors, Clip(v.m.Redact.Redact(e), 300))
+	}
+	v.checkRec = rec
+	v.set(ctx, "check", rec)
+	if len(fresh) == 0 {
+		v.ev(ctx, "info", StepCheck, "the check passed (no new errors)")
+		return "", nil
+	}
+	text := Clip(v.m.Redact.Redact(strings.Join(fresh, "\n")), maxCheckBack)
+	v.ev(ctx, "warn", StepCheck, PrefixCheckErrors+text)
+	return text, nil
+}
+
+// ---------------------------------------------------------------------------------------------
+// slice and review
+
+const sliceRules = `You are the SLICE role (Page Object slice, SOP phase 2) of an automated pipeline. You write or audit the Playwright page objects one manual test case needs. A separate reviewer checks your work; a separate spec role writes the test.
+Reply with EITHER read requests OR your result, never both in one reply:
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
+- Result: zero or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file, then exactly one "HANDOFF:" line followed by one fenced JSON block:
+  {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<app>","route":"<route>","frontend_sources":["frontend:<path>", ...],"changed":[<exactly the FILE paths>],"coverage":[{"case":"<CASE_CODE>","interaction":"...","page_object":"...","available":true}],"assumptions":["..."],"blocked_reason":"..."}
+  Zero files with READY_FOR_REVIEW is an audit-only result (the existing page objects already cover the case).
+Rules:
+- Write only src/web/<app>/**/*.ts of the case's app. An existing file may be modified only after this conversation was served it in full (it was given to you in full below, or NEED it); files over 20 KiB are read-only.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only.
+- In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env or credential/DB helpers.
+- Protected files (config, fixtures, docs, .claude, package files, ...) are never written: if you need one, answer BLOCKED with blocked_reason "protected: <file>: <why>".
+- If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
+`
+
+const reviewerRules = `You are the independent PAGE OBJECT REVIEWER (SOP phase 3). You did not write these files. Judge whether the page objects follow the SOP and cover the case.
+Answer with EITHER read requests ("NEED:" — "#L<from>-<to>" reads a line range of a clipped file —, "LIST:", "GREP:" lines as described) OR exactly one "REVIEW:" line followed by one fenced JSON block, and no files:
+  {"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"...","line":0,"rule":"...","fix":"..."}],"blocked_reason":"..."}
+CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops the job for a human (blocked_reason required).
+`
+
+const specRulesV2 = `You are the SPEC role (SOP phase 4-5): you write ONE Playwright test file (TypeScript, @playwright/test) that automates a single manual test case of SUT, plus at most a few helpers it needs.
+Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" for a line range of a clipped file, "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" lines only) OR your result, never both:
+- Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at tests/web/<module>/<CASE_CODE>.spec.ts (browser UI) or tests/api/rest/<module>/<CASE_CODE>.spec.ts (REST), <module> lower case.
+- Or exactly one "HANDOFF:" line with one fenced JSON block: {"status":"NEEDS_PAGE_OBJECT","reason":"<what page object or method is missing>"} or {"status":"BLOCKED","blocked_reason":"<why a human must decide, e.g. an application defect>"}.
+Rules:
+- Every test(...) title starts with the case code, a space and a short description. No test.only/skip/fixme/fail/slow.
+- A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). REST specs call services through the client fixtures and their methods only.
+- No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins, no @config/env, no credential or DB helpers, no child processes, eval or dynamic import.
+- A test that creates data must register its removal with cleanup.add(...).
+- You may create helpers under tests/<web|api/rest>/<module>/, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials.
+`
+
+// startSlice opens the slice conversation: the role prompt, the case, the app's page object
+// listing and up to 4 page objects of the route (served unclipped, marked servedFull).
+func (v *v2) startSlice(ctx context.Context) error {
+	rc := v.newConv(RoleSlice, RoleSlice)
+	var sb strings.Builder
+	sb.WriteString(sliceRules)
+	fmt.Fprintf(&sb, "\nCASE_CODE: %s\nLEVEL: %s\nSCENARIO:\n%s\n", v.code(), v.job.Case.Level, Clip(v.job.Case.Scenario, 4000))
+	if v.job.Case.StoryCode != "" || v.job.Case.StoryText != "" {
+		fmt.Fprintf(&sb, "USER STORY %s: %s\n", v.job.Case.StoryCode, Clip(v.job.Case.StoryText, 1500))
+	}
+	fmt.Fprintf(&sb, "\nAPP: %s (page objects live under src/web/%s/)\n", v.app, v.app)
+	for _, r := range v.routes {
+		if r.App == v.app {
+			fmt.Fprintf(&sb, "ROUTE OF THE CASE (navigation map): %s (page objects: %s)\n", r.Path, strings.Join(r.PageObjects, ", "))
+		}
+	}
+	keys := make([]string, 0, len(v.man.Repos))
+	for k := range v.man.Repos {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fmt.Fprintf(&sb, "READABLE REPOS: %s\n", strings.Join(keys, ", "))
+	list := rc.sess.Answer([]ReadRequest{{Op: ReadList, Target: RepoPath{Repo: RepoAutomation, Path: "src/web/" + v.app}}})
+	rc.sess.StartTurn() // the backend's own listing does not count against the role's budget
+	if len(list.Items) == 1 && list.Items[0].Status != ReadStatusRefused {
+		sb.WriteString("\nLIST automation:src/web/" + v.app + "\n" + list.Items[0].Text + "\n")
+	}
+	if len(v.poFiles) > 0 {
+		sb.WriteString("\n" + ReadPreface + "\n")
+	}
+	for _, p := range v.poFiles {
+		text, full, err := rc.sess.ReadForPrompt(RepoPath{Repo: RepoAutomation, Path: p}, ReadFullBytes)
+		if err != nil {
+			v.ev(ctx, "warn", StepContext, "page object "+p+" not served: "+err.Error())
+			continue
+		}
+		state := "full"
+		if !full {
+			state = "clipped"
+		}
+		fmt.Fprintf(&sb, "\nEXISTING PAGE OBJECT automation:%s (%s):\n```ts\n%s\n```\n", p, state, strings.TrimRight(text, "\n"))
+	}
+	if err := v.open(ctx, rc, StepContext, sb.String()); err != nil {
+		return err
+	}
+	v.slice = rc
+	return nil
+}
+
+// sliceReview is the web path: slice turn, check, review, until APPROVED (review_changes ≤ 2).
+func (v *v2) sliceReview(ctx context.Context, feedback string) error {
+	for {
+		h, err := v.sliceTurn(ctx, feedback)
+		if err != nil {
+			return err
+		}
+		rv, err := v.reviewOnce(ctx, h)
+		if err != nil {
+			return err
+		}
+		if rv.Status == StatusApproved {
+			v.ev(ctx, "info", StepReview, "the page objects were approved")
+			return nil
+		}
+		// CHANGES_REQUIRED
+		findings := formatFindings(rv.Findings)
+		v.ev(ctx, "warn", StepReview, PrefixReviewChanges+findings)
+		if err := v.inc(ctx, StepReview, CounterReviewChanges, ""); err != nil {
+			return err
+		}
+		v.reviewRec.Changes = v.counters.ReviewChanges
+		v.set(ctx, "review", v.reviewRec)
+		feedback = "The independent reviewer asked for changes (CHANGES_REQUIRED):\n" + findings +
+			"\n\nFix them and return your result again (FILE blocks and one HANDOFF)."
+	}
+}
+
+func formatFindings(fs []Finding) string {
+	var b strings.Builder
+	for i, f := range fs {
+		if i >= 20 {
+			break
+		}
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "- %s:%d [%s] %s", f.File, f.Line, Clip(f.Rule, 200), Clip(f.Fix, 600))
+	}
+	return Clip(b.String(), 3500)
+}
+
+// sliceTurn runs one slice turn (slice_fixes reset): refused replies and failed checks go back
+// to the slice conversation; BLOCKED stops the job. It returns the accepted handoff.
+func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, error) {
+	if v.slice == nil {
+		if err := v.startSlice(ctx); err != nil {
+			return nil, err
+		}
+	}
+	v.reset(ctx, CounterSliceFixes)
+	if feedback != "" {
+		v.slice.add("user", v.m.Redact.Redact(feedback), "feedback")
+	}
+	for {
+		rr, refusal, err := v.turn(ctx, v.slice, StepSlice)
+		if err != nil {
+			return nil, err
+		}
+		if refusal == "" {
+			h := rr.Handoff
+			if h.Status == StatusBlocked {
+				return nil, v.blocked(ctx, RoleSlice, h.BlockedReason)
+			}
+			if h.App != v.app {
+				refusal = fmt.Sprintf("HANDOFF app is %q; the case's app is %s", Clip(h.App, 60), v.app)
+			} else if err := CheckReply(rr.Files, v.writeContext(RoleSlice, v.slice.sess)); err != nil {
+				refusal = err.Error()
+			}
+		}
+		if refusal != "" {
+			v.ev(ctx, "warn", StepSlice, PrefixRefusedEvent+refusal)
+			if err := v.inc(ctx, StepSlice, CounterSliceFixes, ""); err != nil {
+				return nil, err
+			}
+			v.slice.add("user", refusalMsg(refusal, "Return your corrected result (FILE blocks and one HANDOFF)."), "refusal")
+			continue
+		}
+		h := rr.Handoff
+		if err := v.write(ctx, RoleSlice, rr.Files); err != nil {
+			return nil, err
+		}
+		v.handoffs = append(v.handoffs, *h)
+		v.set(ctx, "handoffs", v.handoffs)
+		if len(rr.Files) == 0 {
+			v.ev(ctx, "info", StepSlice, "audit only: the existing page objects cover the case")
+			return h, nil
+		}
+		fresh, err := v.check(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if fresh == "" {
+			return h, nil
+		}
+		if err := v.inc(ctx, StepCheck, CounterSliceFixes, ""); err != nil {
+			return nil, err
+		}
+		v.slice.add("user", v.m.Redact.Redact("The static check (typecheck, lint, format) found new errors in the files:\n"+fresh+
+			"\n\nFix them and return your result again (FILE blocks and one HANDOFF)."), "run_result")
+	}
+}
+
+// PrefixRefusedEvent is v1's refused-reply event prefix (learnloop.PrefixRefused).
+const PrefixRefusedEvent = "the reply was refused: "
+
+// reviewOnce runs one review in a new conversation (§7.2 review).
+func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
+	v.reviews++
+	v.reset(ctx, CounterReviewerRefusals)
+	rc := v.newConv(RoleReviewer, fmt.Sprintf("%s-%d", RoleReviewer, v.reviews))
+	var sb strings.Builder
+	sb.WriteString(reviewerRules)
+	fmt.Fprintf(&sb, "\nCASE_CODE: %s\nSCENARIO:\n%s\nAPP: %s\n", v.code(), Clip(v.job.Case.Scenario, 4000), v.app)
+	hj, _ := json.MarshalIndent(h, "", "  ")
+	sb.WriteString("\nSLICE HANDOFF:\n```json\n" + string(hj) + "\n```\n\n" + ReadPreface + "\n")
+	served := map[string]bool{}
+	serve := func(rp RepoPath, label string) {
+		if served[rp.String()] {
+			return
+		}
+		served[rp.String()] = true
+		text, full, err := rc.sess.ReadForPrompt(rp, ReadFullBytes)
+		if err != nil {
+			fmt.Fprintf(&sb, "\n%s %s: [not served: %s]\n", label, rp, Clip(err.Error(), 120))
+			return
+		}
+		state := "full"
+		if !full {
+			state = "clipped"
+		}
+		fmt.Fprintf(&sb, "\n%s %s (%s):\n```\n%s\n```\n", label, rp, state, strings.TrimRight(text, "\n"))
+	}
+	for _, p := range h.Changed {
+		serve(RepoPath{Repo: RepoAutomation, Path: p}, "CHANGED FILE")
+	}
+	for _, p := range v.poFiles {
+		serve(RepoPath{Repo: RepoAutomation, Path: p}, "PAGE OBJECT OF THE ROUTE")
+	}
+	for i, s := range h.FrontendSources {
+		if i >= 8 {
+			break
+		}
+		rp, err := ParseRepoPath(s)
+		if err != nil {
+			if _, ok := v.man.Repos["frontend"]; ok && CleanRel(s, false) == nil {
+				rp = RepoPath{Repo: "frontend", Path: s}
+			} else {
+				fmt.Fprintf(&sb, "\nFRONTEND SOURCE %q: [not served: not a <repo>:<path>]\n", Clip(s, 120))
+				continue
+			}
+		}
+		serve(rp, "FRONTEND SOURCE")
+	}
+	if err := v.open(ctx, rc, StepReview, sb.String()); err != nil {
+		return nil, err
+	}
+	for {
+		rr, refusal, err := v.turn(ctx, rc, StepReview)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			v.ev(ctx, "warn", StepReview, PrefixRefusedEvent+refusal)
+			if err := v.inc(ctx, StepReview, CounterReviewerRefusals, ""); err != nil {
+				return nil, err
+			}
+			rc.add("user", refusalMsg(refusal, "Answer with exactly one REVIEW block."), "refusal")
+			continue
+		}
+		rv := rr.Review
+		v.review = rv
+		v.reviewRec = &ReviewRecord{Status: rv.Status, Changes: v.counters.ReviewChanges, FindingsCount: len(rv.Findings)}
+		v.set(ctx, "review", v.reviewRec)
+		if rv.Status == StatusBlocked {
+			return nil, v.blocked(ctx, RoleReviewer, rv.BlockedReason)
+		}
+		return rv, nil
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// spec, run
+
+// startSpec opens the spec conversation: v1's context plus the approved page objects and the
+// reviewer's verdict.
+func (v *v2) startSpec(ctx context.Context) error {
+	rc := v.newConv(RoleSpec, RoleSpec)
+	var sb strings.Builder
+	sb.WriteString(specRulesV2)
+	sb.WriteString("\n" + v.specRest)
+	if v.web {
+		fmt.Fprintf(&sb, "\nAPP: %s\n", v.app)
+		sb.WriteString(v.pageObjectBlock(rc))
+	}
+	if err := v.open(ctx, rc, StepGenerate, sb.String()); err != nil {
+		return err
+	}
+	v.spec = rc
+	return nil
+}
+
+// pageObjectBlock serves the approved page objects (the slice files and the route's page objects)
+// and the reviewer's verdict to the spec role.
+func (v *v2) pageObjectBlock(rc *roleConv) string {
+	var sb strings.Builder
+	sb.WriteString("\nAPPROVED PAGE OBJECTS (use only these from a web spec):\n" + ReadPreface + "\n")
+	seen := map[string]bool{}
+	var paths []string
+	for _, f := range v.files {
+		if f.Role == RoleSlice {
+			paths = append(paths, f.Path)
+		}
+	}
+	paths = append(paths, v.poFiles...)
+	for _, p := range paths {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		text, _, err := rc.sess.ReadForPrompt(RepoPath{Repo: RepoAutomation, Path: p}, ReadFullBytes)
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&sb, "\n// automation:%s\n```ts\n%s\n```\n", p, strings.TrimRight(text, "\n"))
+	}
+	if v.review != nil {
+		rj, _ := json.Marshal(v.review)
+		sb.WriteString("\nREVIEWER'S VERDICT: " + string(rj) + "\n")
+	}
+	return sb.String()
+}
+
+// specRound runs one spec round (spec_repairs reset): spec -> check -> run until the spec passes;
+// NEEDS_PAGE_OBJECT goes through slice -> check -> review and back.
+func (v *v2) specRound(ctx context.Context, feedback string) error {
+	step := StepGenerate
+	if v.spec == nil {
+		if err := v.startSpec(ctx); err != nil {
+			return err
+		}
+	} else {
+		step = StepRepair
+	}
+	v.reset(ctx, CounterSpecRepairs)
+	if feedback != "" {
+		v.spec.add("user", v.m.Redact.Redact(feedback), "feedback")
+	}
+	for {
+		rr, refusal, err := v.turn(ctx, v.spec, step)
+		if err != nil {
+			return err
+		}
+		if refusal == "" && rr.SpecHandoff != nil {
+			h := rr.SpecHandoff
+			if h.Status == StatusBlocked {
+				return v.blocked(ctx, RoleSpec, h.BlockedReason)
+			}
+			if !v.web {
+				refusal = "NEEDS_PAGE_OBJECT is only for web cases; this is an API case"
+			} else {
+				v.ev(ctx, "info", step, "the spec role needs a page object: "+Clip(h.Reason, 600))
+				if err := v.inc(ctx, step, CounterPORequests, ""); err != nil {
+					return err
+				}
+				if err := v.inc(ctx, step, CounterSpecRepairs, "the spec role still needs a page object: "+Clip(h.Reason, 300)); err != nil {
+					return err
+				}
+				if err := v.sliceReview(ctx, "The spec role needs more from the page objects:\n"+h.Reason+
+					"\n\nAdd or change the page objects and return your result again (FILE blocks and one HANDOFF)."); err != nil {
+					return err
+				}
+				v.spec.add("user", v.m.Redact.Redact("The page objects were updated and approved."+v.pageObjectBlock(v.spec)+
+					"\nReturn the case's spec now (FILE blocks)."), "feedback")
+				step = StepRepair
+				continue
+			}
+		}
+		if refusal == "" {
+			if err := CheckReply(rr.Files, v.writeContext(RoleSpec, v.spec.sess)); err != nil {
+				refusal = err.Error()
+			}
+		}
+		if refusal != "" {
+			v.ev(ctx, "warn", step, PrefixRefusedEvent+refusal)
+			if err := v.inc(ctx, step, CounterSpecRepairs, "invalid reply: "+Clip(refusal, 300)); err != nil {
+				return err
+			}
+			v.spec.add("user", refusalMsg(refusal, "Return the complete corrected files in the required format."), "refusal")
+			step = StepRepair
+			continue
+		}
+		if err := v.write(ctx, RoleSpec, rr.Files); err != nil {
+			return err
+		}
+		fresh, err := v.check(ctx)
+		if err != nil {
+			return err
+		}
+		if fresh != "" {
+			if err := v.inc(ctx, StepCheck, CounterSpecRepairs, "check: "+Clip(firstLine(fresh), 300)); err != nil {
+				return err
+			}
+			v.spec.add("user", v.m.Redact.Redact("The static check (typecheck, lint, format) found new errors in the files:\n"+fresh+
+				"\n\nFix them. Return the complete corrected files in the required format."), "run_result")
+			step = StepRepair
+			continue
+		}
+		pass, msg, tail, err := v.run(ctx)
+		if err != nil {
+			return err
+		}
+		if pass {
+			return nil
+		}
+		if err := v.inc(ctx, StepRun, CounterSpecRepairs, msg); err != nil {
+			return err
+		}
+		v.spec.add("user", v.m.Redact.Redact(fmt.Sprintf("The spec was run against staging with --repeat-each=%d and did not pass: %s\nOutput tail:\n%s\n\nFix the spec. Return the complete corrected files in the required format.",
+			v.repeat, msg, Clip(tail, 3500))), "run_result")
+		step = StepRepair
+	}
+}
+
+// run executes the spec with repeat_each and applies RepeatVerdict (§7.2 run).
+func (v *v2) run(ctx context.Context) (bool, string, string, error) {
+	spec := v.specPath()
+	v.ev(ctx, "info", StepRun, fmt.Sprintf("running %s (--repeat-each=%d)", spec, v.repeat))
+	res, err := v.m.Exec.RunCase(ctx, RunRequest{Workspace: v.ws, CaseCode: v.code(), SpecPath: spec, Repair: v.runs, RepeatEach: v.repeat}, v.emit(StepRun))
+	v.runs++
+	if err != nil {
+		return false, "", "", v.fail(ctx, StepRun, "the executor run failed: %v", err)
+	}
+	var out RepeatOutcome
+	if res.Report != nil {
+		out = RepeatVerdictFromResult(res.Report, v.code(), v.repeat)
+	} else {
+		out = RepeatOutcome{Results: map[string]int{}, Message: "the executor returned no report"}
+	}
+	v.verdict = &RunVerdict{Pass: out.Pass, Message: out.Message, RepeatEach: v.repeat, Tests: out.Tests, Results: out.Results}
+	v.set(ctx, "run_verdict", v.verdict)
+	v.set(ctx, "report", map[string]int{"passed": out.Results["passed"], "failed": out.Results["failed"] + out.Results["timedOut"] + out.Results["interrupted"], "skipped": out.Results["skipped"]})
+	if out.Pass {
+		v.ev(ctx, "info", StepRun, "the spec passed")
+		return true, out.Message, "", nil
+	}
+	notPass := "the spec did not pass: " + out.Message
+	if x := FailureExcerpt(res.Tail); x != "" {
+		notPass += "\n" + x
+	}
+	v.ev(ctx, "warn", StepRun, notPass)
+	if why := envFailure(res.Tail); why != "" {
+		return false, "", "", v.fail(ctx, StepRun, "the run failed before any test was collected (%s); fix the automation repo's environment (env file on the executor host), then retry", why)
+	}
+	return false, out.Message, res.Tail, nil
+}
+
+// ---------------------------------------------------------------------------------------------
+// catalog
+
+var epicFileRe = regexp.MustCompile(`^docs/test-catalog/[A-Za-z0-9._/-]+\.md$`)
+
+// catalog flips the case's row to automated in its epic file (§7.2 catalog), from the base
+// commit's version of the file after a change round, and checks it (catalog + format).
+func (v *v2) catalog(ctx context.Context) error {
+	if v.m.Catalog == nil {
+		return v.fail(ctx, StepCatalog, "the catalog renderer is not configured")
+	}
+	spec := v.specPath()
+	v.ev(ctx, "info", StepCatalog, "marking "+v.code()+" automated in the test catalog")
+	files, err := v.repo.ReadDocs(v.ws)
+	if err != nil {
+		return v.fail(ctx, StepCatalog, "reading the catalog failed: %v", err)
+	}
+	if v.epicFile != "" {
+		base, err := v.repo.ReadAt(v.ws, v.baseSHA, v.epicFile)
+		if err != nil {
+			return v.fail(ctx, StepCatalog, "reading %s at the base commit failed: %v", v.epicFile, err)
+		}
+		files[v.epicFile] = base
+	}
+	file, content, err := v.m.Catalog.RenderAutomated(files, v.code(), []string{spec})
+	if err != nil {
+		return v.fail(ctx, StepCatalog, "the catalog row could not be written: %v", err)
+	}
+	if !epicFileRe.MatchString(file) || strings.Contains(file, "..") {
+		return v.fail(ctx, StepCatalog, "the catalog renderer named %q, not an epic file", file)
+	}
+	if !v.baselined[file] {
+		res, err := v.chk.Check(ctx, v.ws, []string{"format"}, []string{file}, v.emit(StepCatalog))
+		if err != nil {
+			return v.fail(ctx, StepCatalog, "the baseline check could not run: %v", err)
+		}
+		v.baselined[file] = true
+		v.baselineRec.Files[file] = errorKeys(res)
+		for _, k := range v.baselineRec.Files[file] {
+			v.baseline[k] = true
+		}
+		v.set(ctx, "check_baseline", v.baselineRec)
+	}
+	if err := v.repo.WriteCatalog(v.ws, file, content); err != nil {
+		return v.fail(ctx, StepCatalog, "writing %s failed: %v", file, err)
+	}
+	v.epicFile = file
+	v.set(ctx, "epic_file", file)
+	res, err := v.chk.Check(ctx, v.ws, []string{"catalog", "format"}, []string{file}, v.emit(StepCatalog))
+	if err != nil {
+		return v.fail(ctx, StepCatalog, "the catalog check could not run: %v", err)
+	}
+	var fresh []string
+	for _, k := range errorKeys(res) {
+		if !v.baseline[k] {
+			fresh = append(fresh, k)
+		}
+	}
+	if len(fresh) > 0 {
+		return v.fail(ctx, StepCatalog, "the catalog check failed: %s", Clip(strings.Join(fresh, "; "), 700))
+	}
+	v.ev(ctx, "info", StepCatalog, file+": "+v.code()+" reads automated; the catalog check passed")
+	return v.checkpoint(ctx, "catalog")
+}
+
+// ---------------------------------------------------------------------------------------------
+// approval, push, pr
+
+func (v *v2) filesByRole() map[string][]string {
+	out := map[string][]string{RoleSlice: {}, RoleSpec: {}}
+	for _, f := range v.files {
+		out[f.Role] = append(out[f.Role], f.Path)
+	}
+	return out
+}
+
+func (v *v2) passedText() string {
+	if v.verdict != nil && v.verdict.Pass {
+		return fmt.Sprintf("passed %d×", v.verdict.RepeatEach)
+	}
+	return "not passed"
+}
+
+func (v *v2) card(stat string) ApprovalCard {
+	c := ApprovalCard{FilesByRole: v.filesByRole(), EpicFile: v.epicFile, Review: v.reviewRec, Check: v.checkRec,
+		Passed: v.passedText(), DiffStat: Clip(stat, 1500)}
+	if n := len(v.handoffs); n > 0 {
+		h := v.handoffs[n-1]
+		c.Handoff = &HandoffSummary{Status: h.Status, App: h.App, Route: h.Route, Changed: h.Changed, Assumptions: h.Assumptions}
+	}
+	return c
+}
+
+func (v *v2) cardText(c ApprovalCard) string {
+	var b strings.Builder
+	for _, role := range []string{RoleSlice, RoleSpec} {
+		if fs := c.FilesByRole[role]; len(fs) > 0 {
+			fmt.Fprintf(&b, "%s files: %s\n", role, strings.Join(fs, ", "))
+		}
+	}
+	if c.EpicFile != "" {
+		fmt.Fprintf(&b, "catalog: %s\n", c.EpicFile)
+	}
+	if c.Handoff != nil {
+		fmt.Fprintf(&b, "slice handoff: %s, app %s, route %s, %d changed\n", c.Handoff.Status, c.Handoff.App, c.Handoff.Route, len(c.Handoff.Changed))
+	}
+	if c.Review != nil {
+		fmt.Fprintf(&b, "review: %s (%d finding(s), %d change round(s))\n", c.Review.Status, c.Review.FindingsCount, c.Review.Changes)
+	}
+	if c.Check != nil {
+		state := "green"
+		if !c.Check.OK {
+			state = fmt.Sprintf("%d new error(s)", len(c.Check.NewErrors))
+		}
+		fmt.Fprintf(&b, "check: %s\n", state)
+	}
+	fmt.Fprintf(&b, "run: %s\n", c.Passed)
+	return b.String()
+}
+
+func (v *v2) commitRels() []string {
+	rels := v.filePaths()
+	if v.epicFile != "" {
+		rels = append(rels, v.epicFile)
+	}
+	return rels
+}
+
+func (v *v2) approve(ctx context.Context, ext string) (*Approval, error) {
+	job := v.job
+	stat, err := v.repo.DiffStatFiles(ctx, v.ws, v.commitRels())
+	if err != nil {
+		stat = "(diff stat unavailable)"
+	}
+	c := v.card(stat)
+	v.set(ctx, "approval_card", c)
+	text := v.cardText(c)
+	var inbox Inbox
+	if job.GaosProductID != "" && v.m.Inbox != nil {
+		inbox = v.m.Inbox
+	}
+	a, err := AwaitApproval(ctx, AwaitDeps{
+		Approvals: v.m.Approvals, Inbox: inbox, Poll: v.m.Poll, GaosPoll: v.m.GaosPoll, TTL: v.m.ApprovalTTL,
+		Now: v.m.now, Sleep: v.m.sleep,
+		Event: func(level, msg string) { v.ev(ctx, level, StepApproval, msg) },
+	}, AwaitRequest{
+		JobID: job.ID, ProductID: job.ProductID, CaseCode: job.Case.Code, ExternalID: ext,
+		GaosProductID: job.GaosProductID, LogPrefix: "caseauto",
+		WaitingMsg: fmt.Sprintf("waiting for approval of %d file(s)\n%s%s", len(v.commitRels()), text, Clip(stat, 400)),
+		Item: gaossync.InboxCreate{
+			Title:    Clip(v.m.Redact.Redact(fmt.Sprintf("Approve automation PR for %s", job.Case.Code)), 120),
+			Question: Clip(v.m.Redact.Redact(fmt.Sprintf("QA tools wrote page objects and a spec for %s following the automation repo's SOP (%s). Open a pull request on the automation repo?", job.Case.Code, v.passedText())), 500),
+			Context:  Clip(v.m.Redact.Redact(fmt.Sprintf("Product: %s\n%s%s\nJob: %s", job.ProductName, text, Clip(stat, 600), job.JobURL)), 1500),
+			Options: []gaossync.InboxOption{
+				{Label: "Approve", Description: "Commit, push the branch and open the pull request"},
+				{Label: "Reject", Description: "Discard the generated files"},
+				{Label: "Needs changes", Description: "Reply with what to change; the spec role reworks it"},
+			},
+		},
+	})
+	var af *ApprovalFailure
+	if errors.As(err, &af) {
+		return nil, v.fail(ctx, StepApproval, "%s", af.Msg)
+	}
+	return a, err
+}
+
+// finish is the approval loop (change rounds ≤ 2, each re-running the spec round and the
+// catalog step), then publish.
+func (v *v2) finish(ctx context.Context) (*Outcome, error) {
+	job := v.job
+	if v.m.AutoPR {
+		v.m.closeOpenApprovals(ctx, job.ID)
+		return v.publish(ctx, autoApproval(job.ID))
+	}
+	for round := 0; ; round++ {
+		ext := fmt.Sprintf("qa-%s-pr", job.ID)
+		if round > 0 {
+			ext = fmt.Sprintf("qa-%s-pr%d", job.ID, round+1)
+		}
+		ap, err := v.approve(ctx, ext)
+		if err != nil {
+			return nil, err
+		}
+		switch ap.Status {
+		case ApprovalApproved:
+			return v.publish(ctx, ap)
+		case ApprovalRejected:
+			return nil, v.fail(ctx, StepApproval, "rejected%s", byText(ap))
+		case ApprovalExpired:
+			return nil, v.fail(ctx, StepApproval, "approval expired")
+		case ApprovalChanges:
+			if err := v.inc(ctx, StepApproval, CounterChangeRounds, byText(ap)); err != nil {
+				return nil, err
+			}
+			v.ev(ctx, "info", StepApproval, "changes requested"+byText(ap))
+			if v.spec == nil {
+				// A resumed job: the spec conversation starts again with the files it wrote.
+				if err := v.startSpec(ctx); err != nil {
+					return nil, err
+				}
+				var files strings.Builder
+				for _, f := range v.files {
+					if f.Role != RoleSpec {
+						continue
+					}
+					if b, err := v.m.Repo.ReadFile(v.ws, f.Path); err == nil {
+						files.WriteString(render(GeneratedFile{Path: f.Path, Content: string(b)}) + "\n")
+					}
+				}
+				v.spec.add("assistant", v.m.Redact.Redact(files.String()), "reply")
+			}
+			if err := v.specRound(ctx, "A reviewer asked for changes:\n"+Clip(ap.Text, 1000)+
+				"\n\nReturn the complete corrected files in the same format (or a HANDOFF with NEEDS_PAGE_OBJECT)."); err != nil {
+				return nil, err
+			}
+			if err := v.catalog(ctx); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, v.fail(ctx, StepApproval, "unexpected approval status %q", ap.Status)
+		}
+	}
+}
+
+// evidenceBlock is the SOP §10 evidence of the PR body.
+func (v *v2) evidenceBlock() string {
+	tests := 0
+	if v.verdict != nil {
+		tests = v.verdict.Tests
+	}
+	return fmt.Sprintf("```text\nTEST_ENV: staging\nnpx playwright test %s -g \"%s\" --workers=1 --retries=0 --repeat-each=%d\nresult: %s (%d test(s))\nresidue: not verified by the QA tools\n```",
+		v.specPath(), v.code(), v.repeat, v.passedText(), tests)
+}
+
+func (v *v2) prBody(ap *Approval) string {
+	job := v.job
+	var b strings.Builder
+	if p := v.man.PRTemplatePath(); p != "" {
+		if t, err := v.m.Repo.ReadFile(v.ws, p); err == nil {
+			b.WriteString(strings.TrimRight(Clip(string(t), 8000), "\n") + "\n\n---\n\n")
+		} else {
+			v.ev(context.Background(), "warn", StepPR, "the PR template "+p+" could not be read; using the default body")
+		}
+	}
+	fmt.Fprintf(&b, "Automates **%s** (product %s), following the automation repo's web E2E SOP (page object slice, independent review, spec, static check, repeated run, catalog).\n\n%s\n\n",
+		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500))
+	b.WriteString(v.cardText(v.card("")))
+	fmt.Fprintf(&b, "\nApproved%s.\nJob: %s\n\n### Evidence\n\n%s\n\n%s Not auto-merged: a person merges it.",
+		byText(ap), job.JobURL, v.evidenceBlock(), reviewNote(ap))
+	return v.m.Redact.Redact(b.String())
+}
+
+// publish commits exactly the job's files and the epic file, pushes, opens the pull request and
+// records auto_merge = refused:multi-file (decision 9).
+func (v *v2) publish(ctx context.Context, ap *Approval) (*Outcome, error) {
+	job := v.job
+	spec := v.specPath()
+	content := ""
+	if b, err := v.m.Repo.ReadFile(v.ws, spec); err == nil {
+		content = string(b)
+	}
+	title := specTitle(content, job.Case.Code)
+	if title == "" {
+		title = firstLine(job.Case.Scenario)
+	}
+	if title == "" {
+		title = job.Case.Code
+	}
+	title = Clip(v.m.Redact.Redact(title), 72)
+	msg := fmt.Sprintf("test(%s): automate %s", job.Case.Code, title)
+	v.set(ctx, "pushed_sha", "")
+	v.set(ctx, "auto_merge", "")
+	v.ev(ctx, "info", StepPush, "approved"+byText(ap)+"; committing and pushing "+job.Branch)
+	if v.m.AutoPR && v.m.cp != nil {
+		rels := v.commitRels()
+		if err := v.m.checkpoint(ctx, job, "passed", rels, false, func(string) error {
+			return v.repo.CommitFiles(ctx, v.ws, msg, rels)
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := v.repo.CommitFiles(ctx, v.ws, msg, v.commitRels()); err != nil {
+			return nil, v.fail(ctx, StepPush, "commit failed: %v", err)
+		}
+		if err := v.m.Repo.Push(ctx, v.ws); err != nil {
+			return nil, v.fail(ctx, StepPush, "push failed: %v", err)
+		}
+	}
+	if hr, ok := v.m.Repo.(HeadReader); ok {
+		if sha, err := hr.HeadSHA(ctx, v.ws); err == nil && shaRe.MatchString(sha) {
+			v.set(ctx, "pushed_sha", sha)
+		}
+	}
+	url, err := v.m.finalPR(ctx, job, v.ws, msg, v.prBody(ap))
+	if err != nil {
+		return nil, v.fail(ctx, StepPR, "opening the pull request failed: %v", err)
+	}
+	v.set(ctx, "pr_url", url)
+	v.ev(ctx, "info", StepDone, "pull request opened: "+url)
+	v.set(ctx, "auto_merge", AutoMergeRefusedMultiFile)
+	v.ev(ctx, "warn", StepDone, "auto-merge not enabled (multi-file); a person merges the pull request")
+	return &Outcome{PRURL: url, SpecPath: spec, Repairs: v.runs - 1}, nil
+}
+
+// adoptBranchFiles: a job that continues an earlier job's open pull request (CASE_AUTO_PR.md
+// §3.1) starts on that branch, so the files it added (the earlier spec, page objects...) are on
+// disk. They count as created by this job, not as files that existed at prepare: the spec role may
+// rewrite them and no lint baseline is taken for them. A listing error only warns.
+func (v *v2) adoptBranchFiles(ctx context.Context) error {
+	if v.job.ReusePRURL == "" {
+		return nil
+	}
+	bf, ok := v.m.Repo.(BranchFiler)
+	if !ok {
+		return nil
+	}
+	files, err := bf.BranchAddedFiles(ctx, v.ws)
+	if err != nil {
+		v.ev(ctx, "warn", StepPrepare, "could not list the files of the reused branch: "+Clip(v.m.Redact.Redact(err.Error()), 300))
+		return nil
+	}
+	for _, f := range files {
+		v.orig[f] = origEntry{}
+		v.created[f] = true
+	}
+	if len(files) > 0 {
+		v.ev(ctx, "info", StepPrepare, fmt.Sprintf("the reused branch already adds %d file(s); this job may rewrite them", len(files)))
+	}
+	return nil
+}

@@ -1,0 +1,910 @@
+package caseauto
+
+// Results and validation of the v2 roles (CASE_AUTOMATION_AGENT.md §6): the reply shapes of the
+// slice, reviewer and spec roles (§6.1), the per-role write rules and the protected floor (§6.2),
+// the per-kind import allow-list with its deny floor (§6.3) and the source checks (§6.4).
+//
+// Entry points for the v2 machine:
+//   - ParseRoleReply: a result reply -> files + HANDOFF/REVIEW (strict JSON).
+//   - CheckReply: every rule of §6.2-§6.4 for the files of one reply (nothing is written before).
+//   - WriteGuard: the stateless part of §6.2 (role table, floor, .ts, size), for the repo
+//     adapter's own re-check before it writes (the "adapter guard").
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+// Write limits (§6.2).
+const (
+	MaxWriteFileBytes  = 20 << 10 // per file, and the largest existing file a role may modify
+	MaxReplyFiles      = 6
+	MaxReplyTotalBytes = 60 << 10
+)
+
+// File kinds for imports (§6.3) and source checks (§6.4).
+const (
+	FileKindSpec       = "spec"        // tests/**
+	FileKindPageObject = "page_object" // src/web/**
+	FileKindHelper     = "helper"      // src/api/**, src/data/**
+)
+
+// Handoff and review statuses (§6.1).
+const (
+	StatusReadyForReview  = "READY_FOR_REVIEW"
+	StatusBlocked         = "BLOCKED"
+	StatusApproved        = "APPROVED"
+	StatusChangesRequired = "CHANGES_REQUIRED"
+	StatusNeedsPageObject = "NEEDS_PAGE_OBJECT"
+)
+
+// ProtectedFloor is the built-in protected list (§6.2): never writable by a role. A pattern
+// without "/" matches the base name at any depth (gitignore style); one with "/" is anchored at
+// the repo root. "**" spans directories, "*" and "?" stay inside one segment.
+var ProtectedFloor = []string{
+	"playwright.config.ts", "config/**", "src/fixtures/**", "src/api/core/**", "**/*.db.ts",
+	".github/**", ".claude/**", ".qa-tool/**", "docs/**", "env/**", "mobile/**", "scripts/**",
+	"eslint.config.mjs", "tsconfig*.json", "package.json", "package-lock.json", "bun.lock",
+	".gitignore", ".prettierrc*", ".prettierignore", "AGENTS.md", "CLAUDE.md",
+}
+
+var protectedFloorRes = mustGlobs(ProtectedFloor)
+
+func mustGlobs(ps []string) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, len(ps))
+	for i, p := range ps {
+		re, err := compileGlob(p)
+		if err != nil {
+			panic(err)
+		}
+		out[i] = re
+	}
+	return out
+}
+
+// compileGlob turns a protected pattern into an anchored regexp (see ProtectedFloor).
+func compileGlob(p string) (*regexp.Regexp, error) {
+	if p == "" || len(p) > 200 || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00[]{}") {
+		return nil, fmt.Errorf("invalid pattern %q", Clip(p, 80))
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "." {
+			return nil, fmt.Errorf("invalid pattern %q", Clip(p, 80))
+		}
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	if !strings.Contains(p, "/") {
+		b.WriteString("(?:.*/)?")
+	}
+	for i := 0; i < len(p); i++ {
+		switch {
+		case strings.HasPrefix(p[i:], "**/"):
+			b.WriteString("(?:.*/)?")
+			i += 2
+		case strings.HasPrefix(p[i:], "**"):
+			b.WriteString(".*")
+			i++
+		case p[i] == '*':
+			b.WriteString("[^/]*")
+		case p[i] == '?':
+			b.WriteString("[^/]")
+		default:
+			b.WriteString(regexp.QuoteMeta(p[i : i+1]))
+		}
+	}
+	b.WriteString("$")
+	return regexp.Compile(b.String())
+}
+
+// IsProtected reports whether rel matches the protected floor or one of the extra patterns
+// (manifest.protected). Invalid extra patterns are ignored here (Manifest.Check refuses them).
+func IsProtected(rel string, extra []string) bool {
+	for _, re := range protectedFloorRes {
+		if re.MatchString(rel) {
+			return true
+		}
+	}
+	for _, p := range extra {
+		if re, err := compileGlob(p); err == nil && re.MatchString(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// FileKindOf returns the import/source-check kind of a repo path ("" = no v2 role may write it).
+func FileKindOf(rel string) string {
+	switch {
+	case strings.HasPrefix(rel, "tests/"):
+		return FileKindSpec
+	case strings.HasPrefix(rel, "src/web/"):
+		return FileKindPageObject
+	case strings.HasPrefix(rel, "src/api/"), strings.HasPrefix(rel, "src/data/"):
+		return FileKindHelper
+	}
+	return ""
+}
+
+var appNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// GuardScope is what the stateless write guard needs to know about the job.
+type GuardScope struct {
+	Code      string   // the case code (the spec role's spec must be at PathRe(Code))
+	Kind      string   // GAOS repo kind: "be" | "fullstack" | ""
+	App       string   // the case route's app from the app map (slice role; "" = no web app)
+	Protected []string // manifest.protected, added to the floor
+}
+
+// WriteGuard is the stateless part of §6.2: rel must be a clean repo path ending in .ts, at most
+// 20 KiB, not protected, and inside what role may create or modify (slice: src/web/<app>/**;
+// spec: the case spec, tests/<web|api/rest>/<module>/** helpers, src/data/**, src/api/<dir>/**
+// except *.db.ts). It does not know which files existed at prepare or were served in full;
+// CheckReply adds those rules. The repo adapter calls it again before every write.
+func WriteGuard(role, rel string, size int, g GuardScope) error {
+	if err := CleanRel(rel, false); err != nil {
+		return fmt.Errorf("%s: %v", Clip(rel, 120), err)
+	}
+	if IsProtected(rel, g.Protected) {
+		return fmt.Errorf("protected: %s: answer BLOCKED with \"protected: %s: <why>\" if you need it changed", rel, rel)
+	}
+	if !strings.HasSuffix(rel, ".ts") {
+		return fmt.Errorf("%s: only .ts files may be written", rel)
+	}
+	if size > MaxWriteFileBytes {
+		return fmt.Errorf("%s: larger than %d KiB", rel, MaxWriteFileBytes>>10)
+	}
+	if _, denied := DeniedPath(rel); denied {
+		return fmt.Errorf("%s: this path may never be written", rel)
+	}
+	switch role {
+	case RoleSlice:
+		if g.App == "" || !appNameRe.MatchString(g.App) {
+			return errors.New("the case's route has no app in the app map: no page object can be written")
+		}
+		if !strings.HasPrefix(rel, "src/web/"+g.App+"/") {
+			if strings.HasPrefix(rel, "src/web/") {
+				return fmt.Errorf("%s belongs to another app; the case's app is %s", rel, g.App)
+			}
+			return fmt.Errorf("%s: the slice role may only write src/web/%s/**/*.ts", rel, g.App)
+		}
+		return nil
+	case RoleSpec:
+		if isCaseSpec(rel, g) {
+			return nil
+		}
+		switch {
+		case strings.HasPrefix(rel, "tests/"):
+			if !specFolderOK(rel, g.Kind) {
+				return fmt.Errorf("%s: helpers go under tests/%s/<module>/", rel, kindFolder(g.Kind))
+			}
+			if strings.HasSuffix(rel, ".spec.ts") || strings.HasSuffix(rel, ".test.ts") {
+				return fmt.Errorf("%s: the only spec this job may write is the case's own", rel)
+			}
+			return nil
+		case strings.HasPrefix(rel, "src/data/"):
+			return nil
+		case strings.HasPrefix(rel, "src/api/"):
+			if strings.Count(rel, "/") < 3 {
+				return fmt.Errorf("%s: API helpers go under src/api/<app>/", rel)
+			}
+			return nil
+		}
+		return fmt.Errorf("%s: the spec role may only write the case spec, tests/<web|api/rest>/<module>/** helpers, src/data/** and src/api/<app>/**", rel)
+	case RoleReviewer:
+		return errors.New("the reviewer role writes no files")
+	}
+	return fmt.Errorf("unknown role %q", role)
+}
+
+func isCaseSpec(rel string, g GuardScope) bool {
+	return CaseCodeRe.MatchString(g.Code) && PathRe(g.Code).MatchString(rel) && specFolderOK(rel, g.Kind)
+}
+
+// specFolderOK applies the module folder rule: tests/web/<module>/ or tests/api/rest/<module>/,
+// narrowed by the GAOS kind like v1's Validate.
+var (
+	webModuleRe = regexp.MustCompile(`^tests/web/[a-z0-9][a-z0-9_-]{0,40}/`)
+	apiModuleRe = regexp.MustCompile(`^tests/api/rest/[a-z0-9][a-z0-9_-]{0,40}/`)
+)
+
+func specFolderOK(rel, kind string) bool {
+	web := webModuleRe.MatchString(rel)
+	api := apiModuleRe.MatchString(rel)
+	switch kind {
+	case "be":
+		return api
+	case "fullstack":
+		return web
+	}
+	return web || api
+}
+
+func kindFolder(kind string) string {
+	switch kind {
+	case "be":
+		return "api/rest"
+	case "fullstack":
+		return "web"
+	}
+	return "<web|api/rest>"
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reply shapes (§6.1)
+
+// SliceHandoff is the slice role's HANDOFF block.
+type SliceHandoff struct {
+	Status          string     `json:"status"`
+	App             string     `json:"app"`
+	Route           string     `json:"route"`
+	FrontendSources []string   `json:"frontend_sources"`
+	Changed         []string   `json:"changed"`
+	Coverage        []Coverage `json:"coverage"`
+	Assumptions     []string   `json:"assumptions"`
+	BlockedReason   string     `json:"blocked_reason"`
+}
+
+// Coverage is one row of the slice handoff's coverage table.
+type Coverage struct {
+	Case        string `json:"case"`
+	Interaction string `json:"interaction"`
+	PageObject  string `json:"page_object"`
+	Available   bool   `json:"available"`
+}
+
+// SpecHandoff is the spec role's HANDOFF block (NEEDS_PAGE_OBJECT or BLOCKED).
+type SpecHandoff struct {
+	Status        string `json:"status"`
+	Reason        string `json:"reason,omitempty"`
+	BlockedReason string `json:"blocked_reason,omitempty"`
+}
+
+// Review is the reviewer role's REVIEW block.
+type Review struct {
+	Status        string    `json:"status"`
+	Findings      []Finding `json:"findings"`
+	BlockedReason string    `json:"blocked_reason"`
+}
+
+// Finding is one reviewer finding.
+type Finding struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Rule string `json:"rule"`
+	Fix  string `json:"fix"`
+}
+
+// RoleReply is a parsed result reply. Exactly one of the shapes of the role is set.
+type RoleReply struct {
+	Role        string
+	Files       []GeneratedFile // in reply order
+	Handoff     *SliceHandoff   // slice
+	SpecHandoff *SpecHandoff    // spec, when it answers without files
+	Review      *Review         // reviewer
+}
+
+// SpecFile returns the case spec of a spec reply ("" path when there is none).
+func (r *RoleReply) SpecFile(code string) GeneratedFile {
+	for _, f := range r.Files {
+		if PathRe(code).MatchString(f.Path) {
+			return f
+		}
+	}
+	return GeneratedFile{}
+}
+
+var (
+	markerLineRe = regexp.MustCompile(`^[ \t]*(HANDOFF|REVIEW):[ \t]*$`)
+	fileMarkRe   = regexp.MustCompile(`^[ \t]*FILE:[ \t]*(\S+)[ \t]*$`)
+	fenceOpenRe  = regexp.MustCompile("^[ \t]*```[A-Za-z]*[ \t]*$")
+	fenceCloseRe = regexp.MustCompile("^[ \t]*```[ \t]*$")
+)
+
+type replyBlock struct {
+	marker string // FILE | HANDOFF | REVIEW
+	path   string // FILE only
+	body   string
+}
+
+// splitBlocks reads "MARKER line + fenced block" pairs. Prose outside them is ignored; a fenced
+// block without a marker before it, a marker without a block, or an unclosed block is an error.
+func splitBlocks(reply string) ([]replyBlock, error) {
+	lines := strings.Split(strings.ReplaceAll(reply, "\r\n", "\n"), "\n")
+	var out []replyBlock
+	var pending *replyBlock
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
+		if m := fileMarkRe.FindStringSubmatch(l); m != nil {
+			if pending != nil {
+				return nil, fmt.Errorf("%s has no fenced block", pending.label())
+			}
+			pending = &replyBlock{marker: "FILE", path: m[1]}
+			continue
+		}
+		if m := markerLineRe.FindStringSubmatch(l); m != nil {
+			if pending != nil {
+				return nil, fmt.Errorf("%s has no fenced block", pending.label())
+			}
+			pending = &replyBlock{marker: m[1]}
+			continue
+		}
+		if !fenceOpenRe.MatchString(l) {
+			continue
+		}
+		if pending == nil {
+			return nil, errors.New("a fenced block must follow a FILE:, HANDOFF: or REVIEW: line")
+		}
+		var body []string
+		closed := false
+		for i++; i < len(lines); i++ {
+			if fenceCloseRe.MatchString(lines[i]) {
+				closed = true
+				break
+			}
+			body = append(body, lines[i])
+		}
+		if !closed {
+			return nil, fmt.Errorf("the fenced block of %s is not closed", pending.label())
+		}
+		pending.body = strings.Join(body, "\n")
+		out = append(out, *pending)
+		pending = nil
+	}
+	if pending != nil {
+		return nil, fmt.Errorf("%s has no fenced block", pending.label())
+	}
+	return out, nil
+}
+
+func (b *replyBlock) label() string {
+	if b.marker == "FILE" {
+		return "FILE: " + Clip(b.path, 120)
+	}
+	return b.marker + ":"
+}
+
+// ParseRoleReply parses a result reply of role into exactly one of the §6.1 shapes; anything
+// else is an error (a refused reply). code and kind are the case code and GAOS kind (for the
+// spec role's "exactly one case spec at PathRe(code)" rule).
+func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
+	blocks, err := splitBlocks(reply)
+	if err != nil {
+		return nil, err
+	}
+	r := &RoleReply{Role: role}
+	var handoffs, reviews []string
+	seen := map[string]bool{}
+	for _, b := range blocks {
+		switch b.marker {
+		case "FILE":
+			if seen[b.path] {
+				return nil, fmt.Errorf("FILE: %s appears twice", Clip(b.path, 120))
+			}
+			seen[b.path] = true
+			r.Files = append(r.Files, GeneratedFile{Path: b.path, Content: b.body + "\n"})
+		case "HANDOFF":
+			handoffs = append(handoffs, b.body)
+		case "REVIEW":
+			reviews = append(reviews, b.body)
+		}
+	}
+	switch role {
+	case RoleSlice:
+		if len(reviews) > 0 {
+			return nil, errors.New("the slice role answers with a HANDOFF block, not a REVIEW")
+		}
+		if len(handoffs) != 1 {
+			return nil, fmt.Errorf("the reply must contain exactly one HANDOFF: block (found %d)", len(handoffs))
+		}
+		var h SliceHandoff
+		if err := decodeStrict([]byte(handoffs[0]), &h); err != nil {
+			return nil, fmt.Errorf("HANDOFF is not valid JSON of the required shape: %v", err)
+		}
+		switch h.Status {
+		case StatusReadyForReview:
+			if strings.TrimSpace(h.App) == "" || strings.TrimSpace(h.Route) == "" {
+				return nil, errors.New("HANDOFF READY_FOR_REVIEW needs app and route")
+			}
+		case StatusBlocked:
+			if strings.TrimSpace(h.BlockedReason) == "" {
+				return nil, errors.New("HANDOFF BLOCKED needs blocked_reason")
+			}
+			if len(r.Files) > 0 {
+				return nil, errors.New("a BLOCKED handoff comes without files")
+			}
+		default:
+			return nil, fmt.Errorf("HANDOFF status must be READY_FOR_REVIEW or BLOCKED (got %q)", Clip(h.Status, 40))
+		}
+		if !sameSet(h.Changed, r.filePaths()) {
+			return nil, errors.New("HANDOFF changed must list exactly the FILE: paths of this reply")
+		}
+		r.Handoff = &h
+	case RoleReviewer:
+		if len(r.Files) > 0 || len(handoffs) > 0 {
+			return nil, errors.New("the reviewer answers with exactly one REVIEW: block and no files")
+		}
+		if len(reviews) != 1 {
+			return nil, fmt.Errorf("the reply must contain exactly one REVIEW: block (found %d)", len(reviews))
+		}
+		var rv Review
+		if err := decodeStrict([]byte(reviews[0]), &rv); err != nil {
+			return nil, fmt.Errorf("REVIEW is not valid JSON of the required shape: %v", err)
+		}
+		switch rv.Status {
+		case StatusApproved:
+		case StatusChangesRequired:
+			if len(rv.Findings) == 0 {
+				return nil, errors.New("CHANGES_REQUIRED needs at least one finding")
+			}
+		case StatusBlocked:
+			if strings.TrimSpace(rv.BlockedReason) == "" {
+				return nil, errors.New("REVIEW BLOCKED needs blocked_reason")
+			}
+		default:
+			return nil, fmt.Errorf("REVIEW status must be APPROVED, CHANGES_REQUIRED or BLOCKED (got %q)", Clip(rv.Status, 40))
+		}
+		r.Review = &rv
+	case RoleSpec:
+		if len(reviews) > 0 {
+			return nil, errors.New("the spec role does not answer with a REVIEW block")
+		}
+		switch {
+		case len(handoffs) == 1 && len(r.Files) == 0:
+			var h SpecHandoff
+			if err := decodeStrict([]byte(handoffs[0]), &h); err != nil {
+				return nil, fmt.Errorf("HANDOFF is not valid JSON of the required shape: %v", err)
+			}
+			switch {
+			case h.Status == StatusNeedsPageObject && strings.TrimSpace(h.Reason) != "" && h.BlockedReason == "":
+			case h.Status == StatusBlocked && strings.TrimSpace(h.BlockedReason) != "" && h.Reason == "":
+			default:
+				return nil, errors.New(`HANDOFF must be {"status":"NEEDS_PAGE_OBJECT","reason":"…"} or {"status":"BLOCKED","blocked_reason":"…"}`)
+			}
+			r.SpecHandoff = &h
+		case len(handoffs) == 0 && len(r.Files) > 0:
+			n := 0
+			for _, f := range r.Files {
+				if PathRe(code).MatchString(f.Path) {
+					n++
+				}
+			}
+			if n != 1 {
+				return nil, fmt.Errorf("exactly one file must be the case's spec tests/%s/<module>/%s.spec.ts (found %d)", kindFolder(kind), code, n)
+			}
+		default:
+			return nil, errors.New("the spec role answers with FILE: blocks (one of them the case's spec) or with exactly one HANDOFF: block, not both")
+		}
+	default:
+		return nil, fmt.Errorf("unknown role %q", role)
+	}
+	return r, nil
+}
+
+func (r *RoleReply) filePaths() []string {
+	out := make([]string, len(r.Files))
+	for i, f := range r.Files {
+		out[i] = f.Path
+	}
+	return out
+}
+
+func sameSet(a, b []string) bool {
+	m := map[string]int{}
+	for _, x := range a {
+		m[x]++
+	}
+	for _, x := range b {
+		m[x]--
+	}
+	for _, v := range m {
+		if v != 0 {
+			return false
+		}
+	}
+	return len(a) == len(b)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Write rules, imports and source checks for one reply (§6.2-§6.4)
+
+// WriteContext is everything CheckReply needs about the job and the role conversation.
+type WriteContext struct {
+	Role  string
+	Guard GuardScope
+	// Original returns a file's content at prepare (ok=false: it did not exist then).
+	Original func(rel string) (content []byte, ok bool)
+	// Created lists the files this job created (the spec role may modify only those).
+	Created map[string]bool
+	// ServedFull lists the automation-repo files this role conversation was served unclipped.
+	ServedFull map[string]bool
+	// Imports returns the allowed bare/alias imports of a file kind for rel (§6.3), built by the
+	// caller from the files at prepare: spec -> the example specs' imports; page_object -> the
+	// files under src/web/<app>/; helper -> the files in rel's directory. Plus extra_imports.
+	// The fixed entries (@playwright/test, @config/targets, @fixtures for specs, relative paths)
+	// and the deny floor are applied here. nil = no extra imports.
+	Imports func(kind, rel string) map[string]bool
+	// Validate holds the v1 options for the case spec (hosts, fixtures, kind); Code is taken from
+	// Guard.Code. AllowedHosts also applies the literal-host rule to every other file.
+	Validate ValidateOptions
+}
+
+// CheckReply applies §6.2-§6.4 to every file of one reply: ≤ 6 files and ≤ 60 KiB in total,
+// the role table and floor (WriteGuard), no blind rewrites (an existing file must be served in
+// full and be ≤ 20 KiB; the spec role modifies only files this job created), UTF-8, imports and
+// source checks. The case spec also passes v1's Validate (titles, fixtures, hosts). The first
+// violation is returned as the reason for a refused reply; nothing is written before.
+func CheckReply(files []GeneratedFile, wc WriteContext) error {
+	if len(files) > MaxReplyFiles {
+		return fmt.Errorf("at most %d files per reply (got %d)", MaxReplyFiles, len(files))
+	}
+	total := 0
+	for _, f := range files {
+		total += len(f.Content)
+	}
+	if total > MaxReplyTotalBytes {
+		return fmt.Errorf("at most %d KiB per reply in total", MaxReplyTotalBytes>>10)
+	}
+	for _, f := range files {
+		if err := checkOne(f, wc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkOne(f GeneratedFile, wc WriteContext) error {
+	if err := WriteGuard(wc.Role, f.Path, len(f.Content), wc.Guard); err != nil {
+		return err
+	}
+	c := f.Content
+	if strings.TrimSpace(c) == "" {
+		return fmt.Errorf("%s: the file is empty", f.Path)
+	}
+	if !utf8.ValidString(c) || strings.IndexByte(c, 0) >= 0 {
+		return fmt.Errorf("%s: not valid UTF-8 text", f.Path)
+	}
+	var old []byte
+	existed := false
+	if wc.Original != nil {
+		old, existed = wc.Original(f.Path)
+	}
+	if existed {
+		switch {
+		case wc.Role == RoleSpec && !wc.Created[f.Path]:
+			return fmt.Errorf("%s exists: the spec role may only modify files this job created", f.Path)
+		case len(old) > MaxWriteFileBytes:
+			return fmt.Errorf("%s is larger than %d KiB and read-only", f.Path, MaxWriteFileBytes>>10)
+		case !wc.ServedFull[f.Path]:
+			return fmt.Errorf("%s exists: NEED it (served in full) before you modify it", f.Path)
+		}
+	}
+	kind := FileKindOf(f.Path)
+	var allowed map[string]bool
+	if wc.Imports != nil {
+		allowed = wc.Imports(kind, f.Path)
+	}
+	if err := CheckImports(f.Path, c, kind, allowed); err != nil {
+		return err
+	}
+	if wc.Role == RoleSpec && isCaseSpec(f.Path, wc.Guard) {
+		o := wc.Validate
+		o.Code = wc.Guard.Code
+		o.Kind = wc.Guard.Kind
+		o.UpdatePath = ""
+		o.AllowedImports = map[string]bool{"@fixtures": true}
+		for k := range allowed {
+			o.AllowedImports[k] = true
+		}
+		for _, s := range ImportSpecs(c) {
+			if strings.HasPrefix(s, "@fixtures/") {
+				o.AllowedImports[s] = true
+			}
+		}
+		if err := Validate(f, o); err != nil {
+			return fmt.Errorf("%s: %v", f.Path, err)
+		}
+	}
+	var prev *string
+	if existed {
+		s := string(old)
+		prev = &s
+	}
+	if err := CheckSource(f.Path, c, prev, wc.Validate.AllowedHosts); err != nil {
+		return err
+	}
+	return nil
+}
+
+// nodeBuiltins are Node's built-in modules (the deny floor refuses them with or without node:).
+var nodeBuiltins = map[string]bool{
+	"assert": true, "async_hooks": true, "buffer": true, "child_process": true, "cluster": true, "console": true,
+	"constants": true, "crypto": true, "dgram": true, "diagnostics_channel": true, "dns": true, "domain": true,
+	"events": true, "fs": true, "http": true, "http2": true, "https": true, "inspector": true, "module": true,
+	"net": true, "os": true, "path": true, "perf_hooks": true, "process": true, "punycode": true,
+	"querystring": true, "readline": true, "repl": true, "stream": true, "string_decoder": true, "sys": true,
+	"timers": true, "tls": true, "trace_events": true, "tty": true, "url": true, "util": true, "v8": true,
+	"vm": true, "wasi": true, "worker_threads": true, "zlib": true,
+}
+
+// ImportDenied applies the import deny floor (§6.3) to one specifier. from is the importing
+// file's repo path (used to resolve a relative import; "" for a bare/alias specifier). The floor
+// wins over every allow-list.
+func ImportDenied(spec, from string) (string, bool) {
+	s := strings.TrimSpace(spec)
+	if strings.HasPrefix(s, "node:") {
+		return "Node built-ins are not allowed", true
+	}
+	if nodeBuiltins[strings.SplitN(s, "/", 2)[0]] {
+		return "Node built-ins are not allowed", true
+	}
+	target := s // the repo path the specifier resolves to, when known
+	switch {
+	case strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../"):
+		target = path.Join(path.Dir(from), s)
+	case strings.HasPrefix(s, "@config/"):
+		target = "config/" + strings.TrimPrefix(s, "@config/")
+	case strings.HasPrefix(s, "@utils/"):
+		target = "src/utils/" + strings.TrimPrefix(s, "@utils/")
+	}
+	for _, ext := range []string{".ts", ".js", ".mjs", ".cjs"} {
+		target = strings.TrimSuffix(target, ext)
+	}
+	base := path.Base(target)
+	switch {
+	case s == "@config/env" || strings.HasPrefix(s, "@config/env") ||
+		strings.HasPrefix(target, "config/env") || strings.Contains(target, "/config/env"):
+		return "env configuration is not allowed", true
+	case strings.HasPrefix(base, "credentials"):
+		return "credential helpers are not allowed", true
+	case strings.HasSuffix(target, ".db"):
+		return "DB helpers are not allowed", true
+	}
+	return "", false
+}
+
+// CheckImports applies §6.3 to one file: the deny floor first (relative imports resolved), then
+// the allow-list: @playwright/test, @config/targets, relative paths inside the repo, @fixtures
+// (and @fixtures/*) for specs, plus allowed (the caller's per-kind set and extra_imports).
+func CheckImports(rel, content, kind string, allowed map[string]bool) error {
+	for _, spec := range ImportSpecs(content) {
+		if why, denied := ImportDenied(spec, rel); denied {
+			return fmt.Errorf("%s: import %q: %s", rel, Clip(spec, 80), why)
+		}
+		switch {
+		case spec == "@playwright/test", spec == "@config/targets", allowed[spec]:
+		case kind == FileKindSpec && (spec == "@fixtures" || strings.HasPrefix(spec, "@fixtures/")):
+		case strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../"):
+			if strings.HasPrefix(path.Join(path.Dir(rel), spec), "..") {
+				return fmt.Errorf("%s: import %q leaves the repo", rel, Clip(spec, 80))
+			}
+		default:
+			return fmt.Errorf("%s: import %q is not allowed", rel, Clip(spec, 80))
+		}
+	}
+	return nil
+}
+
+// AllowedImportsFrom collects the bare/alias imports of existing sources (relative ones and
+// anything on the deny floor left out): the per-kind allow-list base of §6.3.
+func AllowedImportsFrom(srcs ...string) map[string]bool {
+	out := map[string]bool{}
+	for _, src := range srcs {
+		for _, s := range ImportSpecs(src) {
+			if strings.HasPrefix(s, ".") {
+				continue
+			}
+			if _, denied := ImportDenied(s, ""); denied {
+				continue
+			}
+			out[s] = true
+		}
+	}
+	return out
+}
+
+// Source check rows of §6.4.
+var (
+	everyFileRows = []struct {
+		re  *regexp.Regexp
+		why string
+	}{
+		{regexp.MustCompile(`process\s*\.\s*env\b`), "uses process.env (configuration comes through fixtures and helpers)"},
+		{skipRe, "uses .only/.skip/.fixme/.fail/.slow"},
+		{regexp.MustCompile(`\bwaitForTimeout\b`), "uses waitForTimeout"},
+		{regexp.MustCompile(`\bsetTimeout\s*\(`), "uses setTimeout"},
+		{regexp.MustCompile(`\bforce\s*:\s*true\b`), "uses force: true"},
+	}
+	webSpecRows = []struct {
+		re  *regexp.Regexp
+		why string
+	}{
+		{regexp.MustCompile(`\bpage\s*\.\s*locator\s*\(`), "uses page.locator( in a web spec (use the page objects)"},
+		{regexp.MustCompile(`\bpage\s*\.\s*getBy`), "uses page.getBy… in a web spec (use the page objects)"},
+		{regexp.MustCompile(`\bpage\s*\.\s*\$\s*\(`), "uses page.$( in a web spec (use the page objects)"},
+		{regexp.MustCompile(`\brequest\s*\.\s*(?:get|post|put|patch|delete|fetch)\s*\(`), "calls request.* in a web spec (use the API clients)"},
+	}
+	// createCallRe is "calls a factory or a create* client method": x.create(…), x.createFoo(…),
+	// or anything named *factory*/*Factory* being called or dereferenced.
+	createCallRe  = regexp.MustCompile(`\.\s*create(?:[A-Z_]\w*)?\s*\(|\b\w*[Ff]actory\w*\s*[.(]`)
+	cleanupAddRe  = regexp.MustCompile(`\bcleanup\s*\.\s*add\s*\(`)
+	poExpectRe    = regexp.MustCompile(`\bexpect\s*(?:\.\s*\w+\s*)?\(`)
+	poXPathRe     = regexp.MustCompile("xpath=|['\"`]//")
+	poPositionRe  = regexp.MustCompile(`\.\s*nth\s*\(|\.\s*first\s*\(\s*\)|\.\s*last\s*\(\s*\)`)
+	whyCommentRe  = regexp.MustCompile(`//\s*why:`)
+	expectLoadedR = regexp.MustCompile(`\bexpectLoaded\b[^{;]*?\{`)
+)
+
+// CheckSource applies §6.4 to one file. The v1 forbidden patterns, the dynamic-import rule and
+// the literal-host rule (when allowedHosts is non-nil) apply to the whole file. The rows of the
+// §6.4 table apply to the whole file when old is nil (a new file) and otherwise only to the lines
+// the role added or changed (ChangedLines). The cleanup rule triggers on a create/factory call in
+// a checked line and is satisfied by a cleanup.add( anywhere in the file.
+func CheckSource(rel, content string, old *string, allowedHosts []string) error {
+	for _, fb := range forbidden {
+		if fb.re.MatchString(content) {
+			return fmt.Errorf("%s: the file %s", rel, fb.why)
+		}
+	}
+	if dynImportRe.MatchString(content) {
+		return fmt.Errorf("%s: dynamic import and require are not allowed", rel)
+	}
+	if allowedHosts != nil {
+		hosts := map[string]bool{}
+		for _, h := range allowedHosts {
+			hosts[strings.ToLower(h)] = true
+		}
+		for _, m := range hostRe.FindAllStringSubmatch(content, -1) {
+			if !hosts[strings.ToLower(m[1])] {
+				return fmt.Errorf("%s: the file names the host %q, which is not the product's staging host", rel, Clip(m[1], 60))
+			}
+		}
+	}
+	lines := strings.Split(content, "\n")
+	var checked []bool
+	if old == nil {
+		checked = make([]bool, len(lines))
+		for i := range checked {
+			checked[i] = true
+		}
+	} else {
+		checked = ChangedLines(*old, content)
+	}
+	kind := FileKindOf(rel)
+	webSpec := strings.HasPrefix(rel, "tests/web/")
+	var inLoaded []bool
+	if kind == FileKindPageObject {
+		inLoaded = expectLoadedLines(content)
+	}
+	for i, l := range lines {
+		if !checked[i] {
+			continue
+		}
+		at := fmt.Sprintf("%s:%d", rel, i+1)
+		for _, row := range everyFileRows {
+			if row.re.MatchString(l) {
+				return fmt.Errorf("%s: %s", at, row.why)
+			}
+		}
+		switch kind {
+		case FileKindSpec:
+			if webSpec {
+				for _, row := range webSpecRows {
+					if row.re.MatchString(l) {
+						return fmt.Errorf("%s: %s", at, row.why)
+					}
+				}
+			}
+			if createCallRe.MatchString(l) && !cleanupAddRe.MatchString(content) {
+				return fmt.Errorf("%s: creates data without registering cleanup.add(...)", at)
+			}
+		case FileKindPageObject:
+			if poExpectRe.MatchString(l) && !inLoaded[i] {
+				return fmt.Errorf("%s: expect( is allowed only inside expectLoaded", at)
+			}
+			if poXPathRe.MatchString(l) {
+				return fmt.Errorf("%s: XPath selectors are not allowed", at)
+			}
+			if poPositionRe.MatchString(l) && !whyCommentRe.MatchString(l) && (i == 0 || !whyCommentRe.MatchString(lines[i-1])) {
+				return fmt.Errorf("%s: .nth()/.first()/.last() needs a // why: comment on the same or the previous line", at)
+			}
+		}
+	}
+	return nil
+}
+
+// ChangedLines marks the lines of next that the role added or changed relative to old. The diff
+// is a multiset line match, not an LCS: a line of next counts as unchanged while old still has an
+// unused identical line (compared without trailing whitespace), anywhere in the file. So moved
+// lines count as unchanged, and an added copy of an existing line counts as added only once old's
+// copies are used up. This is deliberately simple and errs towards checking a line: every
+// line whose text is new is checked.
+func ChangedLines(old, next string) []bool {
+	pool := map[string]int{}
+	for _, l := range strings.Split(old, "\n") {
+		pool[strings.TrimRight(l, " \t\r")]++
+	}
+	lines := strings.Split(next, "\n")
+	out := make([]bool, len(lines))
+	for i, l := range lines {
+		k := strings.TrimRight(l, " \t\r")
+		if pool[k] > 0 {
+			pool[k]--
+			continue
+		}
+		out[i] = true
+	}
+	return out
+}
+
+// expectLoadedLines marks the lines inside the body of every method or property named
+// expectLoaded (the braces after the name, matched while skipping strings and comments).
+func expectLoadedLines(src string) []bool {
+	lines := strings.Split(src, "\n")
+	in := make([]bool, len(lines))
+	lineAt := func(off int) int { return strings.Count(src[:off], "\n") }
+	for _, loc := range expectLoadedR.FindAllStringIndex(src, -1) {
+		open := loc[1] - 1
+		end := matchBrace(src, open)
+		if end < 0 {
+			end = len(src) - 1
+		}
+		for l := lineAt(open); l <= lineAt(end) && l < len(in); l++ {
+			in[l] = true
+		}
+	}
+	return in
+}
+
+// matchBrace returns the offset of the brace closing the one at open, skipping string literals,
+// template literals (without nested ${…} parsing) and comments; -1 when unbalanced.
+func matchBrace(src string, open int) int {
+	depth := 0
+	for i := open; i < len(src); i++ {
+		switch c := src[i]; c {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		case '\'', '"', '`':
+			for i++; i < len(src) && src[i] != c; i++ {
+				if src[i] == '\\' {
+					i++
+				}
+			}
+		case '/':
+			if i+1 < len(src) && src[i+1] == '/' {
+				for i < len(src) && src[i] != '\n' {
+					i++
+				}
+			} else if i+1 < len(src) && src[i+1] == '*' {
+				j := strings.Index(src[i+2:], "*/")
+				if j < 0 {
+					return -1
+				}
+				i += j + 3
+			}
+		}
+	}
+	return -1
+}
+
+// SortedPaths returns the keys of a path set, sorted (for events and payloads).
+func SortedPaths(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		if v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

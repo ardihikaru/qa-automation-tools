@@ -35,6 +35,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/caseresults"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
+	"github.com/qa-automation/ai-backend/internal/services/knowledge"
 	"github.com/qa-automation/ai-backend/internal/services/repopool"
 	"github.com/qa-automation/ai-backend/internal/services/runhistory"
 )
@@ -105,6 +106,7 @@ func (r *Router) loadCase(ctx context.Context, d *db.DB, pid int, code string) (
 
 type automationRepo struct {
 	ID      int
+	Name    string // product_repos.name (CASE_AUTOMATION_AGENT.md: manifest repos.automation)
 	RepoURL string
 	RootDir string // the git checkout (fetch, worktrees, push)
 	// SubDir is the automation project inside the checkout (a monorepo; "" = RootDir). Spec paths,
@@ -122,7 +124,7 @@ const errPRNeedsGitHub = "automation PRs need a GitHub repository; this automati
 func loadAutomationRepo(ctx context.Context, d *db.DB, pid int) (*automationRepo, error) {
 	var a automationRepo
 	var legacy string
-	err := d.QueryRow(ctx, `SELECT r.id, r.repo_url, r.root_dir, r.sub_dir, p.branch FROM product_repos r JOIN products p ON p.id = r.product_id WHERE r.product_id = ? AND r.is_automation = 1`, pid).Scan(&a.ID, &a.RepoURL, &a.RootDir, &a.SubDir, &legacy)
+	err := d.QueryRow(ctx, `SELECT r.id, r.name, r.repo_url, r.root_dir, r.sub_dir, p.branch FROM product_repos r JOIN products p ON p.id = r.product_id WHERE r.product_id = ? AND r.is_automation = 1`, pid).Scan(&a.ID, &a.Name, &a.RepoURL, &a.RootDir, &a.SubDir, &legacy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -153,6 +155,12 @@ func activeCaseJob(ctx context.Context, d *db.DB, pid int, code string) (string,
 // handleCaseAction serves the three case routes. canVerify is the caller's productRole verdict.
 func (r *Router) handleCaseAction(w http.ResponseWriter, req *http.Request, pid int, code, action string, canVerify bool) {
 	if !caseauto.CaseCodeRe.MatchString(code) {
+		// A local draft (L-…, e.g. a GAOS proposal) exists but has no TC- code yet: say so
+		// instead of a misleading "not found". It is run or automated once it is published.
+		if action != "jobs" && knowledge.LocalCodeRe.MatchString(code) {
+			writeCodedError(w, http.StatusConflict, "draft", "the case is a local draft; publish it first to run or automate it")
+			return
+		}
 		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -328,8 +336,13 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		payload["env_file"] = executorEnvFile(r.executorEnvPrefix, pid)
 	} else {
 		jobType = "case_create"
+		// CASE_AUTOMATION_AGENT.md decision 2: the machine version is decided now, from the
+		// automation repo's default branch in the pool; a job without it runs v1.
+		payload["agent_version"] = r.agentVersionFor(ctx, repo, action)
 		payload["spec_paths"] = []string{}
-		payload["branch"] = repopool.AutoBranch(code)
+		// CASE_AUTO_PR.md §3: one branch per job, so a failed job's pushed checkpoints never
+		// block the next job of the case.
+		payload["branch"] = repopool.AutoJobBranch(code, time.Now())
 		payload["pr_url"] = ""
 		if action == "update-automation" {
 			// The machine rewrites the first existing spec in place (caseJobFor: Job.SpecPath).
@@ -521,7 +534,8 @@ func (r *Router) finishCaseRun(ctx context.Context, jobID string, payload, resul
 		return errors.New(v.Message)
 	}
 	// RUN_HISTORY.md: every report is logged, skipped cases and a report without this case included.
-	r.recordRun(ctx, runhistory.RunIn{ProductID: pid, Source: runhistory.SourceCaseRun, RunRef: jobID, JobID: jobID, CaseCode: code}, v.Report)
+	execRunID, _ := result["executor_run_id"].(string)
+	r.recordRun(ctx, runhistory.RunIn{ProductID: pid, Source: runhistory.SourceCaseRun, RunRef: jobID, JobID: jobID, CaseCode: code, ExecutorRunID: execRunID}, v.Report)
 	if _, ok := v.Report.Results[code]; !ok {
 		r.addJobEvent(jobID, "error", caseauto.StepDone, v.Message)
 		return errors.New(v.Message)
@@ -664,8 +678,8 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 	}
 	job = caseauto.Job{
 		ID: jobID, ProductID: pid, ProductName: name, DefaultBranch: repo.DefaultBranch, AllowedHosts: hosts,
-		Branch: repopool.AutoBranch(code),
-		Case:   caseauto.Case{Code: code, Scenario: c.Scenario, StoryCode: c.StoryCode, StoryText: storyText.String, Features: features},
+		Branch: jobBranch(payload, code),
+		Case:   caseauto.Case{Code: code, Scenario: c.Scenario, StoryCode: c.StoryCode, StoryText: storyText.String, Features: features, Level: c.Level},
 	}
 	job.GaosProductID = r.gaosProductFor(ctx, d, pid)
 	job.Kind, _ = payload["kind"].(string)
@@ -685,6 +699,18 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 		}
 	}
 	job.UpdateNote, _ = payload["update_note"].(string)
+	if u, _ := payload["reuse_pr_url"].(string); repopool.IsPullRequestURL(u) {
+		job.ReusePRURL = u // CASE_AUTO_PR.md §3.1 (a resumed job keeps the pull request it continued)
+	}
+	// CASE_AUTOMATION_AGENT.md: a job enqueued before the field existed has none and runs v1.
+	if intFrom(payload["agent_version"]) == caseauto.AgentVersion2 && job.UpdateNote == "" {
+		job.AgentVersion = caseauto.AgentVersion2
+		job.V2 = caseauto.V2StateFromPayload(payload)
+		job.AutomationRepo = repo.Name
+		if job.ProductRepos, err = r.productRepoNames(ctx, d, pid); err != nil {
+			return job, nil, err
+		}
+	}
 	return job, repo, nil
 }
 
@@ -723,6 +749,13 @@ func (r *Router) newMachine(d *db.DB, jobID string, pid int, repo *automationRep
 	if r.repoPool != nil {
 		m.AutoMerge = r.newSpecAutoMerger(d, jobID, repo.ID, repo.SubDir) // GAOS_RELEASE_B.md §4
 	}
+	// CASE_AUTO_PR.md: every create commits, pushes and opens its PR as soon as the spec passes;
+	// the PR review replaces the approval card and the GAOS Inbox item.
+	m.AutoPR = true
+	// CASE_AUTOMATION_AGENT.md (v2 only; v1 never reads them).
+	m.Catalog = catalogRenderer{}
+	m.Routes = navRoutes{d: d}
+	m.Queue = productQueue{d: d}
 	return m
 }
 
@@ -752,6 +785,9 @@ func (r *Router) runCaseCreate(id string, payload map[string]interface{}, resume
 		fail(err, caseauto.StepPrepare)
 		return
 	}
+	if !resume {
+		r.adoptOpenPR(ctx, d, id, &job, repo)
+	}
 	m := r.newMachine(d, id, job.ProductID, repo)
 	var out *caseauto.Outcome
 	if resume {
@@ -765,6 +801,61 @@ func (r *Router) runCaseCreate(id string, payload map[string]interface{}, resume
 	}
 	r.finishJob(id, jobStatusCompleted, "", map[string]interface{}{"pr_url": out.PRURL, "spec_path": out.SpecPath, "repairs": out.Repairs})
 	log.Printf("job %s (case_create) completed: PR opened", id)
+}
+
+// prStatusOf is the pool's PRStatus; tests replace it to answer without gh.
+var prStatusOf = func(r *Router, ctx context.Context, rootDir, prURL string) (repopool.PRState, error) {
+	return r.repoPool.PRStatus(ctx, rootDir, prURL)
+}
+
+// adoptOpenPR (CASE_AUTO_PR.md §3.1): when an earlier case_create job of the same case left a
+// pull request that is still open, this job continues it: its branch becomes the job's branch
+// (the worktree starts at origin/<branch>, or is kept when it is still there) and no new pull
+// request is opened. The newest open one of the last five jobs wins; a merged or closed pull
+// request, a GitLab repo or any lookup error keeps the fresh branch chosen at enqueue.
+func (r *Router) adoptOpenPR(ctx context.Context, d *db.DB, jobID string, job *caseauto.Job, repo *automationRepo) {
+	if repo == nil || !repopool.IsGitHub(repo.RepoURL) {
+		return
+	}
+	code := job.Case.Code
+	rows, err := d.Query(ctx, `SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branch')), ''),
+		COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.pr_url')), ''), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.draft_pr_url')), ''), '')
+		FROM job_runs WHERE type = 'case_create' AND id <> ?
+		AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.case_code')) = ? AND CAST(JSON_EXTRACT(payload, '$.product_id') AS UNSIGNED) = ?
+		ORDER BY created_at DESC LIMIT 5`, jobID, code, job.ProductID)
+	if err != nil {
+		log.Printf("job %s: earlier pull requests: %v", jobID, err)
+		return
+	}
+	type cand struct{ branch, url string }
+	var cands []cand
+	for rows.Next() {
+		var c cand
+		if rows.Scan(&c.branch, &c.url) == nil {
+			cands = append(cands, c)
+		}
+	}
+	rows.Close()
+	seen := map[string]bool{}
+	for _, c := range cands {
+		if c.url == "" || seen[c.url] || !repopool.IsPullRequestURL(c.url) ||
+			!strings.HasPrefix(c.branch, repopool.AutoBranch(code)) || repopool.ValidateBranch(c.branch) != nil {
+			continue
+		}
+		seen[c.url] = true
+		st, err := prStatusOf(r, ctx, repo.RootDir, c.url)
+		if err != nil {
+			log.Printf("job %s: status of %s: %v", jobID, c.url, err)
+			continue
+		}
+		if st.State != "OPEN" || st.HeadRef != c.branch {
+			continue
+		}
+		job.Branch, job.ReusePRURL = c.branch, c.url
+		r.setJobPayload(jobID, "branch", c.branch)
+		r.setJobPayload(jobID, "reuse_pr_url", c.url)
+		return
+	}
 }
 
 // ResumeCaseApprovals restarts the approval wait of case_create jobs whose approval was open
@@ -808,7 +899,11 @@ func (p *poolRepo) Prepare(ctx context.Context, job caseauto.Job) (caseauto.Work
 	if err := pool.FetchOrigin(ctx, p.repo.RootDir); err != nil {
 		return caseauto.Workspace{}, err
 	}
-	wt, err := pool.AddWorktree(ctx, p.repo.RootDir, job.Branch, job.DefaultBranch)
+	add := pool.AddWorktree
+	if job.ReusePRURL != "" {
+		add = pool.ContinueWorktree // CASE_AUTO_PR.md §3.1: the branch of the open pull request
+	}
+	wt, err := add(ctx, p.repo.RootDir, job.Branch, job.DefaultBranch)
 	if err != nil {
 		return caseauto.Workspace{}, err
 	}
@@ -851,6 +946,12 @@ func confined(ws caseauto.Workspace, rel string) (string, error) {
 	if len(rel) > 300 || !safeRelRe.MatchString(rel) || path.Clean(rel) != rel || strings.Contains(rel, "..") {
 		return "", errors.New("invalid path")
 	}
+	return resolveConfined(ws, rel)
+}
+
+// resolveConfined is confined without the path pattern: rel must already be a clean relative
+// path. Callers other than confined pass a constant (caseauto.ManifestPath).
+func resolveConfined(ws caseauto.Workspace, rel string) (string, error) {
 	root, err := filepath.EvalSymlinks(ws.Dir)
 	if err != nil {
 		return "", err
@@ -875,7 +976,15 @@ func confined(ws caseauto.Workspace, rel string) (string, error) {
 }
 
 func (p *poolRepo) ReadFile(ws caseauto.Workspace, rel string) ([]byte, error) {
-	abs, err := confined(p.project(ws), rel)
+	var abs string
+	var err error
+	if rel == caseauto.ManifestPath {
+		// The v2 manifest lives in a dot-directory, which safeRelRe refuses by its leading dot.
+		// Only this exact path is let through, and only for reading; writes stay on confined.
+		abs, err = resolveConfined(p.project(ws), rel)
+	} else {
+		abs, err = confined(p.project(ws), rel)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -914,7 +1023,11 @@ func (p *poolRepo) WriteFile(ws caseauto.Workspace, rel string, data []byte) err
 	if !runnableSpec(rel) || !strings.Contains(rel, "/") {
 		return errors.New("refusing to write outside tests/web or tests/api/rest")
 	}
-	ws = p.project(ws)
+	return writeConfinedFile(p.project(ws), rel, data)
+}
+
+// writeConfinedFile writes rel inside ws (created with its directories), never through a symlink.
+func writeConfinedFile(ws caseauto.Workspace, rel string, data []byte) error {
 	abs, err := confined(ws, rel)
 	if err != nil {
 		return err
@@ -962,6 +1075,55 @@ func (p *poolRepo) HeadSHA(ctx context.Context, ws caseauto.Workspace) (string, 
 	return p.r.repoPool.HeadSHA(ctx, ws.Dir)
 }
 
+// OpenDraftPR, ReadyPR and CommentPR implement caseauto.PRDrafter (CASE_AUTO_PR.md).
+func (p *poolRepo) OpenDraftPR(ctx context.Context, ws caseauto.Workspace, title, body string) (string, error) {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return "", err
+	}
+	return p.r.repoPool.OpenDraftPRRepo(ctx, ws.Dir, ws.Base, ws.Branch, title, body, p.repo.RepoURL)
+}
+
+func (p *poolRepo) ReadyPR(ctx context.Context, ws caseauto.Workspace, prURL, title, body string) error {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return err
+	}
+	return p.r.repoPool.ReadyPR(ctx, ws.Dir, prURL, title, body)
+}
+
+func (p *poolRepo) CommentPR(ctx context.Context, ws caseauto.Workspace, prURL, body string) error {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return err
+	}
+	return p.r.repoPool.CommentPR(ctx, ws.Dir, prURL, body)
+}
+
+// BranchAddedFiles implements caseauto.BranchFiler: the files the job's branch adds over the
+// default branch, relative to the automation project (sub_dir) like every machine path.
+func (p *poolRepo) BranchAddedFiles(ctx context.Context, ws caseauto.Workspace) ([]string, error) {
+	files, err := p.r.repoPool.BranchAddedFiles(ctx, ws.Dir, ws.Base)
+	if err != nil || p.repo.SubDir == "" {
+		return files, err
+	}
+	prefix := strings.Trim(p.repo.SubDir, "/") + "/"
+	out := []string{}
+	for _, f := range files {
+		if rel, ok := strings.CutPrefix(f, prefix); ok {
+			out = append(out, rel)
+		}
+	}
+	return out, nil
+}
+
+// jobBranch is the branch a case_create job recorded at enqueue (payload.branch), or the case's
+// branch for a job enqueued before CASE_AUTO_PR.md (its worktree is on that branch).
+func jobBranch(payload map[string]interface{}, code string) string {
+	b, _ := payload["branch"].(string)
+	if strings.HasPrefix(b, repopool.AutoBranch(code)) && repopool.ValidateBranch(b) == nil {
+		return b
+	}
+	return repopool.AutoBranch(code)
+}
+
 func (p *poolRepo) OpenPR(ctx context.Context, ws caseauto.Workspace, title, body string) (string, error) {
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
 		return "", err
@@ -990,6 +1152,9 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 		"repo_dir": hostDir, "case_code": req.CaseCode, "spec_paths": []string{req.SpecPath},
 		"env_file": executorEnvFile(e.r.executorEnvPrefix, e.pid), "repair": req.Repair,
 	}
+	if req.RepeatEach > 0 {
+		params["repeat_each"] = req.RepeatEach // CASE_AUTOMATION_AGENT.md §8 (v2 only)
+	}
 	// CONFIGURATION_AND_SECRETS.md 7.1: same as runExecutorJob, so both submit paths send the env.
 	e.r.withRunnerEnv(ctx, e.pid, params, func(msg string) { emit("warn", caseauto.StepRun, msg) })
 	rctx, cancel := context.WithTimeout(ctx, e.r.executorTimeout)
@@ -1006,6 +1171,14 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 	if err != nil {
 		return caseauto.RunResult{}, err
 	}
+	// PLAYWRIGHT_HTML_REPORT.md: the job page opens the report of the latest attempt.
+	if final.ReportHTML != nil {
+		rh := map[string]interface{}{"executor_run_id": final.ID, "repair": req.Repair}
+		for k, v := range final.ReportHTML {
+			rh[k] = v
+		}
+		e.r.setJobPayload(e.jobID, "report_html", rh)
+	}
 	if final.Status == executor.StatusFailed {
 		return caseauto.RunResult{}, fmt.Errorf("playwright-executor: %s", final.Error)
 	}
@@ -1015,10 +1188,10 @@ func (e *executorRunner) RunCase(ctx context.Context, req caseauto.RunRequest, e
 	v := caseauto.VerdictFromResult(final.Result, req.CaseCode, req.SpecPath, time.Now().UTC())
 	if v.Report != nil {
 		idx := req.Repair
-		e.r.recordRun(ctx, runhistory.RunIn{ProductID: e.pid, Source: runhistory.SourceCaseCreate, RunRef: e.jobID, JobID: e.jobID, CaseCode: req.CaseCode, RunIndex: &idx}, v.Report)
+		e.r.recordRun(ctx, runhistory.RunIn{ProductID: e.pid, Source: runhistory.SourceCaseCreate, RunRef: e.jobID, JobID: e.jobID, CaseCode: req.CaseCode, RunIndex: &idx, ExecutorRunID: final.ID}, v.Report)
 	}
 	tail, _ := final.Result["tail"].(string)
-	return caseauto.RunResult{Pass: v.Pass, Message: v.Message, Tail: tail, Passed: v.Passed, Failed: v.Failed, Skipped: v.Skipped}, nil
+	return caseauto.RunResult{Pass: v.Pass, Message: v.Message, Tail: tail, Passed: v.Passed, Failed: v.Failed, Skipped: v.Skipped, Report: final.Result}, nil
 }
 
 // answerBy names the caller for the event log.

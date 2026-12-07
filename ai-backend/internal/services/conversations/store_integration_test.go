@@ -176,3 +176,40 @@ func TestArchiveGuardsAndPrune(t *testing.T) {
 		t.Errorf("new activity: %+v", it)
 	}
 }
+
+// CASE_AUTOMATION_AGENT.md §5.3/§9: a v2 role conversation ("<job>:<role>") stores a read result
+// as its stub, never the served content, and labels the replies the caller asked for.
+func TestStoreKeepsReadResultStubs(t *testing.T) {
+	d := testdb.New(t)
+	ctx := context.Background()
+	st := &Store{DB: d, Screen: NewScreen()}
+	ref := ai.ConvRef{Kind: ai.ConvJob, Ref: "job-9:slice", Title: "TC-AUTH-001 · slice"}
+	convo := []models.Message{{Role: "user", Kind: "prompt", Content: "slice prompt"}}
+	if err := st.SaveExchange(ctx, ai.Exchange{Ref: ref, Sent: convo, Reply: "NEED: frontend:src/a.tsx", ReplyKind: "read_request"}); err != nil {
+		t.Fatal(err)
+	}
+	convo = append(convo, models.Message{Role: "assistant", Kind: "read_request", Content: "NEED: frontend:src/a.tsx"},
+		models.Message{Role: "user", Kind: "read_result", Content: "SECRET-FILE-CONTENT", Stored: "[read frontend:src/a.tsx @abc (19, full)]"})
+	if err := st.SaveExchange(ctx, ai.Exchange{Ref: ref, Sent: convo, Reply: "HANDOFF: ...", ReplyKind: "handoff"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := RoleConversations(ctx, d, "job-9")
+	if err != nil || len(items) != 1 || items[0].Title != "TC-AUTH-001 · slice" {
+		t.Fatalf("%+v %v", items, err)
+	}
+	ms, err := Messages(ctx, d, items[0].ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(ms) != "prompt,read_request,read_result,handoff" {
+		t.Fatalf("kinds %s", kinds(ms))
+	}
+	for _, m := range ms {
+		if strings.Contains(m.Content, "SECRET-FILE-CONTENT") {
+			t.Fatal("served content was stored")
+		}
+	}
+	if ms[2].Content != "[read frontend:src/a.tsx @abc (19, full)]" {
+		t.Fatalf("stub %q", ms[2].Content)
+	}
+}

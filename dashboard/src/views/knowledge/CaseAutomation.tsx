@@ -55,23 +55,28 @@ interface Props {
 /** Levels the executor cannot run (no device): no Run / Create automation buttons. */
 export const LIST_ONLY_LEVELS = ['MOB'];
 
+/** The case code shape the backend and executor accept (caseauto.CaseCodeRe). A local draft
+ *  (L-…, e.g. a GAOS proposal) has no such code until it is published: no Run / Create automation. */
+export const RUNNABLE_CASE_CODE = /^TC-[A-Z0-9]+-[0-9]{3,4}$/;
+
 /** Run / Create automation buttons plus the status chip of the case's last job. */
 export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite, compact, removed, level }: Props) {
   const toast = useToast();
   const [last, setLast] = useState<CaseJob | null>(null);
   const [busy, setBusy] = useState<'run' | 'create' | null>(null);
   const hasSpec = !!specPaths?.length;
+  const draft = !RUNNABLE_CASE_CODE.test(code);
 
   useEffect(() => {
     setLast(null);
-    if (compact) return;
+    if (compact || draft) return; // a draft has no jobs (the backend refuses its code)
     const ac = new AbortController();
     listCaseJobs(pid, code, ac.signal)
       .then((jobs) => !ac.signal.aborted && setLast(jobs[0] ?? null))
       
       .catch(() => undefined); // history is a nicety; the buttons still work
     return () => ac.abort();
-  }, [pid, code, compact]);
+  }, [pid, code, compact, draft]);
 
   // Follow an active job so the chip and the disabled state clear without a reload.
   const activeId = last && !isTerminalJob(last.status) ? last.id : null;
@@ -105,8 +110,8 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
 
   const jobActive = activeId !== null;
   const listOnly = !!level && LIST_ONLY_LEVELS.includes(level);
-  const canRun = canWrite && hasSpec && !removed && !listOnly;
-  const canCreate = canWrite && !hasSpec && hasRepo && !removed && !listOnly;
+  const canRun = canWrite && hasSpec && !removed && !listOnly && !draft;
+  const canCreate = canWrite && !hasSpec && hasRepo && !removed && !listOnly && !draft;
   const reason = jobActive ? 'A job for this case is still active' : undefined;
   const size = compact ? 'h-7 px-2 text-xs' : 'h-8 px-3 text-sm';
 
@@ -115,6 +120,11 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
       {listOnly && !compact && (
         <span className="badge bg-gray-100 text-gray-700" title="Mobile cases are listed only: the executor has no device">
           Mobile · listed only
+        </span>
+      )}
+      {draft && !removed && !listOnly && !compact && (
+        <span className="badge bg-gray-100 text-gray-700" title="A local draft has no TC- code yet: publish it to run or automate it">
+          Draft · publish first
         </span>
       )}
       {canRun && (

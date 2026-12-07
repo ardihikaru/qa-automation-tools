@@ -51,6 +51,8 @@ type Case struct {
 	StoryCode string
 	StoryText string
 	Features  []string
+	// Level is the catalog level (WEB, E2E, API, ...): v2 takes the web path for WEB and E2E.
+	Level string
 }
 
 // Job is one create-automation run.
@@ -69,6 +71,21 @@ type Job struct {
 	// UpdateNote is set on an update (GAOS mode update): the existing spec at SpecPath is
 	// rewritten in place so that it covers this change. "" = a new spec is created.
 	UpdateNote string
+
+	// AgentVersion is payload.agent_version (CASE_AUTOMATION_AGENT.md decision 2), decided at
+	// enqueue: 2 runs the role-based machine of machine_v2.go, anything else this one.
+	AgentVersion int
+	// V2 is the v2 payload of a job being resumed (V2StateFromPayload); nil for a new job.
+	V2 *V2State
+	// ProductRepos are the names of the product's repos that are cloned and verified, and
+	// AutomationRepo the name of its automation repo (v2: Manifest.Check).
+	ProductRepos   []string
+	AutomationRepo string
+
+	// ReusePRURL is the still-open pull request of an earlier job of this case whose branch
+	// (Branch) this job continues (CASE_AUTO_PR.md §3.1): no new draft is opened; checkpoints
+	// are pushed onto it and publish updates it. "" = a fresh branch and pull request.
+	ReusePRURL string
 }
 
 // Workspace identifies the prepared worktree to the adapters.
@@ -132,6 +149,8 @@ type RunRequest struct {
 	CaseCode  string
 	SpecPath  string
 	Repair    int
+	// RepeatEach is case_run's repeat_each (v2: 1..3); 0 = not sent.
+	RepeatEach int
 }
 
 // RunResult is the verdict of one run.
@@ -142,6 +161,8 @@ type RunResult struct {
 	Passed  int
 	Failed  int
 	Skipped int
+	// Report is the executor's raw case_run result (v2: RepeatVerdictFromResult); nil = none.
+	Report map[string]interface{}
 }
 
 // Executor runs a spec (case_run on the worktree). emit forwards the executor's own events.
@@ -207,12 +228,26 @@ type Machine struct {
 	Redact    *Redactor
 	// AutoMerge is nil unless the api adapter wires one (GAOS_RELEASE_B.md §4).
 	AutoMerge AutoMerger
+	// AutoPR (CASE_AUTO_PR.md): every write is a checkpoint commit pushed at once, the first one
+	// opens a draft pull request, and the approval step is skipped: once the spec passes the PR
+	// gets its final body and is marked ready; the PR review is the human gate. The answer it
+	// records has SourceAutoPR, which the auto-merge refuses (only a qa-tool: answer may auto-merge).
+	AutoPR bool
+	cp     *checkpointer // AutoPR: the checkpoint state of the current run (checkpoint.go)
 
 	MaxRepairs      int           // repair rounds after the first generation (3)
 	MaxChangeRounds int           // "needs changes" rounds the human may ask (2)
 	Poll            time.Duration // approval record poll (2 s)
 	GaosPoll        time.Duration // GAOS Inbox poll fallback (30 s)
 	ApprovalTTL     time.Duration // 72 h
+	// v2 only (machine_v2.go): the catalog renderer, the case's routes, the per-product queue
+	// and its timing (30 s, 72 h), and the per-call byte cap (MaxCallBytes).
+	Catalog         CatalogRenderer
+	Routes          RouteSource
+	Queue           ProductQueue
+	ProductWaitPoll time.Duration
+	ProductWaitMax  time.Duration
+	MaxCall         int
 	Now             func() time.Time
 	Sleep           func(ctx context.Context, d time.Duration) error
 }
@@ -220,7 +255,8 @@ type Machine struct {
 // NewMachine returns a Machine with the production defaults.
 func NewMachine(repo RepoOps, llm LLM, exec Executor, ap Approvals, ev Events, st State, inbox Inbox, red *Redactor) *Machine {
 	return &Machine{Repo: repo, LLM: llm, Exec: exec, Approvals: ap, Events: ev, State: st, Inbox: inbox, Redact: red,
-		MaxRepairs: 3, MaxChangeRounds: 2, Poll: 2 * time.Second, GaosPoll: 30 * time.Second, ApprovalTTL: 72 * time.Hour}
+		MaxRepairs: 3, MaxChangeRounds: 2, Poll: 2 * time.Second, GaosPoll: 30 * time.Second, ApprovalTTL: 72 * time.Hour,
+		ProductWaitPoll: ProductWaitPoll, ProductWaitMax: ProductWaitMax, MaxCall: MaxCallBytes}
 }
 
 func (m *Machine) now() time.Time {
@@ -269,6 +305,9 @@ func (e *stepErr) Error() string { return e.msg }
 func (m *Machine) fail(ctx context.Context, job Job, step, format string, a ...interface{}) error {
 	msg := Clip(m.Redact.Redact(fmt.Sprintf(format, a...)), 900)
 	m.ev(ctx, job, "error", step, msg)
+	if m.AutoPR {
+		m.commentFailure(job, msg)
+	}
 	return &stepErr{msg: msg}
 }
 
@@ -283,8 +322,12 @@ type run struct {
 	runs   int // executor runs so far (the "repair" param)
 }
 
-// Run executes the whole machine for a new job.
+// Run executes the whole machine for a new job: the v2 machine (machine_v2.go) for a job
+// enqueued with agent_version 2, else v1.
 func (m *Machine) Run(ctx context.Context, job Job) (*Outcome, error) {
+	if job.AgentVersion == AgentVersion2 {
+		return m.runV2(ctx, job)
+	}
 	if !CaseCodeRe.MatchString(job.Case.Code) {
 		return nil, m.fail(ctx, job, StepPrepare, "invalid case code")
 	}
@@ -294,6 +337,7 @@ func (m *Machine) Run(ctx context.Context, job Job) (*Outcome, error) {
 		return nil, m.fail(ctx, job, StepPrepare, "could not prepare the worktree: %v", err)
 	}
 	r := &run{job: job, ws: ws}
+	m.startCheckpoints(ctx, job, ws)
 	if err := m.initialConvo(ctx, r); err != nil {
 		return nil, err
 	}
@@ -306,6 +350,9 @@ func (m *Machine) Run(ctx context.Context, job Job) (*Outcome, error) {
 // Resume continues a job whose approval was open when the backend restarted: it skips to the
 // approval step using the file already written in the worktree.
 func (m *Machine) Resume(ctx context.Context, job Job) (*Outcome, error) {
+	if job.AgentVersion == AgentVersion2 {
+		return m.resumeV2(ctx, job)
+	}
 	if job.SpecPath == "" || !(PathRe(job.Case.Code).MatchString(job.SpecPath) || job.UpdateNote != "" && UpdatePathOK(job.Case.Code, job.SpecPath)) {
 		return nil, m.fail(ctx, job, StepApproval, "cannot resume: the job has no valid spec path")
 	}
@@ -318,6 +365,9 @@ func (m *Machine) Resume(ctx context.Context, job Job) (*Outcome, error) {
 		return nil, m.fail(ctx, job, StepApproval, "cannot resume: the spec file is gone")
 	}
 	r := &run{job: job, ws: ws, file: GeneratedFile{Path: job.SpecPath, Content: string(data)}, result: RunResult{Pass: true, Message: "passed before the restart"}}
+	if m.AutoPR {
+		m.cp = &checkpointer{ws: ws, prURL: job.ReusePRURL, draft: job.ReusePRURL != ""}
+	}
 	m.ev(ctx, job, "info", StepApproval, "resuming after a backend restart")
 	return m.finish(ctx, r)
 }
@@ -325,6 +375,10 @@ func (m *Machine) Resume(ctx context.Context, job Job) (*Outcome, error) {
 // finish runs approval (and change rounds), then push and PR.
 func (m *Machine) finish(ctx context.Context, r *run) (*Outcome, error) {
 	job := r.job
+	if m.AutoPR {
+		m.closeOpenApprovals(ctx, job.ID)
+		return m.publish(ctx, r, autoApproval(job.ID))
+	}
 	for round := 0; ; round++ {
 		ext := fmt.Sprintf("qa-%s-pr", job.ID)
 		if round > 0 {
@@ -361,6 +415,40 @@ func (m *Machine) finish(ctx context.Context, r *run) (*Outcome, error) {
 			return nil, m.fail(ctx, job, StepApproval, "unexpected approval status %q", ap.Status)
 		}
 	}
+}
+
+// autoApproval is the answer AutoPR records in place of a person's.
+func autoApproval(jobID string) *Approval {
+	return &Approval{ExternalID: fmt.Sprintf("qa-%s-pr", jobID), Status: ApprovalApproved, AnsweredBy: "auto-pr", Source: SourceAutoPR}
+}
+
+// closeOpenApprovals answers, as auto PR, any approval of the job still open: a job whose card
+// was open when AutoPR was switched on is resumed straight to publish, and its record must not
+// stay open. Answer only changes an open row, so this is a no-op for a new job.
+func (m *Machine) closeOpenApprovals(ctx context.Context, jobID string) {
+	if m.Approvals == nil {
+		return
+	}
+	for round := 0; round <= m.MaxChangeRounds; round++ {
+		ext := fmt.Sprintf("qa-%s-pr", jobID)
+		if round > 0 {
+			ext = fmt.Sprintf("qa-%s-pr%d", jobID, round+1)
+		}
+		meta := AnswerMeta{By: "system", Source: SourceAutoPR, Actor: "auto-pr"}
+		if sa, ok := m.Approvals.(SourcedAnswerer); ok {
+			_, _ = sa.AnswerSourced(ctx, ext, ApprovalApproved, meta)
+		} else {
+			_, _ = m.Approvals.Answer(ctx, ext, ApprovalApproved, meta.By, "")
+		}
+	}
+}
+
+// reviewNote is the PR body's sentence about who looked at the change before the PR existed.
+func reviewNote(ap *Approval) string {
+	if ap != nil && ap.Source == SourceAutoPR {
+		return "Opened automatically after the run passed (auto PR); no person has reviewed it yet. Review it here before merging."
+	}
+	return "Generated by the QA automation tools; reviewed by a human before this PR was opened."
 }
 
 func byText(a *Approval) string {
@@ -586,6 +674,14 @@ func (m *Machine) build(ctx context.Context, r *run, first string) error {
 		m.setPayload(ctx, job, "spec_path", f.Path)
 		m.setPayload(ctx, job, "spec_content", m.Redact.Redact(f.Content))
 		m.setPayload(ctx, job, "spec_paths", []string{f.Path})
+		if m.AutoPR {
+			path := f.Path
+			if err := m.checkpoint(ctx, job, fmt.Sprintf("%s, round %d", step, i+1), []string{path}, true, func(msg string) error {
+				return m.Repo.Commit(ctx, r.ws, msg, path)
+			}); err != nil {
+				return err
+			}
+		}
 		m.ev(ctx, job, "info", StepRun, "running "+f.Path)
 		res, err := m.Exec.RunCase(ctx, RunRequest{Workspace: r.ws, CaseCode: job.Case.Code, SpecPath: f.Path, Repair: r.runs}, func(level, st, msg string) {
 			if st == "" {
@@ -716,11 +812,20 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 	m.setPayload(ctx, job, "pushed_sha", "")
 	m.setPayload(ctx, job, "auto_merge", "")
 	m.ev(ctx, job, "info", StepPush, "approved"+byText(ap)+"; committing and pushing "+job.Branch)
-	if err := m.Repo.Commit(ctx, r.ws, msg, r.file.Path); err != nil {
-		return nil, m.fail(ctx, job, StepPush, "commit failed: %v", err)
-	}
-	if err := m.Repo.Push(ctx, r.ws); err != nil {
-		return nil, m.fail(ctx, job, StepPush, "push failed: %v", err)
+	if m.AutoPR && m.cp != nil {
+		path := r.file.Path
+		if err := m.checkpoint(ctx, job, "passed", []string{path}, false, func(c string) error {
+			return m.Repo.Commit(ctx, r.ws, msg, path)
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := m.Repo.Commit(ctx, r.ws, msg, r.file.Path); err != nil {
+			return nil, m.fail(ctx, job, StepPush, "commit failed: %v", err)
+		}
+		if err := m.Repo.Push(ctx, r.ws); err != nil {
+			return nil, m.fail(ctx, job, StepPush, "push failed: %v", err)
+		}
 	}
 	// The commit a person approved, as pushed: GAOS runs the case after the merge only at this
 	// commit, and the auto-merge is pinned to it (GAOS_RELEASE_B.md §3.3). A value an earlier
@@ -732,10 +837,9 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 			m.setPayload(ctx, job, "pushed_sha", sha)
 		}
 	}
-	m.ev(ctx, job, "info", StepPR, "opening the pull request")
-	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\nGenerated by the QA automation tools; reviewed by a human before this PR was opened.",
-		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL))
-	url, err := m.Repo.OpenPR(ctx, r.ws, msg, body)
+	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s",
+		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, reviewNote(ap)))
+	url, err := m.finalPR(ctx, job, r.ws, msg, body)
 	if err != nil {
 		return nil, m.fail(ctx, job, StepPR, "opening the pull request failed: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qa-automation/ai-backend/internal/buildinfo"
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/models"
 	"github.com/qa-automation/ai-backend/internal/services/ai"
@@ -207,6 +208,18 @@ func (r *Router) handleJobs(w http.ResponseWriter, req *http.Request) {
 	}
 
 	jobID := strings.TrimPrefix(req.URL.Path, "/api/jobs/")
+	// PLAYWRIGHT_HTML_REPORT.md: /api/jobs/{id}/report/{path...}.
+	if id, rest, ok := strings.Cut(jobID, "/"); ok && id != "" && strings.HasPrefix(rest, "report/") {
+		r.handleJobReport(w, req, id, "", strings.TrimPrefix(rest, "report/"))
+		return
+	}
+	// /api/jobs/{id}/reports/{executor run}/{path...}: one executor run of the job (the Runs tab).
+	if id, rest, ok := strings.Cut(jobID, "/"); ok && id != "" && strings.HasPrefix(rest, "reports/") {
+		if run, p, ok := strings.Cut(strings.TrimPrefix(rest, "reports/"), "/"); ok && run != "" {
+			r.handleJobReport(w, req, id, run, p)
+			return
+		}
+	}
 	// /api/jobs/{id}/events and /api/jobs/{id}/approval (CASE_AUTOMATION.md).
 	if id, sub, ok := strings.Cut(jobID, "/"); ok && id != "" && !strings.Contains(sub, "/") {
 		r.handleJobSub(w, req, id, sub)
@@ -694,10 +707,17 @@ func (r *Router) serveHealth(w http.ResponseWriter) {
 	if r.executor != nil {
 		executorStatus = r.executor.Health(context.Background())
 	}
+	build := buildinfo.Get()
+	commit := build.Commit
+	if build.Dirty {
+		commit += "-dirty"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"status":      "ok",
+		"commit":      commit,
+		"built_at":    build.BuiltAt,
 		"database":    dbStatus,
 		"ai_provider": aiProvider,
 		"ai_upstream": aiUpstream,

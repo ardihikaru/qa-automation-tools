@@ -57,14 +57,20 @@ func TestRecordIntegration(t *testing.T) {
 	// Another start (a second executor run of a build) is a new run; a run index is kept.
 	rep.StartedAt = rep.StartedAt.Add(time.Minute)
 	idx := 2
-	id2, err := Record(ctx, d, RunIn{ProductID: 1, Source: SourceCaseCreate, RunRef: "job-1", JobID: "job-1", CaseCode: "TC-AUTH-001", RunIndex: &idx}, rep)
+	id2, err := Record(ctx, d, RunIn{ProductID: 1, Source: SourceCaseCreate, RunRef: "job-1", JobID: "job-1", CaseCode: "TC-AUTH-001", RunIndex: &idx, ExecutorRunID: "run-abc"}, rep)
 	if err != nil || id2 == id {
 		t.Fatalf("second run: %d %v", id2, err)
 	}
 	var gotIdx int
-	_ = d.QueryRow(ctx, `SELECT run_index FROM pw_runs WHERE id = ?`, id2).Scan(&gotIdx)
-	if gotIdx != 2 {
-		t.Errorf("run_index %d", gotIdx)
+	var gotRun, ciRun string
+	_ = d.QueryRow(ctx, `SELECT run_index, executor_run_id FROM pw_runs WHERE id = ?`, id2).Scan(&gotIdx, &gotRun)
+	if gotIdx != 2 || gotRun != "run-abc" {
+		t.Errorf("run_index %d executor_run_id %q", gotIdx, gotRun)
+	}
+	// PLAYWRIGHT_HTML_REPORT.md section 14: CI reports have no executor run.
+	_ = d.QueryRow(ctx, `SELECT executor_run_id FROM pw_runs WHERE id = ?`, id).Scan(&ciRun)
+	if ciRun != "" {
+		t.Errorf("ci executor_run_id %q", ciRun)
 	}
 	// A different source with the same ref and start is its own delivery.
 	if id3, err := Record(ctx, d, RunIn{ProductID: 1, Source: SourceUpload, RunRef: "ci-1"}, rep); err != nil || id3 == id || id3 == id2 {

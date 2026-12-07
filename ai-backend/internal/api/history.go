@@ -487,6 +487,7 @@ type historyRunRow struct {
 	Source         string    `json:"source"`
 	RunRef         string    `json:"run_ref"`
 	JobID          string    `json:"job_id"`
+	ExecutorRunID  string    `json:"executor_run_id"`
 	CaseCode       string    `json:"case_code"`
 	RunIndex       *int      `json:"run_index"`
 	StartedAt      time.Time `json:"started_at"`
@@ -502,14 +503,14 @@ type historyRunRow struct {
 	CaseDurationMs *int64    `json:"case_duration_ms,omitempty"`
 }
 
-const runCols = `r.id, r.product_id, COALESCE(p.name, ''), r.source, r.run_ref, r.job_id, r.case_code, r.run_index, r.started_at,
+const runCols = `r.id, r.product_id, COALESCE(p.name, ''), r.source, r.run_ref, r.job_id, r.executor_run_id, r.case_code, r.run_index, r.started_at,
 	r.duration_ms, r.tests, r.expected, r.unexpected, r.flaky, r.skipped, r.cases, ` + runOutcome
 
 func scanRun(sc dbRowScanner, extra ...interface{}) (*historyRunRow, error) {
 	var x historyRunRow
 	var idx sql.NullInt64
 	var dur sql.NullInt64
-	dst := []interface{}{&x.ID, &x.ProductID, &x.ProductName, &x.Source, &x.RunRef, &x.JobID, &x.CaseCode, &idx, &x.StartedAt,
+	dst := []interface{}{&x.ID, &x.ProductID, &x.ProductName, &x.Source, &x.RunRef, &x.JobID, &x.ExecutorRunID, &x.CaseCode, &idx, &x.StartedAt,
 		&dur, &x.Tests, &x.Passed, &x.Failed, &x.Flaky, &x.Skipped, &x.Cases, &x.Outcome}
 	if err := sc.Scan(append(dst, extra...)...); err != nil {
 		return nil, err

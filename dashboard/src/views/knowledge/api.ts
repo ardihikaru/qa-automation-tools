@@ -688,6 +688,88 @@ export interface JobReport {
   failed?: number;
   skipped?: number;
 }
+// ---- v2 (role-based) case_create, CASE_AUTOMATION_AGENT.md section 9 (caseauto/machine_v2.go) ----
+
+/** A file the job wrote and the role that wrote it ("slice" or "spec"). */
+export interface AgentFile {
+  path: string;
+  role: string;
+}
+export interface AgentReview {
+  status: string;
+  changes: number;
+  findings_count: number;
+}
+export interface AgentCheck {
+  ok: boolean;
+  checks: string[] | null;
+  files: string[] | null;
+  new_errors: string[] | null;
+}
+export interface AgentRunVerdict {
+  pass: boolean;
+  message: string;
+  repeat_each: number;
+  tests: number;
+  results: Record<string, number> | null;
+}
+export interface AgentHandoffSummary {
+  status: string;
+  app: string;
+  route: string;
+  changed: string[] | null;
+  assumptions: string[] | null;
+}
+/** payload.approval_card: what the approval card adds for a v2 job. */
+export interface AgentApprovalCard {
+  files_by_role: Record<string, string[] | null> | null;
+  epic_file: string;
+  handoff?: AgentHandoffSummary;
+  review?: AgentReview;
+  check?: AgentCheck;
+  /** "passed N×" or "not passed". */
+  passed: string;
+  diff_stat: string;
+}
+/** One slice HANDOFF (rules_v2.go SliceHandoff). */
+export interface AgentHandoff extends AgentHandoffSummary {
+  frontend_sources?: string[] | null;
+  coverage?: { case: string; interaction: string; page_object: string }[] | null;
+  blocked_reason?: string;
+}
+/** The `agent` field of GET /api/jobs/{id}/events: present only for v2 jobs. Every key but version may be missing. */
+export interface JobAgent {
+  version: number;
+  files?: AgentFile[] | null;
+  handoffs?: AgentHandoff[] | null;
+  review?: AgentReview | null;
+  check?: AgentCheck | null;
+  check_baseline?: { typecheck: string[] | null; files: Record<string, string[] | null> | null } | null;
+  repeat_each?: number;
+  counters?: Record<string, number> | null;
+  agent_sources?: { repo: string; path: string; sha: string }[] | null;
+  read_roots?: { repo: string; name: string; branch: string; sha: string }[] | null;
+  epic_file?: string;
+  run_verdict?: AgentRunVerdict | null;
+  approval_card?: AgentApprovalCard | null;
+  /** "enabled", "off", "pending", "refused:<token>" (v2: always "refused:multi-file"). */
+  auto_merge?: string;
+}
+
+/** PLAYWRIGHT_HTML_REPORT.md: the Playwright HTML report of the job's (latest) executor run. */
+export interface JobReportHtml {
+  executor_run_id?: string;
+  available?: boolean;
+  bytes?: number;
+  /** Why there is none: disabled, no report written, too large, withheld: …, error. */
+  reason?: string;
+  /** case_create: the attempt the report belongs to. */
+  repair?: number;
+}
+/** Same-origin URL of a job's HTML report (GET /api/jobs/{id}/report/index.html, cookie auth). */
+export const jobReportUrl = (jobId: number | string) => `/api/jobs/${enc(String(jobId))}/report/index.html`;
+/** One executor run's HTML report (GET /api/jobs/{id}/reports/{run}/index.html): the run id is in the path so the report's relative links stay on that run. */
+export const jobRunReportUrl = (jobId: number | string, runId: string) => `/api/jobs/${enc(String(jobId))}/reports/${enc(runId)}/index.html`;
 /** Answer of GET /api/jobs/{id}/events. Everything but `events` may be missing. */
 export interface JobEvents {
   events: JobEvent[];
@@ -704,11 +786,14 @@ export interface JobEvents {
   product_id?: number;
   spec?: { path?: string; content?: string } | null;
   report?: JobReport | null;
+  report_html?: JobReportHtml | null;
   /** case_run verdict (pass|fail|skipped|none) and the skip reason; a skipped run is status completed. */
   outcome?: string;
   skip_reason?: string;
   /** drafts_publish jobs: local draft code -> repo code (assumed to be echoed by the events endpoint). */
   codes?: Record<string, string> | null;
+  /** v2 case_create only (CASE_AUTOMATION_AGENT.md section 10); absent for v1 jobs. */
+  agent?: JobAgent | null;
 }
 /** One row of GET .../test-cases/{code}/jobs. */
 export interface CaseJob {

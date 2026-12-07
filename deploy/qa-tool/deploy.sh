@@ -52,9 +52,14 @@ case "${1:-}" in
     git checkout --quiet "$1"
     ;;
 esac
-SHA="$(git rev-parse --short HEAD)"
+SHA="$(git rev-parse --short=7 HEAD)"
 REF="$(git symbolic-ref -q --short HEAD || echo detached)"
 echo "deploying $SHA ($REF)"
+# Baked into both images: /health reports it as "commit", the dashboard shows it in the sidebar.
+GIT_SHA="$SHA"
+[[ -z "$(git status --porcelain --untracked-files=no -- ai-backend dashboard)" ]] || GIT_SHA="$SHA-dirty"
+BUILD_TIME="$(date -u +%FT%TZ)"
+export GIT_SHA BUILD_TIME
 
 "${COMPOSE[@]}" up -d --build --remove-orphans
 docker image prune -f >/dev/null
@@ -68,7 +73,8 @@ BASE="http://${QATOOL_BIND_IP:-127.0.0.1}:${QATOOL_PORT:-8140}"
 ok=""
 for _ in $(seq 1 30); do
   if out="$(curl -fsS -m 5 "$BASE/health" 2>/dev/null)"; then
-    if [[ "$out" == *'"database":"connected"'* ]]; then ok=1; break; fi
+    # Also wait for the NEW backend: its /health must report the commit just built.
+    if [[ "$out" == *'"database":"connected"'* && "$out" == *"\"commit\":\"$GIT_SHA\""* ]]; then ok=1; break; fi
   fi
   sleep 2
 done
@@ -83,7 +89,7 @@ if [[ -n "$ok" && "$auth_code" == "401" ]]; then
   exit 0
 fi
 
-echo "DEPLOY GATE FAILED (database must be connected and /api/auth/me must be 401)"
+echo "DEPLOY GATE FAILED (database must be connected, /health must report commit $GIT_SHA, and /api/auth/me must be 401)"
 echo "$(date -u +%FT%TZ) $SHA $REF FAILED" >> "$LOG"
 "${COMPOSE[@]}" ps
 "${COMPOSE[@]}" logs --tail 50 backend

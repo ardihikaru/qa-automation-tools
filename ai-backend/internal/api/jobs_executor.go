@@ -12,7 +12,10 @@ import (
 
 // Job type -> playwright-executor run type.
 var executorRunTypes = map[string]string{
-	"case_run": "case_run", // CASE_AUTOMATION.md
+	"case_run": executor.RunTypeCaseRun, // CASE_AUTOMATION.md
+	// CASE_AUTOMATION_AGENT.md §8: static checks; submitted only inside a v2 case_create job
+	// (executorRunner.Check), never as a job of its own.
+	"case_check": executor.RunTypeCaseCheck,
 }
 
 // SetExecutor makes case_run jobs dispatch to playwright-executor. timeout bounds queueing + execution per job.
@@ -104,7 +107,7 @@ func (r *Router) runExecutorJob(id, jobType string, payload map[string]interface
 	}
 
 	runType, ok := executorRunTypes[jobType]
-	if !ok {
+	if !ok || jobType == "case_check" {
 		fail(fmt.Errorf("job type %q is not supported by playwright-executor", jobType))
 		return
 	}
@@ -147,6 +150,10 @@ func (r *Router) runExecutorJob(id, jobType string, payload map[string]interface
 		result = map[string]interface{}{}
 	}
 	result["executor_run_id"] = final.ID
+	// PLAYWRIGHT_HTML_REPORT.md: the report status is on the run record too, so a failed run has it.
+	if _, ok := result["report_html"]; !ok && final.ReportHTML != nil {
+		result["report_html"] = final.ReportHTML
+	}
 	if final.Status == executor.StatusFailed {
 		r.updateJob(id, func(j *jobRecord) { j.Result = result })
 		fail(fmt.Errorf("playwright-executor: %s", final.Error))

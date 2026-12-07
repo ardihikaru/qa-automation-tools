@@ -100,3 +100,19 @@ func TestKindIsNotSentToProviders(t *testing.T) {
 		}
 	}
 }
+
+// CASE_AUTOMATION_AGENT.md: the caller labels the stored reply; Stored rides with the sent
+// message (the store keeps it instead of the content); the provider still gets the content.
+func TestReplyKindAndStoredReachTheStore(t *testing.T) {
+	st := &memStore{}
+	s := NewServiceWithProvider(fakeProvider{res: ChatResult{Text: "NEED: a:b"}}, time.Second)
+	s.SetConversationStore(st)
+	sent := []models.Message{{Role: "user", Content: "file content", Stored: "[read a:b @x (12, full)]", Kind: "read_result"}}
+	if _, err := s.ChatMessages(context.Background(), sent, ChatOpts{ReplyKind: func(r string) string { return "read_request" }}); err != nil {
+		t.Fatal(err)
+	}
+	ex := st.got[0]
+	if ex.ReplyKind != "read_request" || ex.Sent[0].Stored != "[read a:b @x (12, full)]" || ex.Sent[0].Content != "file content" {
+		t.Fatalf("%+v", ex)
+	}
+}

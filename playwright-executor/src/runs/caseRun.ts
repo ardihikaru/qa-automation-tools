@@ -18,6 +18,7 @@ import { ExecutorConfig } from '../config';
 import { EmitEvent } from '../queue';
 import { redact, redactLine, secretValues } from '../redact';
 import { CaseRunParams, RunEventLevel } from '../types';
+import { publishReport, ReportHtml, reportSecretValues } from '../reports';
 
 export const MAX_REPORT_BYTES = 2 * 1024 * 1024;
 export const MAX_NAV_BYTES = 256 * 1024;
@@ -50,7 +51,7 @@ export const defaultDeps: CaseRunDeps = {
 
 const PASSTHROUGH = ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'PLAYWRIGHT_BROWSERS_PATH', 'XDG_RUNTIME_DIR'];
 
-function minimalEnv(base: NodeJS.ProcessEnv): Record<string, string> {
+export function minimalEnv(base: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = { CI: '1', NO_COLOR: '1' };
   for (const k of PASSTHROUGH) if (base[k] !== undefined) out[k] = base[k] as string;
   return out;
@@ -63,41 +64,65 @@ export interface CaseRunContext {
   emit: EmitEvent;
   /** qa-tool instance that submitted the run ('' = default); picks the Brain Town config. */
   instance?: string;
+  /** Called once the run's HTML report was published or dropped (also when the run fails). */
+  onReport?: (r: ReportHtml) => void;
 }
 
-interface ProcResult {
+export interface ProcResult {
   code: number | null;
   /** Raw (unredacted) tail of stdout. */
   tail: string;
+  /** With `capture`: raw stdout / stderr, each cut after `capture` chars. */
+  out?: string;
+  err?: string;
 }
 
-function runProc(
-  deps: CaseRunDeps,
-  ctx: CaseRunContext,
+export interface ProcOptions {
+  cwd: string;
+  env: Record<string, string>;
+  secrets: string[];
+  /** Keep up to this many chars of raw stdout and of stderr in the result (for parsing). */
+  capture?: number;
+  /** false: stdout lines are not emitted as events (machine output such as JSON). Default true. */
+  emitStdout?: boolean;
+}
+
+/** Spawns `cmd args` (argument array, no shell, own process group); lines become redacted events. */
+export function runProc(
+  deps: Pick<CaseRunDeps, 'spawn' | 'killGroup' | 'graceMs'>,
+  ctx: Pick<CaseRunContext, 'signal' | 'emit'>,
   step: string,
   cmd: string,
   args: string[],
-  opts: { cwd: string; env: Record<string, string>; secrets: string[] },
+  opts: ProcOptions,
 ): Promise<ProcResult> {
   return new Promise((resolve, reject) => {
     const { signal } = ctx;
     if (signal.aborted) return reject(signal.reason);
     const child = deps.spawn(cmd, args, { cwd: opts.cwd, env: opts.env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
     let tail = '';
+    let capOut = '';
+    let capErr = '';
+    const cap = opts.capture ?? 0;
     let done = false;
     let killTimer: NodeJS.Timeout | undefined;
     let hardTimer: NodeJS.Timeout | undefined;
 
-    const lineReader = (level: RunEventLevel, keepTail: boolean) => {
+    const lineReader = (level: RunEventLevel, isOut: boolean) => {
       let buf = '';
+      const quiet = isOut && opts.emitStdout === false;
       const push = (line: string) => {
-        if (line.trim() === '') return;
+        if (quiet || line.trim() === '') return;
         ctx.emit(level, step, redactLine(line, opts.secrets));
       };
       return {
         data: (chunk: Buffer | string) => {
           const s = chunk.toString();
-          if (keepTail) tail = (tail + s).slice(-2 * TAIL_BYTES);
+          if (isOut) tail = (tail + s).slice(-2 * TAIL_BYTES);
+          if (cap > 0) {
+            if (isOut && capOut.length < cap) capOut = (capOut + s).slice(0, cap);
+            if (!isOut && capErr.length < cap) capErr = (capErr + s).slice(0, cap);
+          }
           buf += s;
           const parts = buf.split(/\r?\n/);
           buf = parts.pop() ?? '';
@@ -139,13 +164,49 @@ function runProc(
 
     child.on('error', (e) => finish(() => reject(new Error(`failed to start ${cmd}: ${e.message}`))));
     child.on('close', (code) =>
-      finish(() => (signal.aborted ? reject(signal.reason) : resolve({ code, tail }))),
+      finish(() => (signal.aborted ? reject(signal.reason) : resolve({ code, tail, ...(cap > 0 ? { out: capOut, err: capErr } : {}) }))),
     );
   });
 }
 
 function lockHash(file: string): string {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+/**
+ * `npm ci` only when sha256(package-lock.json) differs from node_modules/.qa-lock. Returns the lock hash,
+ * or undefined when the repo has no lockfile. Shared by case_run and case_check.
+ */
+export async function ensureDeps(
+  deps: CaseRunDeps,
+  ctx: Pick<CaseRunContext, 'signal' | 'emit'>,
+  repo: string,
+  secrets: string[],
+): Promise<string | undefined> {
+  const { emit } = ctx;
+  const lock = path.join(repo, 'package-lock.json');
+  const stamp = path.join(repo, 'node_modules', '.qa-lock');
+  if (!fs.existsSync(lock)) return undefined;
+  const want = lockHash(lock);
+  let have = '';
+  try {
+    have = fs.readFileSync(stamp, 'utf8').trim();
+  } catch {
+    /* none yet */
+  }
+  if (have !== want) {
+    emit('info', 'install', 'package-lock.json changed: npm ci');
+    const r = await runProc(deps, ctx, 'install', 'npm', ['ci'], { cwd: repo, env: minimalEnv(deps.baseEnv), secrets });
+    if (r.code !== 0) {
+      emit('error', 'install', `npm ci failed (exit ${r.code})`);
+      throw new Error(`npm ci failed (exit ${r.code})`);
+    }
+    fs.mkdirSync(path.dirname(stamp), { recursive: true });
+    fs.writeFileSync(stamp, want);
+  } else {
+    emit('info', 'install', 'dependencies up to date');
+  }
+  return want;
 }
 
 /** Maps spec paths to Playwright project globs: web -> web-*, api/graphql -> api-graphql, api/rest -> api-rest. */
@@ -225,29 +286,8 @@ export async function caseRun(
   const envSource = params.env ? `the app's runner env (${Object.keys(envVars).length} variables)` : params.env_file;
   emit('info', 'validate', `case ${params.case_code}${params.repair !== undefined ? ` (repair attempt ${params.repair})` : ''}: ${params.spec_paths.length} spec(s), env ${envSource}`);
 
-  // npm ci only when the lockfile changed since the last install.
-  const lock = path.join(repo, 'package-lock.json');
-  const stamp = path.join(repo, 'node_modules', '.qa-lock');
-  if (fs.existsSync(lock)) {
-    const want = lockHash(lock);
-    let have = '';
-    try {
-      have = fs.readFileSync(stamp, 'utf8').trim();
-    } catch {
-      /* none yet */
-    }
-    if (have !== want) {
-      emit('info', 'install', 'package-lock.json changed: npm ci');
-      const r = await runProc(deps, ctx, 'install', 'npm', ['ci'], { cwd: repo, env: minimalEnv(deps.baseEnv), secrets });
-      if (r.code !== 0) {
-        emit('error', 'install', `npm ci failed (exit ${r.code})`);
-        throw new Error(`npm ci failed (exit ${r.code})`);
-      }
-      fs.mkdirSync(path.dirname(stamp), { recursive: true });
-      fs.writeFileSync(stamp, want);
-    } else {
-      emit('info', 'install', 'dependencies up to date');
-    }
+  const want = await ensureDeps(deps, ctx, repo, secrets);
+  if (want !== undefined) {
     // The repo pins its own Playwright version, whose browser build may not be in the user's cache
     // yet (web specs would fail to launch). Install it once per lockfile hash, only for web specs.
     if (params.spec_paths.some((sp) => sp.startsWith('tests/web/'))) {
@@ -273,6 +313,9 @@ export async function caseRun(
   const key = runKey(ctx.runId);
   const runDir = path.join(repo, '.runs', key);
   fs.mkdirSync(runDir, { recursive: true });
+  // PLAYWRIGHT_HTML_REPORT.md: the HTML report goes to <runDir>/report, then out of the pool.
+  const htmlReport = cfg.report?.enabled === true;
+  if (htmlReport) fs.rmSync(path.join(runDir, 'report'), { recursive: true, force: true });
   const args = [
     'playwright',
     'test',
@@ -282,7 +325,8 @@ export async function caseRun(
     params.case_code,
     '--workers=1',
     '--retries=0',
-    `--reporter=${['json', 'list', cfg.navReporter, bt?.reporter].filter(Boolean).join(',')}`,
+    ...(params.repeat_each !== undefined ? [`--repeat-each=${params.repeat_each}`] : []),
+    `--reporter=${['json', 'list', htmlReport ? 'html' : '', cfg.navReporter, bt?.reporter].filter(Boolean).join(',')}`,
   ];
   const navFile = path.join(runDir, 'nav.json');
   fs.rmSync(navFile, { force: true });
@@ -294,11 +338,27 @@ export async function caseRun(
     VENDOR_E2E_RUN: key,
     TEST_ENV: 'staging',
     ...(cfg.navReporter ? { QA_NAV_OUTPUT: navFile } : {}),
+    ...(htmlReport ? { PLAYWRIGHT_HTML_OUTPUT_DIR: path.join(runDir, 'report'), PLAYWRIGHT_HTML_OPEN: 'never' } : {}),
     // Last, like the others: an env file cannot redirect or silence the reporting.
     ...(bt ? { BRAIN_TOWN_URL: bt.url, BRAIN_TOWN_TOKEN: bt.token, BRAIN_TOWN_ORG: bt.org, BRAIN_TOWN_PRODUCT: productFor(bt, params.env_file) } : {}),
   };
-  emit('info', 'run', `npx playwright test ${params.spec_paths.join(' ')} -g ${params.case_code}`);
-  const r = await runProc(deps, ctx, 'run', 'npx', args, { cwd: repo, env, secrets });
+  emit('info', 'run', `npx playwright test ${params.spec_paths.join(' ')} -g ${params.case_code}${params.repeat_each !== undefined ? ` --repeat-each=${params.repeat_each}` : ''}`);
+  let reportHtml: ReportHtml = { available: false, reason: htmlReport ? 'no report written' : 'disabled' };
+  const publish = () => {
+    if (htmlReport && cfg.report) {
+      const gate = reportSecretValues(envVars).concat(bt && bt.token.length >= 4 ? [bt.token] : []);
+      reportHtml = publishReport(cfg.report, runDir, ctx.runId, ctx.instance ?? '', gate, emit);
+    }
+    ctx.onReport?.(reportHtml);
+  };
+  let r: ProcResult;
+  try {
+    r = await runProc(deps, ctx, 'run', 'npx', args, { cwd: repo, env, secrets });
+  } catch (e) {
+    // Aborted or timed out: whatever report was written is still published (or dropped).
+    publish();
+    throw e;
+  }
 
   const { report, error: reportError } = readReport(repo, key);
   emit(reportError ? 'warn' : 'info', 'report', reportError ?? 'results.json read');
@@ -310,6 +370,7 @@ export async function caseRun(
     if (ok) nav = n.report;
     else emit('warn', 'report', `navigation not recorded: ${n.error ?? 'nav.json has no entries'}`);
   }
+  publish();
   const tail = redact(r.tail, secrets).slice(-TAIL_BYTES);
   emit(r.code === 0 ? 'info' : 'warn', 'done', `exit ${r.code}`);
   return {
@@ -318,6 +379,7 @@ export async function caseRun(
     report,
     ...(reportError ? { report_error: reportError } : {}),
     ...(nav !== undefined ? { nav } : {}),
+    report_html: reportHtml,
     tail,
   };
 }

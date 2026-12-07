@@ -179,6 +179,21 @@ func (r *Router) handleJobEvents(w http.ResponseWriter, req *http.Request, jobID
 	if rep, ok := jobReportMap(job); ok {
 		out["report"] = rep
 	}
+	// CASE_AUTOMATION_AGENT.md §9/§10: the v2 machine's payload, for the job page and its
+	// approval card (absent for v1 jobs).
+	if intFrom(p["agent_version"]) == caseauto.AgentVersion2 {
+		agent := map[string]any{"version": caseauto.AgentVersion2}
+		for _, k := range []string{"files", "handoffs", "review", "check", "check_baseline", "repeat_each", "counters",
+			"agent_sources", "read_roots", "epic_file", "run_verdict", "approval_card", "auto_merge"} {
+			if v, ok := p[k]; ok {
+				agent[k] = v
+			}
+		}
+		out["agent"] = agent
+	}
+	if rh := jobReportHTML(job); rh != nil {
+		out["report_html"] = rh
+	}
 	if vd, ok := job.Result["verdict"].(map[string]interface{}); ok {
 		if res, _ := vd["result"].(string); res != "" {
 			out["outcome"] = res

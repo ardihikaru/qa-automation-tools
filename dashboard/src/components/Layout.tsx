@@ -16,6 +16,7 @@ import TopBar from './TopBar';
 import { TopBarProvider } from './pageHeader';
 import ImpersonationBanner from './ImpersonationBanner';
 import PageTransition from './PageTransition';
+import BuildInfo from './BuildInfo';
 import { LogoMark, ArchitectureIcon, ProductsIcon } from './icons';
 
 interface LayoutProps {
@@ -63,6 +64,7 @@ export default function Layout({ children }: LayoutProps) {
           className={`
           fixed lg:static inset-y-0 left-0 z-50
           w-64 bg-gray-900 text-white
+          flex flex-col
           transform transition-transform duration-200
           lg:translate-x-0
           ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
@@ -78,7 +80,7 @@ export default function Layout({ children }: LayoutProps) {
             </button>
           </div>
 
-          <nav className="p-4">
+          <nav className="p-4 flex-1 overflow-y-auto">
             {navItems.map((item) => (
               <NavLink
                 key={item.path}
@@ -95,6 +97,8 @@ export default function Layout({ children }: LayoutProps) {
               </NavLink>
             ))}
           </nav>
+
+          <BuildInfo />
         </aside>
 
         <div className="flex-1 min-w-0 flex flex-col min-h-screen">

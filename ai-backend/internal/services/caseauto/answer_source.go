@@ -16,6 +16,7 @@ const (
 	SourceHistory  = "qa-tool:history"  // the /history shortcut
 	SourceJobPage  = "qa-tool:job-page" // the job page's approval card
 	SourceLearning = "qa-tool:learning" // the learning page's proposal buttons
+	SourceAutoPR   = "auto-pr"          // CASE_AUTO_PR.md: no person answered; the PR review is the gate
 	SourceSystem   = "system"           // an expiry, wherever it was decided
 )
 
@@ -147,6 +148,8 @@ func SourceLabel(source string) string {
 		return "QA tools, job page"
 	case SourceLearning:
 		return "QA tools, learning"
+	case SourceAutoPR:
+		return "auto PR"
 	case SourceSystem:
 		return "expired"
 	}

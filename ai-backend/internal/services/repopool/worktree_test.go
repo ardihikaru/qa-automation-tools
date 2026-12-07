@@ -574,3 +574,84 @@ func TestPushOpenPRGitHubUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// CASE_AUTO_PR.md §3.1: ContinueWorktree keeps the branch's worktree (reset to origin/<branch>)
+// or re-creates it from origin/<branch>; the next push is a fast-forward and BranchAddedFiles
+// lists what the branch adds. A branch missing on origin is refused.
+func TestContinueWorktree(t *testing.T) {
+	p, root := automationPool(t)
+	ctx := context.Background()
+	if err := p.FetchOrigin(ctx, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	branch := AutoJobBranch("TC-AB-002", time.Unix(1_800_000_000, 0))
+	if _, err := p.ContinueWorktree(ctx, "auto", branch, "main"); err == nil {
+		t.Fatal("a branch missing on origin was continued")
+	}
+	wt, err := p.AddWorktree(ctx, "auto", branch, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := "tests/web/ab/TC-AB-002.spec.ts"
+	write := func(dir, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "tests/web/ab"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, spec), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(wt, "test('TC-AB-002 a', async () => {});\n")
+	if err := p.Commit(ctx, wt, "test(TC-AB-002): checkpoint 1", []string{spec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Push(ctx, wt, branch); err != nil {
+		t.Fatal(err)
+	}
+	// Leftovers of the earlier job: an uncommitted edit and an untracked file.
+	write(wt, "dirty\n")
+	if err := os.WriteFile(filepath.Join(wt, "stray.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(wt, ".git") // the worktree is kept, not re-created
+	before, _ := os.Stat(marker)
+	got, err := p.ContinueWorktree(ctx, "auto", branch, "main")
+	if err != nil || got != wt {
+		t.Fatalf("continue: %q %v", got, err)
+	}
+	after, _ := os.Stat(marker)
+	if before == nil || after == nil || !os.SameFile(before, after) {
+		t.Error("the worktree was re-created")
+	}
+	if b, _ := os.ReadFile(filepath.Join(wt, spec)); string(b) != "test('TC-AB-002 a', async () => {});\n" {
+		t.Fatalf("not reset to origin/<branch>: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "stray.txt")); err == nil {
+		t.Error("untracked file kept")
+	}
+	if files, err := p.BranchAddedFiles(ctx, wt, "main"); err != nil || len(files) != 1 || files[0] != spec {
+		t.Fatalf("added files %v %v", files, err)
+	}
+	// Worktree gone (cleaned up): re-created from origin/<branch>, and a new commit fast-forwards.
+	if err := p.RemoveWorktree(ctx, "auto", branch); err != nil {
+		t.Fatal(err)
+	}
+	wt2, err := p.ContinueWorktree(ctx, "auto", branch, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(wt2, spec)); err != nil {
+		t.Fatal("re-created worktree does not hold the branch's commit")
+	}
+	write(wt2, "test('TC-AB-002 b', async () => {});\n")
+	if err := p.Commit(ctx, wt2, "test(TC-AB-002): checkpoint 1", []string{spec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Push(ctx, wt2, branch); err != nil {
+		t.Fatalf("push onto the continued branch: %v", err)
+	}
+	if out := wtGit(t, filepath.Join(filepath.Dir(root), "origin.git"), "log", "--oneline", branch); strings.Count(out, "checkpoint 1") != 2 {
+		t.Fatalf("origin history %q", out)
+	}
+}

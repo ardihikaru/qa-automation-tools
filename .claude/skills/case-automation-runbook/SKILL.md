@@ -5,11 +5,16 @@ description: Run an existing SUT test case's Playwright spec, or create a new au
 
 # Case automation runbook
 
-Contract: [docs/designs/CASE_AUTOMATION.md](../../../docs/designs/CASE_AUTOMATION.md). Code: `ai-backend/internal/services/caseauto/` (create state machine), `internal/api/case_automation.go`, `job_events.go`, `playwright-executor/src/runs/caseRun.ts`, dashboard `views/knowledge/CaseAutomation.tsx` and `views/JobView.tsx`.
+Contract: [docs/designs/CASE_AUTOMATION.md](../../../docs/designs/CASE_AUTOMATION.md). Code: `ai-backend/internal/services/caseauto/` (create state machine: `machine.go` v1, `machine_v2.go` v2), `internal/api/case_automation.go`, `job_events.go`, `playwright-executor/src/runs/caseRun.ts`, dashboard `views/knowledge/CaseAutomation.tsx` and `views/JobView.tsx`.
 
 ## Flow
 - **Run** (case has `spec_paths`): `POST /api/products/{id}/knowledge/test-cases/{code}/run` → job `case_run` → executor runs `playwright test <spec> -g <CODE>` in the product's automation clone → report → `caseresults.Save` (`kb_case_results`) → GAOS push.
+<<<<<<< HEAD
 - **Create** (no spec): `POST .../create-automation` → job `case_create`: `prepare` (worktree `<root>.branches/qa-auto--<code>`, branch `qa-auto/<code>`) → `generate` (claude-ardi via `ai.Service` only) → `write` → `run` → `repair` (≤3) → `approval` → `push` → `pr` → `done`.
+=======
+- **Create** (no spec): `POST .../create-automation` → job `case_create`: `prepare` (worktree `<root>.branches/qa-auto--<code>`, branch `qa-auto/<code>`) → `generate` (claude-v3 via `ai.Service` only) → `write` → `run` → `repair` (≤3) → `approval` → `push` → `pr` → `done`.
+- **Create, v2** (the automation repo carries `.qa-tool/case-agent.json` on its default branch at enqueue → `payload.agent_version = 2`; contract [CASE_AUTOMATION_AGENT.md](../../../docs/designs/CASE_AUTOMATION_AGENT.md)): `prepare` (waits while an older v2 create of the product has not ended: event `waiting for job <id> of this product`, fails after 72 h) → `context` (manifest re-read from the worktree, `manifest removed` if gone; pinned read-only worktrees `<root>.branches/qa-auto--<code>--ro-<key>` of the other repos; role prompts; `case_check` typecheck baseline) → web only: `slice` → `check` → `review` (≤ 2 `CHANGES_REQUIRED`) → `generate`/`repair` (spec role) → `check` → `run` (`--repeat-each`, web 3 / api 1, every attempt must pass) → `catalog` (row flipped to `automated` + `catalog`/`format` check) → `approval` → `push` (the job's files + the epic file) → `pr` → `done` with `auto_merge = refused:multi-file`. Any role answering `BLOCKED` ends the job with an error event at step `blocked`. One AI conversation per role: ref `<job id>:slice`, `<job id>:spec`, `<job id>:reviewer-<n>` (`GET /api/jobs/{id}/conversation` → `roles`). Read results are stored as stubs only. Rollback: delete the manifest (new jobs run v1).
+>>>>>>> origin/main
 - **Approval** has two doors: dashboard card (Approve / Reject / Needs changes) and, if the product is GAOS-integrated, an Inbox item `qa-<job>-pr`. First answer wins. `changes` loops ≤2 times (`qa-<job>-pr2`). Nothing is pushed before approval.
 
 ## Watching
@@ -29,6 +34,11 @@ Contract: [docs/designs/CASE_AUTOMATION.md](../../../docs/designs/CASE_AUTOMATIO
 | job `failed: no test titled <CODE>` | spec title does not start with the case code |
 | executor 400 | param validation (path escapes the pool, mq spec, bad env file name `automation-*.env`) |
 | approval stuck open | GAOS webhook failed; the 30 s poller or the dashboard door still answers; expires after 72 h |
+| v2 job `failed` at `context` | manifest refused (the reason is the event), `manifest removed`, `role prompt too large`, a section prefix no longer matches a heading, no app for the case in the app map; fix the manifest in the automation repo |
+| v2 job sits in `prepare` | another v2 create of the same product has not ended (its approval wait included); by design (decision 10) |
+| v2 job failed `review did not converge` / `page object requested too often` / `llm call budget spent` | a §7.1 counter limit; payload `counters` shows which |
+| v2 job failed at `catalog` | the catalog renderer refused (round-trip gate) or `npm run catalog` / prettier failed on the epic file |
+| executor 400 on `case_check` or `repeat_each` | the executor unit predates `case_check` (reinstall it) |
 | orphaned job after restart | a job with an open approval resumes; others are failed by `FailOrphanedJobs` |
 
 ## Rules
