@@ -292,7 +292,7 @@ func TestCheckImports(t *testing.T) {
 		{"src/data/a.ts", "import { test } from '@playwright/test';\nimport { y } from '../data/y';\n", FileKindHelper},
 	}
 	for _, c := range ok {
-		if err := CheckImports(c.rel, c.src, c.kind, allowPO); err != nil {
+		if err := CheckImports(c.rel, c.src, c.kind, allowPO, nil); err != nil {
 			t.Errorf("%s: %v", c.rel, err)
 		}
 	}
@@ -316,7 +316,7 @@ func TestCheckImports(t *testing.T) {
 		{"src/web/app/a.ts", "import { test } from '@fixtures';\n"}, // @fixtures is for specs only
 	}
 	for _, c := range bad {
-		if err := CheckImports(c.rel, c.src, FileKindOf(c.rel), denyAll); err == nil {
+		if err := CheckImports(c.rel, c.src, FileKindOf(c.rel), denyAll, nil); err == nil {
 			t.Errorf("%s %q accepted", c.rel, c.src)
 		}
 	}
@@ -401,5 +401,37 @@ func TestCheckSourceChangedLinesOnly(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("ChangedLines: %v", got)
 		}
+	}
+}
+
+// A registry such as his-frontend.app.ts already imports @config/env and the credential helpers.
+// The role must be able to write it back with its own edit; it still may not add a new denied import.
+func TestCheckReplyKeepsExistingDeniedImports(t *testing.T) {
+	const reg = "src/web/app/app.ts"
+	old := "import type { Page } from '@playwright/test';\nimport { env } from '@config/env';\nimport { roleCredentials } from '@utils/credentials';\nimport { BasePage } from '@web/base';\n\nexport class App {\n  constructor(readonly page: Page) {}\n}\n"
+	wc := v2WC(RoleSlice, map[string]string{reg: old})
+	wc.ServedFull[reg] = true
+
+	// Same imports plus a new page object and its registry line: accepted.
+	next := strings.Replace(old, "import { BasePage } from '@web/base';\n", "import { BasePage } from '@web/base';\nimport { OrderPage } from './order.page';\n", 1)
+	next = strings.Replace(next, "  constructor(readonly page: Page) {}\n", "  readonly orderPage = new OrderPage(this.page);\n  constructor(readonly page: Page) {}\n", 1)
+	if err := CheckReply([]GeneratedFile{{Path: reg, Content: next}}, wc); err != nil {
+		t.Fatalf("keeping the existing env/credentials imports was refused: %v", err)
+	}
+	// Dropping a denied import is fine too.
+	dropped := strings.Replace(old, "import { env } from '@config/env';\n", "", 1)
+	if err := CheckReply([]GeneratedFile{{Path: reg, Content: dropped}}, wc); err != nil {
+		t.Fatalf("dropping an existing import was refused: %v", err)
+	}
+	// A NEW denied import in the same file is still refused.
+	for _, add := range []string{"import fs from 'fs';\n", "import { c } from '@utils/credentials-extra';\n", "import { e } from '../../../config/env.ts';\n"} {
+		bad := strings.Replace(old, "import { BasePage }", add+"import { BasePage }", 1)
+		if err := CheckReply([]GeneratedFile{{Path: reg, Content: bad}}, wc); err == nil {
+			t.Errorf("added import %q accepted", add)
+		}
+	}
+	// A brand-new file gets no such allowance.
+	if err := CheckReply([]GeneratedFile{{Path: "src/web/app/new.page.ts", Content: old}}, v2WC(RoleSlice, nil)); err == nil {
+		t.Error("new file importing @config/env accepted")
 	}
 }

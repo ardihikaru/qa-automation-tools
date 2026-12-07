@@ -1343,7 +1343,7 @@ Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<f
 Rules:
 - Every test(...) title starts with the case code, a space and a short description. No test.only/skip/fixme/fail/slow.
 - A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). REST specs call services through the client fixtures and their methods only.
-- No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins, no @config/env, no credential or DB helpers, no child processes, eval or dynamic import.
+- No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins, no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
 - A test that creates data must register its removal with cleanup.add(...).
 - You may create helpers under tests/<web|api/rest>/<module>/, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
 - At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials.
