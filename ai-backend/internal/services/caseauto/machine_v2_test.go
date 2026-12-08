@@ -1002,3 +1002,38 @@ func TestErrorKeys(t *testing.T) {
 		t.Fatalf("%q", keys)
 	}
 }
+
+// An audit-only handoff whose page objects the navigation map does not know still reaches the
+// reviewer with their source (coverage by class and by path) and the app registry; unrelated
+// page objects stay out, and the reviewer prompt spells out the read protocol.
+func TestV2ReviewerGetsHandoffPageObjects(t *testing.T) {
+	slice := strings.Replace(sliceReply(StatusReadyForReview, nil), `"coverage":[]`,
+		`"coverage":[{"case":"`+code+`","interaction":"open","page_object":"OrderPage.goto","available":true},`+
+			`{"case":"`+code+`","interaction":"list","page_object":"automation:src/web/sutfe/list.page.ts","available":true}]`, 1)
+	r := newV2Rig(t, []string{slice, reviewReply(StatusApproved, 0), reply(specPath, goodWebSpec())}, []RunResult{passedN(3)})
+	r.llm.replies[2] = reply(specPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
+		"test('"+code+" a', async ({ page }) => {\n  new LoginPage(page);\n});\n")
+	writeTree(t, r.repo.dir, map[string]string{
+		"src/web/sutfe/order.page.ts":     "export class OrderPage {}\n",
+		"src/web/sutfe/list.page.ts":      "export class ListPage {}\n",
+		"src/web/sutfe/sutfe.app.ts":      "export class SutfeApp {}\n",
+		"src/web/sutfe/unrelated.page.ts": "export class UnrelatedPage {}\n",
+	})
+	if _, err := r.m.Run(context.Background(), v2Job()); err != nil {
+		t.Fatalf("%v\n%s", err, r.ev.all())
+	}
+	rev := r.llm.calls[1][0].Content
+	for _, s := range []string{
+		"PAGE OBJECT OF THE HANDOFF automation:src/web/sutfe/order.page.ts (full)",
+		"PAGE OBJECT OF THE HANDOFF automation:src/web/sutfe/list.page.ts (full)",
+		"PAGE OBJECT OF THE HANDOFF automation:src/web/sutfe/sutfe.app.ts (full)",
+		`"NEED: automation:src/web/<app>/<file>.page.ts"`,
+	} {
+		if !strings.Contains(rev, s) {
+			t.Errorf("reviewer prompt lacks %q", s)
+		}
+	}
+	if strings.Contains(rev, "unrelated.page.ts") {
+		t.Error("the reviewer prompt carries an unrelated page object")
+	}
+}
