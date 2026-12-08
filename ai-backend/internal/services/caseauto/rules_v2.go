@@ -245,6 +245,7 @@ type SliceHandoff struct {
 	Route           string     `json:"route"`
 	FrontendSources []string   `json:"frontend_sources"`
 	Changed         []string   `json:"changed"`
+	Deleted         []string   `json:"deleted,omitempty"`
 	Coverage        []Coverage `json:"coverage"`
 	Assumptions     []string   `json:"assumptions"`
 	BlockedReason   string     `json:"blocked_reason"`
@@ -423,6 +424,19 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 		}
 		if !sameSet(h.Changed, r.filePaths()) {
 			return nil, errors.New("HANDOFF changed must list exactly the FILE: paths of this reply")
+		}
+		if h.Status == StatusBlocked && len(h.Deleted) > 0 {
+			return nil, errors.New("a BLOCKED handoff deletes no files")
+		}
+		gone := map[string]bool{}
+		for _, p := range h.Deleted {
+			if gone[p] {
+				return nil, fmt.Errorf("HANDOFF deleted lists %s twice", Clip(p, 120))
+			}
+			gone[p] = true
+			if seen[p] {
+				return nil, fmt.Errorf("%s is both a FILE: and in HANDOFF deleted", Clip(p, 120))
+			}
 		}
 		r.Handoff = &h
 	case RoleReviewer:

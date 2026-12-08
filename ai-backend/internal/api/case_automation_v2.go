@@ -155,6 +155,26 @@ func (p *poolRepo) WriteRoleFile(ws caseauto.Workspace, role string, g caseauto.
 	return writeConfinedFile(p.project(ws), rel, data)
 }
 
+// DeleteRoleFile deletes one existing role file after the same guard as WriteRoleFile, inside
+// the worktree only, never through a symlink.
+func (p *poolRepo) DeleteRoleFile(ws caseauto.Workspace, role string, g caseauto.GuardScope, rel string) error {
+	if err := caseauto.WriteGuard(role, rel, 0, g); err != nil {
+		return fmt.Errorf("refusing to delete %s: %v", rel, err)
+	}
+	abs, err := confined(p.project(ws), rel)
+	if err != nil {
+		return err
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing to delete %s: not a regular file", rel)
+	}
+	return os.Remove(abs)
+}
+
 var catalogFileRe = regexp.MustCompile(`^docs/test-catalog/[A-Za-z0-9._/-]+\.md$`)
 
 // WriteCatalog writes an existing epic file of the catalog; nothing else.

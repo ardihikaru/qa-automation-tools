@@ -81,6 +81,8 @@ type RepoV2 interface {
 	CleanupReadOnly(ctx context.Context, job Job, repos map[string]string)
 	// WriteRoleFile writes one role file; the adapter re-checks WriteGuard itself.
 	WriteRoleFile(ws Workspace, role string, g GuardScope, rel string, data []byte) error
+	// DeleteRoleFile deletes one existing role file; the adapter re-checks WriteGuard itself.
+	DeleteRoleFile(ws Workspace, role string, g GuardScope, rel string) error
 	// WriteCatalog writes the epic file; it accepts only docs/test-catalog/*.md.
 	WriteCatalog(ws Workspace, epicFile string, data []byte) error
 	// ReadDocs returns the project's docs tree (path -> bytes) for the catalog renderer.
@@ -203,6 +205,7 @@ type HandoffSummary struct {
 	App         string   `json:"app"`
 	Route       string   `json:"route"`
 	Changed     []string `json:"changed"`
+	Deleted     []string `json:"deleted,omitempty"`
 	Assumptions []string `json:"assumptions"`
 }
 
@@ -1320,13 +1323,14 @@ const sliceRules = `You are the SLICE role (Page Object slice, SOP phase 2) of a
 Reply with EITHER read requests OR your result, never both in one reply:
 - Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
 - Result: zero or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file, then exactly one "HANDOFF:" line followed by one fenced JSON block:
-  {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<app>","route":"<route>","frontend_sources":["frontend:<path>", ...],"changed":[<exactly the FILE paths>],"coverage":[{"case":"<CASE_CODE>","interaction":"...","page_object":"...","available":true}],"assumptions":["..."],"blocked_reason":"..."}
+  {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<app>","route":"<route>","frontend_sources":["frontend:<path>", ...],"changed":[<exactly the FILE paths>],"deleted":[<existing files to delete, usually none>],"coverage":[{"case":"<CASE_CODE>","interaction":"...","page_object":"...","available":true}],"assumptions":["..."],"blocked_reason":"..."}
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing page objects already cover the case).
 Rules:
 - Write only src/web/<app>/**/*.ts of the case's app. An existing file may be modified only after this conversation was served it in full (it was given to you in full below, or NEED it); files over 20 KiB are read-only.
 - At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only.
 - In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env or credential/DB helpers.
 - Protected files (config, fixtures, docs, .claude, package files, ...) are never written: if you need one, answer BLOCKED with blocked_reason "protected: <file>: <why>".
+- To delete an existing page object file (e.g. a duplicate the reviewer asked you to remove), list it in the HANDOFF's "deleted" (at most 4): only .ts files under src/web/<app>/ that existed before this job and that no other file imports (fix the importers first). Never answer BLOCKED because a file must be deleted.
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
 `
 
@@ -1336,6 +1340,7 @@ Answer with EITHER read requests OR exactly one "REVIEW:" line followed by one f
 - Result:
   {"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"...","line":0,"rule":"...","fix":"..."}],"blocked_reason":"..."}
 CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops the job for a human (blocked_reason required).
+Scope: judge only the files the slice changed and the page objects this case uses (its coverage and their registry wiring). A problem in a file the case neither changed nor uses (a pre-existing duplicate, dead code, an unrelated page object) is no CHANGES_REQUIRED finding: mention it in an APPROVED review's findings with rule "out-of-scope (note)". The slice can write files and delete existing page object files (HANDOFF "deleted"), nothing else.
 `
 
 const specRulesV2 = `You are the SPEC role (SOP phase 4-5): you write ONE Playwright test file (TypeScript, @playwright/test) that automates a single manual test case of SUT, plus at most a few helpers it needs.
@@ -1519,6 +1524,133 @@ func (v *v2) reviewPOFiles(h *SliceHandoff) []string {
 	return out
 }
 
+// maxDeletesPerTurn caps the files one slice handoff may delete.
+const maxDeletesPerTurn = 4
+
+var importSpecRe = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]`)
+
+// deletedPaths is every file an accepted slice handoff of this job deleted, in order.
+func (v *v2) deletedPaths() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, h := range v.handoffs {
+		for _, p := range h.Deleted {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// checkDeletes refuses a slice deletion unless the file is a .ts file under src/web/<app>/ the
+// slice may write, existed before the job, was not written by the job, and no other source of the
+// project (src/, tests/, config/) imports it.
+func (v *v2) checkDeletes(paths []string) error {
+	if len(paths) > maxDeletesPerTurn {
+		return fmt.Errorf("HANDOFF deleted lists %d files; at most %d per reply", len(paths), maxDeletesPerTurn)
+	}
+	prefix := "src/web/" + v.app + "/"
+	for _, p := range paths {
+		if err := CleanRel(p, false); err != nil || !strings.HasPrefix(p, prefix) || !strings.HasSuffix(p, ".ts") {
+			return fmt.Errorf("cannot delete %s: only .ts files under %s", Clip(p, 120), prefix)
+		}
+		if err := WriteGuard(RoleSlice, p, 0, v.guard); err != nil {
+			return fmt.Errorf("cannot delete %s: %v", p, err)
+		}
+		if _, ok := v.fileRole[p]; ok {
+			return fmt.Errorf("cannot delete %s: this job wrote it", p)
+		}
+		if _, existed := v.original(p); !existed {
+			return fmt.Errorf("cannot delete %s: it did not exist before the job", p)
+		}
+		if _, err := os.Lstat(filepath.Join(v.proj, filepath.FromSlash(p))); err != nil {
+			return fmt.Errorf("cannot delete %s: it does not exist", p)
+		}
+		if by := v.importersOf(p, paths); len(by) > 0 {
+			return fmt.Errorf("cannot delete %s: imported by %s", p, strings.Join(by, ", "))
+		}
+	}
+	return nil
+}
+
+// importersOf lists the project sources (src/, tests/, config/, outside node_modules) that import
+// target by a relative or @web/ specifier, skipping the files of skip (deleted together).
+func (v *v2) importersOf(target string, skip []string) []string {
+	strip := func(p string) string {
+		p = strings.TrimSuffix(strings.TrimSuffix(p, ".ts"), ".js")
+		return strings.TrimSuffix(p, "/index")
+	}
+	want := strip(target)
+	skipped := map[string]bool{}
+	for _, p := range skip {
+		skipped[p] = true
+	}
+	var out []string
+	seen := 0
+	for _, top := range []string{"src", "tests", "config"} {
+		_ = filepath.WalkDir(filepath.Join(v.proj, top), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == "node_modules" {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(p, ".ts") || seen >= 5000 || len(out) >= 5 {
+				return nil
+			}
+			seen++
+			rel, err := filepath.Rel(v.proj, p)
+			if err != nil {
+				return nil
+			}
+			rel = filepath.ToSlash(rel)
+			if skipped[rel] {
+				return nil
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return nil
+			}
+			for _, m := range importSpecRe.FindAllStringSubmatch(string(data), -1) {
+				spec := m[1]
+				var res string
+				switch {
+				case strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../"):
+					res = path.Join(path.Dir(rel), spec)
+				case strings.HasPrefix(spec, "@web/"):
+					res = "src/web/" + strings.TrimPrefix(spec, "@web/")
+				default:
+					continue
+				}
+				if strip(res) == want {
+					out = append(out, rel)
+					break
+				}
+			}
+			return nil
+		})
+	}
+	sort.Strings(out)
+	return out
+}
+
+// remove deletes the files of a slice handoff (checked by checkDeletes); the next checkpoint or
+// commit stages the deletions (commitRels carries deletedPaths).
+func (v *v2) remove(ctx context.Context, role string, paths []string) error {
+	for _, p := range paths {
+		v.ev(ctx, "info", StepWrite, "deleting "+p+" ("+role+")")
+		if err := v.repo.DeleteRoleFile(v.ws, role, v.guard, p); err != nil {
+			return v.fail(ctx, StepWrite, "could not delete %s: %v", p, err)
+		}
+	}
+	return nil
+}
+
 // sliceTurn runs one slice turn (slice_fixes reset): refused replies and failed checks go back
 // to the slice conversation; BLOCKED stops the job. It returns the accepted handoff.
 func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, error) {
@@ -1545,6 +1677,8 @@ func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, err
 				refusal = fmt.Sprintf("HANDOFF app is %q; the case's app is %s", Clip(h.App, 60), v.app)
 			} else if err := CheckReply(rr.Files, v.writeContext(RoleSlice, v.slice.sess)); err != nil {
 				refusal = err.Error()
+			} else if err := v.checkDeletes(h.Deleted); err != nil {
+				refusal = err.Error()
 			}
 		}
 		if refusal != "" {
@@ -1556,12 +1690,15 @@ func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, err
 			continue
 		}
 		h := rr.Handoff
-		if err := v.write(ctx, RoleSlice, rr.Files); err != nil {
+		if err := v.remove(ctx, RoleSlice, h.Deleted); err != nil {
 			return nil, err
 		}
 		v.handoffs = append(v.handoffs, *h)
+		if err := v.write(ctx, RoleSlice, rr.Files); err != nil {
+			return nil, err
+		}
 		v.set(ctx, "handoffs", v.handoffs)
-		if len(rr.Files) == 0 {
+		if len(rr.Files) == 0 && len(h.Deleted) == 0 {
 			v.ev(ctx, "info", StepSlice, "audit only: the existing page objects cover the case")
 			return h, nil
 		}
@@ -1925,7 +2062,7 @@ func (v *v2) card(stat string) ApprovalCard {
 		Passed: v.passedText(), DiffStat: Clip(stat, 1500)}
 	if n := len(v.handoffs); n > 0 {
 		h := v.handoffs[n-1]
-		c.Handoff = &HandoffSummary{Status: h.Status, App: h.App, Route: h.Route, Changed: h.Changed, Assumptions: h.Assumptions}
+		c.Handoff = &HandoffSummary{Status: h.Status, App: h.App, Route: h.Route, Changed: h.Changed, Deleted: v.deletedPaths(), Assumptions: h.Assumptions}
 	}
 	return c
 }
@@ -1936,6 +2073,9 @@ func (v *v2) cardText(c ApprovalCard) string {
 		if fs := c.FilesByRole[role]; len(fs) > 0 {
 			fmt.Fprintf(&b, "%s files: %s\n", role, strings.Join(fs, ", "))
 		}
+	}
+	if c.Handoff != nil && len(c.Handoff.Deleted) > 0 {
+		fmt.Fprintf(&b, "slice deletions: %s\n", strings.Join(c.Handoff.Deleted, ", "))
 	}
 	if c.EpicFile != "" {
 		fmt.Fprintf(&b, "catalog: %s\n", c.EpicFile)
@@ -1959,6 +2099,7 @@ func (v *v2) cardText(c ApprovalCard) string {
 
 func (v *v2) commitRels() []string {
 	rels := v.filePaths()
+	rels = append(rels, v.deletedPaths()...)
 	if v.epicFile != "" {
 		rels = append(rels, v.epicFile)
 	}
