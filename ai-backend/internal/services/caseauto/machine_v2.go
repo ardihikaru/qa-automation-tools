@@ -1331,7 +1331,9 @@ Rules:
 `
 
 const reviewerRules = `You are the independent PAGE OBJECT REVIEWER (SOP phase 3). You did not write these files. Judge whether the page objects follow the SOP and cover the case.
-Answer with EITHER read requests ("NEED:" — "#L<from>-<to>" reads a line range of a clipped file —, "LIST:", "GREP:" lines as described) OR exactly one "REVIEW:" line followed by one fenced JSON block, and no files:
+Answer with EITHER read requests OR exactly one "REVIEW:" line followed by one fenced JSON block, never both, and no files:
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range of a clipped file), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" only, no other text (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...), e.g. "NEED: automation:src/web/<app>/<file>.page.ts". If a page object you must judge is not below, NEED it; do not answer BLOCKED for a file you have not requested.
+- Result:
   {"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"...","line":0,"rule":"...","fix":"..."}],"blocked_reason":"..."}
 CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops the job for a human (blocked_reason required).
 `
@@ -1440,6 +1442,83 @@ func formatFindings(fs []Finding) string {
 	return Clip(b.String(), 3500)
 }
 
+// maxReviewPOFiles caps the page object files reviewPOFiles adds to the reviewer prompt.
+const maxReviewPOFiles = 6
+
+var poRefIdentRe = regexp.MustCompile(`^[A-Za-z_]\w*`)
+
+// reviewPOFiles lists the page object files the reviewer must see beyond the changed files and the
+// route's page objects: the files under src/web/<app>/ (as they are now, after the slice) that
+// declare a class the handoff's coverage names, or that the coverage names by path, and the app
+// registry (*.app.ts). Without them an audit-only handoff for a route the navigation map does not
+// know reaches the reviewer with no page object source at all.
+func (v *v2) reviewPOFiles(h *SliceHandoff) []string {
+	classes := map[string]bool{}
+	paths := map[string]bool{}
+	for _, c := range h.Coverage {
+		ref := strings.TrimPrefix(strings.TrimSpace(c.PageObject), RepoAutomation+":")
+		if strings.HasSuffix(ref, ".ts") {
+			paths[ref] = true
+			continue
+		}
+		if m := poRefIdentRe.FindString(ref); m != "" {
+			classes[m] = true
+		}
+	}
+	skip := map[string]bool{}
+	for _, p := range h.Changed {
+		skip[p] = true
+	}
+	for _, p := range v.poFiles {
+		skip[p] = true
+	}
+	var out []string
+	root := filepath.Join(v.proj, "src", "web", v.app)
+	seen := 0
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "node_modules" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".ts") || seen >= 2000 || len(out) >= maxReviewPOFiles {
+			return nil
+		}
+		seen++
+		rel, err := filepath.Rel(v.proj, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if skip[rel] {
+			return nil
+		}
+		want := paths[rel] || strings.HasSuffix(rel, ".app.ts")
+		if !want && len(classes) > 0 {
+			if info, err := d.Info(); err == nil && info.Size() <= MaxReadFileBytes {
+				if data, err := os.ReadFile(p); err == nil {
+					for _, m := range classDeclRe.FindAllStringSubmatch(string(data), -1) {
+						if classes[m[1]] {
+							want = true
+							break
+						}
+					}
+				}
+			}
+		}
+		if want {
+			out = append(out, rel)
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out
+}
+
 // sliceTurn runs one slice turn (slice_fixes reset): refused replies and failed checks go back
 // to the slice conversation; BLOCKED stops the job. It returns the accepted handoff.
 func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, error) {
@@ -1537,6 +1616,9 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 	for _, p := range v.poFiles {
 		serve(RepoPath{Repo: RepoAutomation, Path: p}, "PAGE OBJECT OF THE ROUTE")
 	}
+	for _, p := range v.reviewPOFiles(h) {
+		serve(RepoPath{Repo: RepoAutomation, Path: p}, "PAGE OBJECT OF THE HANDOFF")
+	}
 	for i, s := range h.FrontendSources {
 		if i >= 8 {
 			break
@@ -1565,7 +1647,7 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 			if err := v.inc(ctx, StepReview, CounterReviewerRefusals, ""); err != nil {
 				return nil, err
 			}
-			rc.add("user", refusalMsg(refusal, "Answer with exactly one REVIEW block."), "refusal")
+			rc.add("user", refusalMsg(refusal, `Answer with read requests ("NEED: <repo>:<path>" lines only, e.g. "NEED: automation:src/web/<app>/<file>.page.ts") OR exactly one REVIEW block.`), "refusal")
 			continue
 		}
 		rv := rr.Review
