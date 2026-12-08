@@ -65,6 +65,7 @@ type fakeRepoV2 struct {
 	roCalls  []string          // "key@sha"
 	cleaned  map[string]string
 	writes   []string // "role:path"
+	deletes  []string // "role:path"
 	catalog  []string
 	commits  [][]string
 	pushed   bool
@@ -156,6 +157,13 @@ func (f *fakeRepoV2) WriteRoleFile(_ Workspace, role string, g GuardScope, rel s
 	f.writes = append(f.writes, role+":"+rel)
 	writeTree(f.t, f.dir, map[string]string{rel: string(data)})
 	return nil
+}
+func (f *fakeRepoV2) DeleteRoleFile(_ Workspace, role string, g GuardScope, rel string) error {
+	if err := WriteGuard(role, rel, 0, g); err != nil {
+		return err
+	}
+	f.deletes = append(f.deletes, role+":"+rel)
+	return os.Remove(filepath.Join(f.dir, filepath.FromSlash(rel)))
 }
 func (f *fakeRepoV2) WriteCatalog(_ Workspace, epic string, data []byte) error {
 	f.catalog = append(f.catalog, epic)
@@ -1035,5 +1043,81 @@ func TestV2ReviewerGetsHandoffPageObjects(t *testing.T) {
 	}
 	if strings.Contains(rev, "unrelated.page.ts") {
 		t.Error("the reviewer prompt carries an unrelated page object")
+	}
+}
+
+// sliceDeleteReply is an audit-only slice reply whose HANDOFF deletes paths.
+func sliceDeleteReply(paths ...string) string {
+	d, _ := json.Marshal(paths)
+	return strings.Replace(sliceReply(StatusReadyForReview, nil), `"changed":[]`, `"changed":[],"deleted":`+string(d), 1)
+}
+
+// A duplicate page object the reviewer asks to remove: the slice deletes it through its HANDOFF,
+// the deletion is committed with the job's files and shows on the approval card; a deletion of
+// an imported file is refused back to the slice.
+func TestV2SliceDeletesDuplicatePageObject(t *testing.T) {
+	const dup = "src/web/sutfe/dup.page.ts"
+	const used = "src/web/sutfe/used.page.ts"
+	r := newV2Rig(t, []string{
+		sliceReply(StatusReadyForReview, nil),
+		reviewReply(StatusChangesRequired, 1),
+		sliceDeleteReply(used), // refused: imported
+		sliceDeleteReply(dup),
+		reviewReply(StatusApproved, 0),
+		reply(specPath, goodWebSpec()),
+	}, []RunResult{passedN(3)})
+	r.llm.replies[5] = reply(specPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
+		"test('"+code+" a', async ({ page }) => {\n  new LoginPage(page);\n});\n")
+	extra := map[string]string{
+		dup:                          "export class DupPage {}\n",
+		used:                         "export class UsedPage {}\n",
+		"src/web/sutfe/sutfe.app.ts": "import { UsedPage } from './used.page';\nexport const app = { UsedPage };\n",
+	}
+	writeTree(t, r.repo.dir, extra)
+	for k, c := range extra {
+		r.repo.base[k] = c
+	}
+	if _, err := r.m.Run(context.Background(), v2Job()); err != nil {
+		t.Fatalf("%v\n%s", err, r.ev.all())
+	}
+	all := r.ev.all()
+	if !strings.Contains(all, "cannot delete "+used+": imported by src/web/sutfe/sutfe.app.ts") {
+		t.Errorf("no refusal of the imported file in\n%s", all)
+	}
+	if strings.Join(r.repo.deletes, ",") != "slice:"+dup {
+		t.Fatalf("deletes %v", r.repo.deletes)
+	}
+	if _, err := os.Stat(filepath.Join(r.repo.dir, dup)); !os.IsNotExist(err) {
+		t.Errorf("%s still on disk", dup)
+	}
+	if c := r.repo.commits[len(r.repo.commits)-1]; !strings.Contains(strings.Join(c, ","), dup) {
+		t.Errorf("the deletion is not committed: %v", c)
+	}
+	card := r.st.kv["approval_card"].(ApprovalCard)
+	if card.Handoff == nil || strings.Join(card.Handoff.Deleted, ",") != dup {
+		t.Errorf("card %+v", card.Handoff)
+	}
+	if !strings.Contains(r.llm.calls[1][0].Content, "Scope: judge only") {
+		t.Error("the reviewer prompt lacks the scope rule")
+	}
+}
+
+func TestParseSliceDeleted(t *testing.T) {
+	ok := sliceDeleteReply("src/web/sutfe/a.page.ts")
+	rr, err := ParseRoleReply(RoleSlice, ok, code, "")
+	if err != nil || strings.Join(rr.Handoff.Deleted, ",") != "src/web/sutfe/a.page.ts" {
+		t.Fatalf("%v %+v", err, rr)
+	}
+	twice := sliceDeleteReply("src/web/sutfe/a.page.ts", "src/web/sutfe/a.page.ts")
+	if _, err := ParseRoleReply(RoleSlice, twice, code, ""); err == nil {
+		t.Error("a path deleted twice was accepted")
+	}
+	both := strings.Replace(sliceReply(StatusReadyForReview, map[string]string{mPO: goodPO}), `"coverage"`, `"deleted":["`+mPO+`"],"coverage"`, 1)
+	if _, err := ParseRoleReply(RoleSlice, both, code, ""); err == nil || !strings.Contains(err.Error(), "both a FILE") {
+		t.Errorf("FILE and deleted: %v", err)
+	}
+	blocked := strings.Replace(sliceReply(StatusBlocked, nil), `"coverage"`, `"deleted":["src/web/sutfe/a.page.ts"],"coverage"`, 1)
+	if _, err := ParseRoleReply(RoleSlice, blocked, code, ""); err == nil {
+		t.Error("a BLOCKED handoff with deletions was accepted")
 	}
 }
