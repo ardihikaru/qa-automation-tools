@@ -157,9 +157,20 @@ func (p *Pool) EnableAutoMerge(ctx context.Context, wt, prURL, sha string) error
 	if err := p.checkWorktree(wt); err != nil {
 		return err
 	}
-	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "merge", prURL, "--auto", "--squash", "--match-head-commit", sha)
+	args := []string{"pr", "merge", prURL, "--auto", "--squash", "--match-head-commit", sha}
+	// CASE_AUTO_PR.md §3.2: a squash merge takes the PR title as the commit subject; keep the
+	// "[READY] " marker of the title out of the default branch.
+	if t, err := run(ctx, wt, []string{wt}, 30*time.Second, "gh", "pr", "view", prURL, "--json", "title", "--jq", ".title"); err == nil {
+		if s, ok := strings.CutPrefix(strings.TrimSpace(t), ReadyTitlePrefix); ok && strings.TrimSpace(s) != "" {
+			args = append(args, "--subject", s)
+		}
+	}
+	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", args...)
 	return err
 }
+
+// ReadyTitlePrefix marks the title of a case-automation pull request that is ready (CASE_AUTO_PR.md §3.2).
+const ReadyTitlePrefix = "[READY] "
 
 // DisableAutoMerge turns auto-merge off on a pull request (a GAOS cancel, GAOS_RELEASE_B.md §4.2).
 // It runs in the pool root: the job's worktree may already be gone.

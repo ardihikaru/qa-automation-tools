@@ -140,7 +140,11 @@ func TestCheckpointsThroughRepairs(t *testing.T) {
 	if i, j := strings.Index(all, "checkpoint 1 (generate, round 1): committed and pushed"), strings.Index(all, "/run: running"); i < 0 || j < 0 || i > j {
 		t.Errorf("checkpoint not before the run:\n%s", all)
 	}
-	if !strings.Contains(all, "draft pull request opened: https://github.com/o/r/pull/8") || len(d.comments) != 0 {
+	// CASE_AUTO_PR.md §3.2: the ready title and one ready comment.
+	if !strings.Contains(d.readied[0], "|[READY] test(TC-PATREG-020): automate ") {
+		t.Errorf("ready title %v", d.readied)
+	}
+	if !strings.Contains(all, "draft pull request opened: https://github.com/o/r/pull/8") || len(d.comments) != 1 || !strings.Contains(d.comments[0], "siap di-review") {
 		t.Errorf("events/comments:\n%s\n%v", all, d.comments)
 	}
 }

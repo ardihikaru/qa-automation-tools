@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -53,6 +54,7 @@ func (m *Machine) startCheckpoints(ctx context.Context, job Job, ws Workspace) {
 	m.cp.prURL, m.cp.draft = job.ReusePRURL, true
 	m.setPayload(ctx, job, "draft_pr_url", job.ReusePRURL)
 	m.ev(ctx, job, "info", StepPR, "continuing the open pull request of an earlier job: "+job.ReusePRURL+" (branch "+job.Branch+")")
+	m.resetReusedPR(ctx, job, ws, job.ReusePRURL)
 }
 
 // fingerprint hashes the paths and current content of rels; a file that cannot be read counts as
@@ -101,7 +103,7 @@ func (m *Machine) checkpoint(ctx context.Context, job Job, label string, rels []
 	if !openDraft || cp.prURL != "" {
 		return nil
 	}
-	title := Clip(m.Redact.Redact(fmt.Sprintf("test(%s): automate %s", job.Case.Code, firstLine(job.Case.Scenario))), 72)
+	title := m.draftTitle(job)
 	body := m.Redact.Redact(fmt.Sprintf("Work in progress: the QA automation tools are generating the automation for **%s** (product %s).\n\n"+
 		"Every write of the job is pushed here as a checkpoint commit. The pull request is marked ready, with the run result, once the spec passes; if the job fails, the reason is added as a comment.\n\nJob: %s",
 		job.Case.Code, job.ProductName, job.JobURL))
@@ -119,25 +121,39 @@ func (m *Machine) checkpoint(ctx context.Context, job Job, label string, rels []
 	cp.prURL = url
 	// Not pr_url: the orphan resume treats a job with pr_url as completed.
 	m.setPayload(ctx, job, "draft_pr_url", url)
+	if cp.draft {
+		m.setPayload(ctx, job, "pr_state", PRStateDraft)
+	}
 	m.ev(ctx, job, "info", StepPR, "draft pull request opened: "+url)
 	return nil
 }
 
 // finalPR turns the checkpoint pull request into the final one (title, body, ready), or opens it
-// when no checkpoint opened one (a job resumed across the switch).
-func (m *Machine) finalPR(ctx context.Context, job Job, ws Workspace, title, body string) (string, error) {
+// when no checkpoint opened one (a job resumed across the switch). ready reports whether the pull
+// request is no longer a draft (CASE_AUTO_PR.md §3.2): only then does publish add the ready signals.
+func (m *Machine) finalPR(ctx context.Context, job Job, ws Workspace, title, body string) (url string, ready bool, err error) {
 	cp := m.cp
 	if cp == nil || cp.prURL == "" {
 		m.ev(ctx, job, "info", StepPR, "opening the pull request")
-		return m.Repo.OpenPR(ctx, ws, title, body)
+		url, err = m.Repo.OpenPR(ctx, ws, title, body)
+		return url, err == nil, err
 	}
-	if d, ok := m.Repo.(PRDrafter); ok && cp.draft {
-		m.ev(ctx, job, "info", StepPR, "marking the pull request ready for review")
-		if err := d.ReadyPR(ctx, cp.ws, cp.prURL, title, body); err != nil {
-			m.ev(ctx, job, "warn", StepPR, "the pull request could not be marked ready ("+Clip(m.Redact.Redact(err.Error()), 300)+"); it stays a draft")
-		}
+	d, ok := m.Repo.(PRDrafter)
+	if !ok || !cp.draft {
+		return cp.prURL, true, nil
 	}
-	return cp.prURL, nil
+	m.ev(ctx, job, "info", StepPR, "marking the pull request ready for review")
+	switch err := d.ReadyPR(ctx, cp.ws, cp.prURL, title, body); {
+	case err == nil:
+		return cp.prURL, true, nil
+	case errors.Is(err, ErrEditAfterReady):
+		m.ev(ctx, job, "warn", StepPR, "the pull request is ready but its title and body could not be updated ("+Clip(m.Redact.Redact(err.Error()), 300)+"); its body may still read \"Work in progress\"")
+		return cp.prURL, true, nil
+	default:
+		m.ev(ctx, job, "warn", StepPR, "the pull request could not be marked ready ("+Clip(m.Redact.Redact(err.Error()), 300)+"); it stays a draft")
+		m.setPayload(ctx, job, "pr_state", PRStateDraft)
+		return cp.prURL, false, nil
+	}
 }
 
 // commentFailure adds a failed job's reason to its checkpoint pull request (best effort).

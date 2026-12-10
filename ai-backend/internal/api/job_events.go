@@ -171,6 +171,12 @@ func (r *Router) handleJobEvents(w http.ResponseWriter, req *http.Request, jobID
 	}
 	if v, ok := p["pr_url"].(string); ok && v != "" {
 		out["pr_url"] = v
+	} else if v, ok := p["draft_pr_url"].(string); ok && v != "" {
+		// CASE_AUTO_PR.md §3.2: the checkpoint pull request while the job runs.
+		out["draft_pr_url"] = v
+	}
+	if v, ok := p["pr_state"].(string); ok && (v == caseauto.PRStateDraft || v == caseauto.PRStateReady) {
+		out["pr_state"] = v
 	}
 	if sp, _ := p["spec_path"].(string); sp != "" {
 		content, _ := p["spec_content"].(string)

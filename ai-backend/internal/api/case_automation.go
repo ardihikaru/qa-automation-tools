@@ -1087,14 +1087,57 @@ func (p *poolRepo) ReadyPR(ctx context.Context, ws caseauto.Workspace, prURL, ti
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
 		return err
 	}
-	return p.r.repoPool.ReadyPR(ctx, ws.Dir, prURL, title, body)
+	return prHostErr(p.r.repoPool.ReadyPR(ctx, ws.Dir, prURL, title, body))
 }
 
 func (p *poolRepo) CommentPR(ctx context.Context, ws caseauto.Workspace, prURL, body string) error {
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
 		return err
 	}
-	return p.r.repoPool.CommentPR(ctx, ws.Dir, prURL, body)
+	return prHostErr(p.r.repoPool.CommentPR(ctx, ws.Dir, prURL, body))
+}
+
+// LabelPR, UnlabelPR and DraftPR implement caseauto.PRLabeler (CASE_AUTO_PR.md §3.2).
+func (p *poolRepo) LabelPR(ctx context.Context, ws caseauto.Workspace, prURL, label string) error {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return err
+	}
+	if err := p.r.repoPool.EnsureLabel(ctx, ws.Dir, prURL, label); err != nil {
+		return prHostErr(err)
+	}
+	return prHostErr(p.r.repoPool.LabelPR(ctx, ws.Dir, prURL, label))
+}
+
+func (p *poolRepo) UnlabelPR(ctx context.Context, ws caseauto.Workspace, prURL, label string) error {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return err
+	}
+	// gh refuses to remove a label the repository does not have yet.
+	if err := p.r.repoPool.EnsureLabel(ctx, ws.Dir, prURL, label); err != nil {
+		return prHostErr(err)
+	}
+	return prHostErr(p.r.repoPool.UnlabelPR(ctx, ws.Dir, prURL, label))
+}
+
+func (p *poolRepo) DraftPR(ctx context.Context, ws caseauto.Workspace, prURL, title string) error {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
+		return err
+	}
+	return prHostErr(p.r.repoPool.DraftPR(ctx, ws.Dir, prURL, title))
+}
+
+// prHostErr maps the repo pool's pull request errors to caseauto's: a ready pull request whose
+// edit failed, and a git host without the operation (GitLab).
+func prHostErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, repopool.ErrEditAfterReady):
+		return fmt.Errorf("%w: %v", caseauto.ErrEditAfterReady, err)
+	case errors.Is(err, repopool.ErrNotGitHub):
+		return fmt.Errorf("%w: %v", caseauto.ErrPRNotSupported, err)
+	}
+	return err
 }
 
 // BranchAddedFiles implements caseauto.BranchFiler: the files the job's branch adds over the
