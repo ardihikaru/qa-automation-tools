@@ -19,7 +19,9 @@ import (
 // directories (the read protocol reads the disk); everything else is in memory.
 
 const (
-	v2App      = "sutfe"
+	v2App = "sutfe"
+	// v2SpecPath sits in the app folder: the web projects only run tests/web/<app>/.
+	v2SpecPath = "tests/web/" + v2App + "/TC-PATREG-020.spec.ts"
 	mPO        = "src/web/sutfe/registration.page.ts"
 	v2LoginPO  = "src/web/sutfe/login.page.ts"
 	v2Epic     = "docs/test-catalog/patreg.md"
@@ -46,13 +48,13 @@ const (
 
 func autoFiles() map[string]string {
 	return map[string]string{
-		ManifestPath:                             v2Manifest,
-		"AGENTS.md":                              "# Guide\n## 1. Intro\nintro\n## 2b. Page objects\nPO-RULES-MARKER\n## 5. Specs\nSPEC-RULES-MARKER\n",
-		".claude/agents/e2e.md":                  "E2E-ENGINEER-PROMPT\n",
-		"src/fixtures/web.fixtures.ts":           "export const test = base.extend<{ cleanup: Cleanup }>({\n  cleanup: async ({}, use) => { await use(new Cleanup()); },\n});\n",
-		"tests/web/patreg/TC-PATREG-001.spec.ts": "import { test } from '@playwright/test';\ntest('TC-PATREG-001 a', async () => {});\n",
-		v2LoginPO:                                "import { Page } from '@playwright/test';\nexport class LoginPage {\n  readonly path = '/login';\n  constructor(private readonly page: Page) {}\n}\n",
-		v2Epic:                                   "| ☐ | TC-PATREG-020 | planned |\n",
+		ManifestPath:                            v2Manifest,
+		"AGENTS.md":                             "# Guide\n## 1. Intro\nintro\n## 2b. Page objects\nPO-RULES-MARKER\n## 5. Specs\nSPEC-RULES-MARKER\n",
+		".claude/agents/e2e.md":                 "E2E-ENGINEER-PROMPT\n",
+		"src/fixtures/web.fixtures.ts":          "export const test = base.extend<{ cleanup: Cleanup }>({\n  cleanup: async ({}, use) => { await use(new Cleanup()); },\n});\n",
+		"tests/web/sutfe/TC-PATREG-001.spec.ts": "import { test } from '@playwright/test';\ntest('TC-PATREG-001 a', async () => {});\n",
+		v2LoginPO:                               "import { Page } from '@playwright/test';\nexport class LoginPage {\n  readonly path = '/login';\n  constructor(private readonly page: Page) {}\n}\n",
+		v2Epic:                                  "| ☐ | TC-PATREG-020 | planned |\n",
 	}
 }
 
@@ -380,7 +382,7 @@ func webHappyReplies() []string {
 		"Let me read the page first.\nNEED: frontend:src/pages/Registration.tsx\n",
 		sliceReply(StatusReadyForReview, map[string]string{mPO: goodPO}),
 		reviewReply(StatusApproved, 0),
-		reply(specPath, goodWebSpec()),
+		reply(v2SpecPath, goodWebSpec()),
 	}
 }
 
@@ -406,7 +408,7 @@ func TestV2WebHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
 	}
-	if out.PRURL != "https://github.com/o/r/pull/9" || out.SpecPath != specPath {
+	if out.PRURL != "https://github.com/o/r/pull/9" || out.SpecPath != v2SpecPath {
 		t.Fatalf("%+v", out)
 	}
 	// Steps in order.
@@ -478,7 +480,7 @@ func TestV2WebHappyPath(t *testing.T) {
 	if c := r.ex.checks[0]; strings.Join(c.checks, ",") != "typecheck" || len(c.files) != 0 {
 		t.Fatalf("baseline %+v", c)
 	}
-	if len(r.ex.reqs) != 1 || r.ex.reqs[0].RepeatEach != 3 || r.ex.reqs[0].SpecPath != specPath {
+	if len(r.ex.reqs) != 1 || r.ex.reqs[0].RepeatEach != 3 || r.ex.reqs[0].SpecPath != v2SpecPath {
 		t.Fatalf("runs %+v", r.ex.reqs)
 	}
 	var catCheck bool
@@ -491,7 +493,7 @@ func TestV2WebHappyPath(t *testing.T) {
 		t.Errorf("no catalog check: %+v", r.ex.checks)
 	}
 	// Commit: exactly the files and the epic file; PR body evidence; no auto-merge.
-	if len(r.repo.commits) != 1 || strings.Join(r.repo.commits[0], ",") != mPO+","+specPath+","+v2Epic {
+	if len(r.repo.commits) != 1 || strings.Join(r.repo.commits[0], ",") != mPO+","+v2SpecPath+","+v2Epic {
 		t.Fatalf("commits %v", r.repo.commits)
 	}
 	body := r.repo.prBodies[0]
@@ -505,7 +507,7 @@ func TestV2WebHappyPath(t *testing.T) {
 		t.Errorf("payload %+v", kv)
 	}
 	files := kv["files"].([]JobFile)
-	if len(files) != 2 || files[0] != (JobFile{mPO, RoleSlice}) || files[1] != (JobFile{specPath, RoleSpec}) {
+	if len(files) != 2 || files[0] != (JobFile{mPO, RoleSlice}) || files[1] != (JobFile{v2SpecPath, RoleSpec}) {
 		t.Errorf("files %+v", files)
 	}
 	card := kv["approval_card"].(ApprovalCard)
@@ -530,9 +532,9 @@ func TestV2WebHappyPath(t *testing.T) {
 }
 
 func TestV2AuditOnlyAndAPIPath(t *testing.T) {
-	r := newV2Rig(t, []string{sliceReply(StatusReadyForReview, nil), reviewReply(StatusApproved, 0), reply(specPath, goodWebSpec())}, []RunResult{passedN(3)})
+	r := newV2Rig(t, []string{sliceReply(StatusReadyForReview, nil), reviewReply(StatusApproved, 0), reply(v2SpecPath, goodWebSpec())}, []RunResult{passedN(3)})
 	// The spec uses the existing login page object only.
-	r.llm.replies[2] = reply(specPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
+	r.llm.replies[2] = reply(v2SpecPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
 		"test('"+code+" a', async ({ page }) => {\n  new LoginPage(page);\n});\n")
 	if _, err := r.m.Run(context.Background(), v2Job()); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
@@ -563,7 +565,7 @@ func TestV2ChangesRequiredTwiceThenPass(t *testing.T) {
 		reviewReply(StatusChangesRequired, 2),
 		sliceReply(StatusReadyForReview, map[string]string{mPO: goodPO}),
 		reviewReply(StatusApproved, 0),
-		reply(specPath, goodWebSpec()),
+		reply(v2SpecPath, goodWebSpec()),
 	}, []RunResult{passedN(3)})
 	if _, err := r.m.Run(context.Background(), v2Job()); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
@@ -635,7 +637,7 @@ func TestV2NeedsPageObject(t *testing.T) {
 
 	// Twice, then the spec.
 	replies := append(append(append([]string{}, base...), round...), round...)
-	replies = append(replies, reply(specPath, goodWebSpec()))
+	replies = append(replies, reply(v2SpecPath, goodWebSpec()))
 	r := newV2Rig(t, replies, []RunResult{passedN(3)})
 	if _, err := r.m.Run(context.Background(), v2Job()); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
@@ -665,8 +667,8 @@ func TestV2CheckRouting(t *testing.T) {
 		sliceReply(StatusReadyForReview, map[string]string{mPO: goodPO}),
 		sliceReply(StatusReadyForReview, map[string]string{mPO: goodPO}),
 		reviewReply(StatusApproved, 0),
-		reply(specPath, goodWebSpec()),
-		reply(specPath, goodWebSpec()),
+		reply(v2SpecPath, goodWebSpec()),
+		reply(v2SpecPath, goodWebSpec()),
 	}, []RunResult{passedN(3)})
 	r.ex.check = func(n int, checks, files []string) CheckResult {
 		out := CheckResult{}
@@ -686,7 +688,7 @@ func TestV2CheckRouting(t *testing.T) {
 				}
 			}
 			if c == "lint" && n == 4 {
-				o.OK, o.Errors = false, []string{specPath + "(2): no-unused-vars 'x' is unused"}
+				o.OK, o.Errors = false, []string{v2SpecPath + "(2): no-unused-vars 'x' is unused"}
 			}
 			out.Checks = append(out.Checks, o)
 		}
@@ -721,12 +723,12 @@ func TestV2LintBaselineOfModifiedFile(t *testing.T) {
 		"HANDOFF:\n```json\n" + `{"status":"READY_FOR_REVIEW","app":"sutfe","route":"/login","frontend_sources":[],"changed":["` + v2LoginPO + `"],"coverage":[],"assumptions":[],"blocked_reason":""}` + "\n```\n" +
 			"FILE: " + v2LoginPO + "\n```ts\n" + po + "```\n",
 		reviewReply(StatusApproved, 0),
-		reply(specPath, goodWebSpec()),
+		reply(v2SpecPath, goodWebSpec()),
 	}, []RunResult{passedN(3)})
 	// HANDOFF before FILE is still one valid reply? Put the file first to be safe.
 	r.llm.replies[0] = "FILE: " + v2LoginPO + "\n```ts\n" + po + "```\n" +
 		"HANDOFF:\n```json\n" + `{"status":"READY_FOR_REVIEW","app":"sutfe","route":"/login","frontend_sources":[],"changed":["` + v2LoginPO + `"],"coverage":[],"assumptions":[],"blocked_reason":""}` + "\n```\n"
-	r.llm.replies[2] = reply(specPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
+	r.llm.replies[2] = reply(v2SpecPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
 		"test('"+code+" a', async ({ page }) => {\n  await new LoginPage(page).open();\n});\n")
 	if _, err := r.m.Run(context.Background(), v2Job()); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
@@ -752,8 +754,8 @@ func TestV2RefusedRepliesAndSliceFixes(t *testing.T) {
 		t.Errorf("a refused file reached the disk: %v", r.repo.writes)
 	}
 	// A spec reply that rewrites another role's file is refused; 4 refusals end the round.
-	sp := reply(specPath, goodWebSpec()) // fine
-	badSpec := "FILE: " + specPath + "\n```ts\n" + goodWebSpec() + "```\nFILE: " + v2LoginPO + "\n```ts\nexport class X {}\n```\n"
+	sp := reply(v2SpecPath, goodWebSpec()) // fine
+	badSpec := "FILE: " + v2SpecPath + "\n```ts\n" + goodWebSpec() + "```\nFILE: " + v2LoginPO + "\n```ts\nexport class X {}\n```\n"
 	r = newV2Rig(t, []string{sliceReply(StatusReadyForReview, nil), reviewReply(StatusApproved, 0), badSpec, badSpec, badSpec, badSpec, sp}, []RunResult{passedN(3)})
 	_, err := r.m.Run(context.Background(), v2Job())
 	if err == nil || !strings.HasPrefix(err.Error(), "the spec still fails after 3 repairs: invalid reply: ") {
@@ -762,7 +764,7 @@ func TestV2RefusedRepliesAndSliceFixes(t *testing.T) {
 }
 
 func TestV2RunRepeatAndEnvFailure(t *testing.T) {
-	r := newV2Rig(t, append(webHappyReplies(), reply(specPath, goodWebSpec())), []RunResult{flaky(), passedN(3)})
+	r := newV2Rig(t, append(webHappyReplies(), reply(v2SpecPath, goodWebSpec())), []RunResult{flaky(), passedN(3)})
 	if _, err := r.m.Run(context.Background(), v2Job()); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
 	}
@@ -802,7 +804,7 @@ func TestV2CatalogRefusal(t *testing.T) {
 }
 
 func TestV2ChangeRoundRerunsCatalog(t *testing.T) {
-	replies := append(webHappyReplies(), reply(specPath, strings.Replace(goodWebSpec(), "check-in writes", "check-in stores", 1)))
+	replies := append(webHappyReplies(), reply(v2SpecPath, strings.Replace(goodWebSpec(), "check-in writes", "check-in stores", 1)))
 	r := newV2Rig(t, replies, []RunResult{passedN(3)})
 	r.ap.onGet = func(a *fakeApprovals, ext string, n int) {
 		if n != 2 {
@@ -838,13 +840,13 @@ func resumeJob(files []JobFile) Job {
 
 func TestV2ResumeWithFiles(t *testing.T) {
 	r := newV2Rig(t, nil, nil)
-	writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, specPath: goodWebSpec()})
-	job := resumeJob([]JobFile{{mPO, RoleSlice}, {specPath, RoleSpec}})
+	writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, v2SpecPath: goodWebSpec()})
+	job := resumeJob([]JobFile{{mPO, RoleSlice}, {v2SpecPath, RoleSpec}})
 	out, err := r.m.Resume(context.Background(), job)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
 	}
-	if out.PRURL == "" || len(r.repo.commits) != 1 || strings.Join(r.repo.commits[0], ",") != mPO+","+specPath+","+v2Epic {
+	if out.PRURL == "" || len(r.repo.commits) != 1 || strings.Join(r.repo.commits[0], ",") != mPO+","+v2SpecPath+","+v2Epic {
 		t.Fatalf("%+v %v", out, r.repo.commits)
 	}
 	sort.Strings(r.repo.roCalls)
@@ -860,12 +862,12 @@ func TestV2ResumeWithFiles(t *testing.T) {
 
 	// A spec-role entry naming a file that existed at prepare, or a file that is gone, refuses.
 	for name, files := range map[string][]JobFile{
-		"spec modifies an existing file": {{v2LoginPO, RoleSpec}, {specPath, RoleSpec}},
-		"file gone":                      {{mPO, RoleSlice}, {"tests/web/patreg/gone.ts", RoleSpec}, {specPath, RoleSpec}},
+		"spec modifies an existing file": {{v2LoginPO, RoleSpec}, {v2SpecPath, RoleSpec}},
+		"file gone":                      {{mPO, RoleSlice}, {"tests/web/sutfe/gone.ts", RoleSpec}, {v2SpecPath, RoleSpec}},
 		"protected":                      {{"playwright.config.ts", RoleSpec}},
 	} {
 		r := newV2Rig(t, nil, nil)
-		writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, specPath: goodWebSpec(), "playwright.config.ts": "x"})
+		writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, v2SpecPath: goodWebSpec(), "playwright.config.ts": "x"})
 		_, err := r.m.Resume(context.Background(), resumeJob(files))
 		if err == nil || !strings.HasPrefix(err.Error(), "cannot resume: ") {
 			t.Errorf("%s: %v", name, err)
@@ -1018,8 +1020,8 @@ func TestV2ReviewerGetsHandoffPageObjects(t *testing.T) {
 	slice := strings.Replace(sliceReply(StatusReadyForReview, nil), `"coverage":[]`,
 		`"coverage":[{"case":"`+code+`","interaction":"open","page_object":"OrderPage.goto","available":true},`+
 			`{"case":"`+code+`","interaction":"list","page_object":"automation:src/web/sutfe/list.page.ts","available":true}]`, 1)
-	r := newV2Rig(t, []string{slice, reviewReply(StatusApproved, 0), reply(specPath, goodWebSpec())}, []RunResult{passedN(3)})
-	r.llm.replies[2] = reply(specPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
+	r := newV2Rig(t, []string{slice, reviewReply(StatusApproved, 0), reply(v2SpecPath, goodWebSpec())}, []RunResult{passedN(3)})
+	r.llm.replies[2] = reply(v2SpecPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
 		"test('"+code+" a', async ({ page }) => {\n  new LoginPage(page);\n});\n")
 	writeTree(t, r.repo.dir, map[string]string{
 		"src/web/sutfe/order.page.ts":     "export class OrderPage {}\n",
@@ -1064,9 +1066,9 @@ func TestV2SliceDeletesDuplicatePageObject(t *testing.T) {
 		sliceDeleteReply(used), // refused: imported
 		sliceDeleteReply(dup),
 		reviewReply(StatusApproved, 0),
-		reply(specPath, goodWebSpec()),
+		reply(v2SpecPath, goodWebSpec()),
 	}, []RunResult{passedN(3)})
-	r.llm.replies[5] = reply(specPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
+	r.llm.replies[5] = reply(v2SpecPath, "import { test } from '@playwright/test';\nimport { LoginPage } from '../../../src/web/sutfe/login.page';\n"+
 		"test('"+code+" a', async ({ page }) => {\n  new LoginPage(page);\n});\n")
 	extra := map[string]string{
 		dup:                          "export class DupPage {}\n",

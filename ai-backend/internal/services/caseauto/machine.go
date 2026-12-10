@@ -481,7 +481,7 @@ func render(f GeneratedFile) string {
 const systemRules = `You write ONE Playwright test file (TypeScript, @playwright/test) that automates a single manual test case of SUT, a hospital information system.
 Rules:
 - Reply with exactly one line "FILE: <path>" followed by exactly one fenced code block holding the whole file. No other code blocks.
-- <path> must be tests/web/<module>/<CASE_CODE>.spec.ts (browser UI) or tests/api/rest/<module>/<CASE_CODE>.spec.ts (REST), <module> lower case.
+- <path> must be tests/web/<app>/<CASE_CODE>.spec.ts (browser UI; <app> is one of the WEB APP FOLDERS below, never a feature or menu name) or tests/api/rest/<module>/<CASE_CODE>.spec.ts (REST), <module> lower case.
 - Every test(...) title must start with the case code, followed by a space and a short description. No test.only/skip/fixme.
 - Follow the repo guide and copy the helper imports, fixtures and style of the example specs. Do not invent helpers that the examples do not show.
 - Never hard-code URLs, hosts or credentials: use what the examples use (config, fixtures, process.env.NAME for a single named variable). Never print, log or iterate process.env.
@@ -547,7 +547,7 @@ func (m *Machine) initialConvo(ctx context.Context, r *run) error {
 		return m.fail(ctx, job, StepGenerate, "could not list the repo's specs: %v", err)
 	}
 	var examples []string
-	r.opts = ValidateOptions{Code: job.Case.Code, AllowedHosts: job.AllowedHosts, AllowedImports: map[string]bool{}, Kind: job.Kind}
+	r.opts = ValidateOptions{Code: job.Case.Code, AllowedHosts: job.AllowedHosts, AllowedImports: map[string]bool{}, Kind: job.Kind, WebApps: WebAppsFromSpecs(specs)}
 	var current string // an update: the existing spec, as the default branch holds it
 	if job.UpdateNote != "" {
 		if !UpdatePathOK(job.Case.Code, job.SpecPath) {
@@ -589,6 +589,9 @@ func (m *Machine) initialConvo(ctx context.Context, r *run) error {
 	c := job.Case
 	var sb strings.Builder
 	sb.WriteString(systemRules)
+	if len(r.opts.WebApps) > 0 {
+		fmt.Fprintf(&sb, "\nWEB APP FOLDERS (Playwright runs web specs only in tests/web/<one of these>/): %s\n", strings.Join(r.opts.WebApps, ", "))
+	}
 	fmt.Fprintf(&sb, "\n\nCASE_CODE: %s\nSCENARIO:\n%s\n", c.Code, Clip(c.Scenario, 4000))
 	if c.StoryCode != "" || c.StoryText != "" {
 		fmt.Fprintf(&sb, "USER STORY %s: %s\n", c.StoryCode, Clip(c.StoryText, 1500))

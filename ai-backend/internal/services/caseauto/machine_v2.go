@@ -1105,7 +1105,7 @@ func (v *v2) filePaths() []string {
 
 func (v *v2) specPath() string {
 	for _, f := range v.files {
-		if f.Role == RoleSpec && PathRe(v.code()).MatchString(f.Path) {
+		if f.Role == RoleSpec && isCaseSpec(f.Path, v.guard) {
 			return f.Path
 		}
 	}
@@ -1210,7 +1210,7 @@ func (v *v2) write(ctx context.Context, role string, files []GeneratedFile) erro
 			return v.fail(ctx, StepWrite, "could not write %s: %v", f.Path, err)
 		}
 		v.addFile(f.Path, role)
-		if role == RoleSpec && PathRe(v.code()).MatchString(f.Path) {
+		if role == RoleSpec && isCaseSpec(f.Path, v.guard) {
 			v.set(ctx, "spec_path", f.Path)
 			v.set(ctx, "spec_content", v.m.Redact.Redact(f.Content))
 			v.set(ctx, "spec_paths", []string{f.Path})
@@ -1345,14 +1345,14 @@ Scope: judge only the files the slice changed and the page objects this case use
 
 const specRulesV2 = `You are the SPEC role (SOP phase 4-5): you write ONE Playwright test file (TypeScript, @playwright/test) that automates a single manual test case of SUT, plus at most a few helpers it needs.
 Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" for a line range of a clipped file, "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" lines only) OR your result, never both:
-- Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at tests/web/<module>/<CASE_CODE>.spec.ts (browser UI) or tests/api/rest/<module>/<CASE_CODE>.spec.ts (REST), <module> lower case.
+- Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at the SPEC PATH given below (browser UI: tests/web/<APP>/<CASE_CODE>.spec.ts, the APP folder exactly, never a feature or menu name such as admin; REST: tests/api/rest/<module>/<CASE_CODE>.spec.ts, <module> lower case). Playwright runs web specs only in tests/web/<APP>/: a spec in any other folder is never found.
 - Or exactly one "HANDOFF:" line with one fenced JSON block: {"status":"NEEDS_PAGE_OBJECT","reason":"<what page object or method is missing>"} or {"status":"BLOCKED","blocked_reason":"<why a human must decide, e.g. an application defect>"}.
 Rules:
 - Every test(...) title starts with the case code, a space and a short description. No test.only/skip/fixme/fail/slow.
 - A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). REST specs call services through the client fixtures and their methods only.
 - No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins, no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
 - A test that creates data must register its removal with cleanup.add(...).
-- You may create helpers under tests/<web|api/rest>/<module>/, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
+- You may create helpers under tests/web/<APP>/ (web) or tests/api/rest/<module>/ (REST), src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
 - At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials.
 `
 
@@ -1809,7 +1809,7 @@ func (v *v2) startSpec(ctx context.Context) error {
 	sb.WriteString(specRulesV2)
 	sb.WriteString("\n" + v.specRest)
 	if v.web {
-		fmt.Fprintf(&sb, "\nAPP: %s\n", v.app)
+		fmt.Fprintf(&sb, "\nAPP: %s\nSPEC PATH: %s\n", v.app, caseSpecPathHint(GuardScope{Code: v.code(), Kind: "fullstack", App: v.app}))
 		sb.WriteString(v.pageObjectBlock(rc))
 	}
 	if err := v.open(ctx, rc, StepGenerate, sb.String()); err != nil {

@@ -100,7 +100,7 @@ func TestPoolRepoV2AdapterGuards(t *testing.T) {
 	ws := caseauto.Workspace{Dir: wt}
 	g := caseauto.GuardScope{Code: "TC-AB-001", App: "sutfe"}
 	// Allowed writes.
-	for role, rel := range map[string]string{caseauto.RoleSlice: "src/web/sutfe/a.page.ts", caseauto.RoleSpec: "tests/web/ab/TC-AB-001.spec.ts"} {
+	for role, rel := range map[string]string{caseauto.RoleSlice: "src/web/sutfe/a.page.ts", caseauto.RoleSpec: "tests/web/sutfe/TC-AB-001.spec.ts"} {
 		if err := p.WriteRoleFile(ws, role, g, rel, []byte("export {};\n")); err != nil {
 			t.Fatalf("%s %s: %v", role, rel, err)
 		}
