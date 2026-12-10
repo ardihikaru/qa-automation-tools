@@ -655,3 +655,40 @@ func TestContinueWorktree(t *testing.T) {
 		t.Fatalf("origin history %q", out)
 	}
 }
+
+// A job file deleted in the worktree is committed as a deletion once; the next checkpoint names the
+// same path again (gone from disk and index) and must not fail with "pathspec did not match".
+func TestCommitDeletedPathTwice(t *testing.T) {
+	p, _ := automationPool(t)
+	ctx := context.Background()
+	wt, err := p.AddWorktree(ctx, "auto", "qa-auto/tc-del-001", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wt, "a.ts"), []byte("a"), 0o644)
+	_ = os.WriteFile(filepath.Join(wt, "b.ts"), []byte("b"), 0o644)
+	if err := p.Commit(ctx, wt, "c1", []string{"a.ts", "b.ts"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(wt, "a.ts")); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wt, "b.ts"), []byte("b2"), 0o644)
+	if err := p.Commit(ctx, wt, "c2", []string{"a.ts", "b.ts"}); err != nil {
+		t.Fatalf("the deletion must be staged: %v", err)
+	}
+	if got := wtGit(t, wt, "show", "--name-status", "--format=", "HEAD"); !strings.Contains(got, "D\ta.ts") {
+		t.Fatalf("deletion not committed: %q", got)
+	}
+	_ = os.WriteFile(filepath.Join(wt, "b.ts"), []byte("b3"), 0o644)
+	if err := p.Commit(ctx, wt, "c3", []string{"a.ts", "b.ts"}); err != nil {
+		t.Fatalf("a path deleted earlier must be skipped: %v", err)
+	}
+	if _, err := p.DiffStat(ctx, wt, []string{"a.ts", "b.ts"}); err != nil {
+		t.Fatalf("DiffStat: %v", err)
+	}
+	// Only vanished paths: nothing is staged, and the commit reports nothing to commit.
+	if err := p.Commit(ctx, wt, "c4", []string{"a.ts"}); err == nil || !strings.Contains(err.Error(), "nothing to commit") {
+		t.Fatalf("want nothing to commit, got %v", err)
+	}
+}
