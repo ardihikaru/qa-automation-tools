@@ -323,10 +323,45 @@ func (p *Pool) DiffStat(ctx context.Context, wt string, paths []string) (string,
 		return "", err
 	}
 	sd := []string{wt}
-	if _, err := run(ctx, wt, sd, 20*time.Second, "git", append([]string{"add", "--"}, paths...)...); err != nil {
+	if err := addPaths(ctx, wt, sd, paths); err != nil {
 		return "", err
 	}
 	return run(ctx, wt, sd, 20*time.Second, "git", "diff", "--cached", "--stat")
+}
+
+// stageable drops the paths that are neither on disk nor in the index. A job file deleted in the
+// worktree is staged (as a deletion) by the first add; once that deletion is committed the path is
+// gone from both, and `git add -- <path>` would fail with "pathspec did not match any files".
+func stageable(ctx context.Context, wt string, sd, paths []string) ([]string, error) {
+	tracked := map[string]bool{}
+	if len(paths) > 0 {
+		out, err := run(ctx, wt, sd, 20*time.Second, "git", append([]string{"-c", "core.quotePath=false", "ls-files", "--"}, paths...)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range strings.Split(out, "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				tracked[l] = true
+			}
+		}
+	}
+	var keep []string
+	for _, rel := range paths {
+		if _, err := os.Lstat(filepath.Join(wt, filepath.FromSlash(rel))); err == nil || tracked[rel] {
+			keep = append(keep, rel)
+		}
+	}
+	return keep, nil
+}
+
+// addPaths stages the stageable paths; none left is not an error (nothing to stage).
+func addPaths(ctx context.Context, wt string, sd, paths []string) error {
+	keep, err := stageable(ctx, wt, sd, paths)
+	if err != nil || len(keep) == 0 {
+		return err
+	}
+	_, err = run(ctx, wt, sd, 20*time.Second, "git", append([]string{"add", "--"}, keep...)...)
+	return err
 }
 
 // Commit stages paths and commits them locally. Hooks are off and the author is fixed. On a GitLab
@@ -350,7 +385,7 @@ func (p *Pool) Commit(ctx context.Context, wt, message string, paths []string) e
 		return ErrNotGitHub
 	}
 	sd := []string{wt}
-	if _, err := run(ctx, wt, sd, 20*time.Second, "git", append([]string{"add", "--"}, paths...)...); err != nil {
+	if err := addPaths(ctx, wt, sd, paths); err != nil {
 		return err
 	}
 	if kind == originGitLab {
