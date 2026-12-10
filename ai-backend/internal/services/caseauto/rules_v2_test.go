@@ -6,7 +6,7 @@ import (
 )
 
 const v2Code = "TC-APP-001"
-const v2Spec = "tests/web/login/TC-APP-001.spec.ts"
+const v2Spec = "tests/web/app/TC-APP-001.spec.ts"
 
 func fileBlock(p, content string) string {
 	return "FILE: " + p + "\n```ts\n" + strings.TrimRight(content, "\n") + "\n```\n"
@@ -82,7 +82,7 @@ func TestParseRoleReplyReviewer(t *testing.T) {
 }
 
 func TestParseRoleReplySpec(t *testing.T) {
-	r, err := ParseRoleReply(RoleSpec, fileBlock(v2Spec, "x")+fileBlock("tests/web/login/helpers.ts", "y"), v2Code, "")
+	r, err := ParseRoleReply(RoleSpec, fileBlock(v2Spec, "x")+fileBlock("tests/web/app/helpers.ts", "y"), v2Code, "")
 	if err != nil || len(r.Files) != 2 || r.SpecFile(v2Code).Path != v2Spec {
 		t.Fatalf("%v %+v", err, r)
 	}
@@ -93,7 +93,7 @@ func TestParseRoleReplySpec(t *testing.T) {
 		}
 	}
 	bad := map[string]string{
-		"no spec":          fileBlock("tests/web/login/helpers.ts", "y"),
+		"no spec":          fileBlock("tests/web/app/helpers.ts", "y"),
 		"two specs":        fileBlock(v2Spec, "x") + fileBlock("tests/api/rest/login/TC-APP-001.spec.ts", "y"),
 		"files + handoff":  fileBlock(v2Spec, "x") + jsonBlock("HANDOFF", `{"status":"BLOCKED","blocked_reason":"x"}`),
 		"needs no reason":  jsonBlock("HANDOFF", `{"status":"NEEDS_PAGE_OBJECT"}`),
@@ -103,7 +103,7 @@ func TestParseRoleReplySpec(t *testing.T) {
 		"empty":            "nothing to say",
 		"review":           jsonBlock("REVIEW", `{"status":"APPROVED"}`),
 		"two handoffs":     jsonBlock("HANDOFF", `{"status":"BLOCKED","blocked_reason":"x"}`) + jsonBlock("HANDOFF", `{"status":"BLOCKED","blocked_reason":"x"}`),
-		"spec other case":  fileBlock("tests/web/login/TC-APP-002.spec.ts", "x"),
+		"spec other case":  fileBlock("tests/web/app/TC-APP-002.spec.ts", "x"),
 		"spec bad module":  fileBlock("tests/web/Login/TC-APP-001.spec.ts", "x"),
 		"spec wrong place": fileBlock("src/TC-APP-001.spec.ts", "x"),
 	}
@@ -118,16 +118,18 @@ func TestWriteGuardTable(t *testing.T) {
 	g := GuardScope{Code: v2Code, App: "app", Protected: []string{"src/web/app/legacy/**"}}
 	allowed := map[string][]string{
 		RoleSlice: {"src/web/app/login.page.ts", "src/web/app/app.app.ts", "src/web/app/forms/a.ts"},
-		RoleSpec: {v2Spec, "tests/web/login/helpers/data.ts", "tests/api/rest/login/client.ts", "src/data/patient.ts",
+		RoleSpec: {v2Spec, "tests/web/app/helpers/data.ts", "tests/api/rest/login/client.ts", "src/data/patient.ts",
 			"src/data/x/y.ts", "src/api/patient/patient.client.ts", "tests/api/rest/login/TC-APP-001.spec.ts"},
 	}
 	refused := map[string][]string{
-		RoleSlice: {"src/web/other/login.page.ts", "src/web/app/login.page.js", "tests/web/login/a.ts", "src/data/x.ts",
+		RoleSlice: {"src/web/other/login.page.ts", "src/web/app/login.page.js", "tests/web/app/a.ts", "src/data/x.ts",
 			"src/web/app/legacy/old.ts", "src/web/app/../other/a.ts", "/src/web/app/a.ts", "src/web/app/x.db.ts"},
-		RoleSpec: {"tests/web/login/TC-APP-002.spec.ts", "tests/web/login/other.spec.ts", "tests/web/login/x.test.ts",
+		RoleSpec: {"tests/web/app/TC-APP-002.spec.ts", "tests/web/app/other.spec.ts", "tests/web/app/x.test.ts",
 			"src/api/core/http.ts", "src/api/patient/patient.db.ts", "src/api/client.ts", "src/web/app/login.page.ts",
 			"src/fixtures/web.fixtures.ts", "config/env.ts", "playwright.config.ts", "tests/graphql/x/a.ts",
-			"tests/web/a.ts", ".qa-tool/x.ts", "docs/x.ts", "scripts/x.ts", "src/data/secretData.ts"},
+			"tests/web/a.ts", ".qa-tool/x.ts", "docs/x.ts", "scripts/x.ts", "src/data/secretData.ts",
+			// a feature folder is not an app: the web projects only run tests/web/<app>/
+			"tests/web/admin/TC-APP-001.spec.ts", "tests/web/admin/helpers.ts", "tests/web/other/TC-APP-001.spec.ts"},
 		RoleReviewer: {"src/web/app/login.page.ts"},
 	}
 	for role, ps := range allowed {
@@ -160,8 +162,15 @@ func TestWriteGuardTable(t *testing.T) {
 	if err := WriteGuard(RoleSlice, "src/web/app/a.ts", 10, g); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGuard(RoleSpec, "tests/web/login/a.ts", 10, g); err != nil {
+	if err := WriteGuard(RoleSpec, "tests/web/app/a.ts", 10, g); err != nil {
 		t.Fatal(err)
+	}
+	// A case spec outside the app folder names the path that would run.
+	if err := WriteGuard(RoleSpec, "tests/web/admin/TC-APP-001.spec.ts", 10, g); err == nil || !strings.Contains(err.Error(), "tests/web/app/TC-APP-001.spec.ts") {
+		t.Errorf("spec in a feature folder: %v", err)
+	}
+	if isCaseSpec("tests/web/admin/TC-APP-001.spec.ts", g) || !isCaseSpec(v2Spec, g) {
+		t.Error("isCaseSpec must accept only the app folder")
 	}
 	if !strings.Contains(WriteGuard(RoleSpec, "package.json", 10, g).Error(), "protected: package.json") {
 		t.Error("protected refusal text")
@@ -227,7 +236,7 @@ func TestCheckReplyWriteRules(t *testing.T) {
 		t.Fatalf("spec new file: %v", err)
 	}
 	// Modify an existing page object: needs servedFull.
-	orig := map[string]string{"src/web/app/login.page.ts": v2PO, "src/web/app/huge.page.ts": strings.Repeat("// x\n", 5000), "tests/web/login/helpers.ts": "export const a = 1;\n"}
+	orig := map[string]string{"src/web/app/login.page.ts": v2PO, "src/web/app/huge.page.ts": strings.Repeat("// x\n", 5000), "tests/web/app/helpers.ts": "export const a = 1;\n"}
 	mod := strings.Replace(v2PO, "'Save'", "'Save draft'", 1)
 	wc := v2WC(RoleSlice, orig)
 	if err := CheckReply([]GeneratedFile{{Path: "src/web/app/login.page.ts", Content: mod}}, wc); err == nil || !strings.Contains(err.Error(), "NEED it") {
@@ -244,12 +253,12 @@ func TestCheckReplyWriteRules(t *testing.T) {
 	}
 	// The spec role modifies only files this job created.
 	sw := v2WC(RoleSpec, orig)
-	sw.ServedFull["tests/web/login/helpers.ts"] = true
-	if err := CheckReply([]GeneratedFile{{Path: "tests/web/login/helpers.ts", Content: "export const a = 2;\n"}}, sw); err == nil || !strings.Contains(err.Error(), "only modify files this job created") {
+	sw.ServedFull["tests/web/app/helpers.ts"] = true
+	if err := CheckReply([]GeneratedFile{{Path: "tests/web/app/helpers.ts", Content: "export const a = 2;\n"}}, sw); err == nil || !strings.Contains(err.Error(), "only modify files this job created") {
 		t.Fatalf("spec modify of existing: %v", err)
 	}
-	sw.Created["tests/web/login/helpers.ts"] = true
-	if err := CheckReply([]GeneratedFile{{Path: "tests/web/login/helpers.ts", Content: "export const a = 2;\n"}}, sw); err != nil {
+	sw.Created["tests/web/app/helpers.ts"] = true
+	if err := CheckReply([]GeneratedFile{{Path: "tests/web/app/helpers.ts", Content: "export const a = 2;\n"}}, sw); err != nil {
 		t.Fatalf("spec modify of own file: %v", err)
 	}
 	// Reply limits: ≤ 6 files, ≤ 60 KiB total, ≤ 20 KiB each, UTF-8, .ts.

@@ -67,14 +67,14 @@ func TestV2ReuseOpenPRRewritesEarlierSpec(t *testing.T) {
 	r := newV2Rig(t, webHappyReplies(), []RunResult{passedN(3)})
 	r.m.AutoPR = true
 	r.ap.onGet = nil
-	abs := filepath.Join(r.repo.dir, filepath.FromSlash(specPath))
+	abs := filepath.Join(r.repo.dir, filepath.FromSlash(v2SpecPath))
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(abs, []byte(goodWebSpec()+"// earlier job\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r.m.Repo = &branchRepoV2{fakeRepoV2: r.repo, added: []string{specPath}}
+	r.m.Repo = &branchRepoV2{fakeRepoV2: r.repo, added: []string{v2SpecPath}}
 	job := v2Job()
 	job.ReusePRURL = reusedPR
 	out, err := r.m.Run(context.Background(), job)

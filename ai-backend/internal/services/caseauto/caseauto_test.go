@@ -838,3 +838,22 @@ func TestUpdateWithoutTheSpecFails(t *testing.T) {
 		}
 	}
 }
+
+// A web spec outside the repo's app folders is never run by Playwright ("No tests found").
+func TestValidateWebAppFolder(t *testing.T) {
+	apps := WebAppsFromSpecs([]string{"tests/web/his-frontend/a/TC-X-001.spec.ts", "tests/web/apem-frontend/TC-X-002.spec.ts",
+		"tests/web/his-frontend/TC-X-003.spec.ts", "tests/api/rest/m/TC-X-004.spec.ts", "tests/web/TC-X-005.spec.ts"})
+	if strings.Join(apps, ",") != "apem-frontend,his-frontend" {
+		t.Fatalf("apps %v", apps)
+	}
+	o := ValidateOptions{Code: "TC-PATREG-020", WebApps: apps}
+	if err := Validate(GeneratedFile{Path: "tests/web/admin/TC-PATREG-020.spec.ts", Content: goodSpec("")}, o); err == nil || !strings.Contains(err.Error(), "app folder") {
+		t.Errorf("feature folder: %v", err)
+	}
+	if err := Validate(GeneratedFile{Path: "tests/web/his-frontend/TC-PATREG-020.spec.ts", Content: goodSpec("")}, o); err != nil {
+		t.Errorf("app folder: %v", err)
+	}
+	if err := Validate(GeneratedFile{Path: "tests/api/rest/admin/TC-PATREG-020.spec.ts", Content: goodSpec("")}, o); err != nil {
+		t.Errorf("api module folder: %v", err)
+	}
+}

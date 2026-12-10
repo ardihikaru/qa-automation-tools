@@ -178,10 +178,13 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 		if isCaseSpec(rel, g) {
 			return nil
 		}
+		if CaseCodeRe.MatchString(g.Code) && PathRe(g.Code).MatchString(rel) {
+			return fmt.Errorf("%s: the case spec must be at %s: Playwright runs web specs only in tests/web/<app>/, so a spec anywhere else is never found", rel, caseSpecPathHint(g))
+		}
 		switch {
 		case strings.HasPrefix(rel, "tests/"):
-			if !specFolderOK(rel, g.Kind) {
-				return fmt.Errorf("%s: helpers go under tests/%s/<module>/", rel, kindFolder(g.Kind))
+			if !specFolderOK(rel, g) {
+				return fmt.Errorf("%s: helpers go under %s", rel, helperFolderHint(g))
 			}
 			if strings.HasSuffix(rel, ".spec.ts") || strings.HasSuffix(rel, ".test.ts") {
 				return fmt.Errorf("%s: the only spec this job may write is the case's own", rel)
@@ -203,26 +206,63 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 }
 
 func isCaseSpec(rel string, g GuardScope) bool {
-	return CaseCodeRe.MatchString(g.Code) && PathRe(g.Code).MatchString(rel) && specFolderOK(rel, g.Kind)
+	return CaseCodeRe.MatchString(g.Code) && PathRe(g.Code).MatchString(rel) && specFolderOK(rel, g)
 }
 
-// specFolderOK applies the module folder rule: tests/web/<module>/ or tests/api/rest/<module>/,
-// narrowed by the GAOS kind like v1's Validate.
+// specFolderOK applies the folder rule: tests/web/<app>/ or tests/api/rest/<module>/, narrowed by
+// the GAOS kind like v1's Validate. The automation repo's web projects run tests/web/<app>/ only
+// (one project per app), so when the case's app is known a web path must sit in that app's
+// folder: tests/web/admin/ (a feature name, not an app) would make Playwright find no test.
 var (
 	webModuleRe = regexp.MustCompile(`^tests/web/[a-z0-9][a-z0-9_-]{0,40}/`)
 	apiModuleRe = regexp.MustCompile(`^tests/api/rest/[a-z0-9][a-z0-9_-]{0,40}/`)
 )
 
-func specFolderOK(rel, kind string) bool {
+func specFolderOK(rel string, g GuardScope) bool {
 	web := webModuleRe.MatchString(rel)
+	if web && g.App != "" {
+		web = strings.HasPrefix(rel, "tests/web/"+g.App+"/")
+	}
 	api := apiModuleRe.MatchString(rel)
-	switch kind {
+	switch g.Kind {
 	case "be":
 		return api
 	case "fullstack":
 		return web
 	}
 	return web || api
+}
+
+// caseSpecPathHint is the case spec path the guard accepts, for error messages and prompts.
+func caseSpecPathHint(g GuardScope) string {
+	web := "tests/web/" + webAppOrPlaceholder(g.App) + "/" + g.Code + ".spec.ts"
+	api := "tests/api/rest/<module>/" + g.Code + ".spec.ts"
+	switch g.Kind {
+	case "be":
+		return api
+	case "fullstack":
+		return web
+	}
+	return web + " or " + api
+}
+
+// helperFolderHint names the folders a spec helper may go in.
+func helperFolderHint(g GuardScope) string {
+	web := "tests/web/" + webAppOrPlaceholder(g.App) + "/"
+	switch g.Kind {
+	case "be":
+		return "tests/api/rest/<module>/"
+	case "fullstack":
+		return web
+	}
+	return web + " or tests/api/rest/<module>/"
+}
+
+func webAppOrPlaceholder(app string) string {
+	if app == "" {
+		return "<app>"
+	}
+	return app
 }
 
 func kindFolder(kind string) string {
@@ -489,7 +529,7 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 				}
 			}
 			if n != 1 {
-				return nil, fmt.Errorf("exactly one file must be the case's spec tests/%s/<module>/%s.spec.ts (found %d)", kindFolder(kind), code, n)
+				return nil, fmt.Errorf("exactly one file must be the case's spec tests/%s/<app or module>/%s.spec.ts (found %d)", kindFolder(kind), code, n)
 			}
 		default:
 			return nil, errors.New("the spec role answers with FILE: blocks (one of them the case's spec) or with exactly one HANDOFF: block, not both")

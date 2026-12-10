@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -82,6 +83,45 @@ type ValidateOptions struct {
 	// UpdatePath is set on an update: the file must be returned at exactly this existing path
 	// (which may be any runnable spec folder, e.g. tests/api/graphql/), instead of PathRe's.
 	UpdatePath string
+	// WebApps are the app folders under tests/web/ (his-frontend, apem-frontend, ...): the
+	// automation repo's Playwright web projects only run tests/web/<app>/, so a web spec in any
+	// other folder (a feature name such as tests/web/admin/) is never found. Empty = not checked.
+	WebApps []string
+}
+
+// WebAppsFromSpecs returns the sorted app folders tests/web/<app>/ that hold the repo's specs.
+func WebAppsFromSpecs(specs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range specs {
+		rest, ok := strings.CutPrefix(s, "tests/web/")
+		if !ok {
+			continue
+		}
+		app, _, ok := strings.Cut(rest, "/")
+		if !ok || !webFolderRe.MatchString(app) || seen[app] {
+			continue
+		}
+		seen[app] = true
+		out = append(out, app)
+	}
+	sort.Strings(out)
+	return out
+}
+
+var webFolderRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,40}$`)
+
+// webAppOK reports whether a tests/web/ path sits directly in one of apps ("" apps: any folder).
+func webAppOK(p string, apps []string) bool {
+	if len(apps) == 0 || !strings.HasPrefix(p, "tests/web/") {
+		return true
+	}
+	for _, a := range apps {
+		if strings.HasPrefix(p, "tests/web/"+a+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdatePathOK reports whether p may be rewritten by an update of code: a clean, relative path
@@ -163,7 +203,9 @@ func Validate(f GeneratedFile, o ValidateOptions) error {
 	case o.Kind == "be" && !strings.HasPrefix(f.Path, "tests/api/rest/"):
 		return fmt.Errorf("this repository is backend only: the path must be tests/api/rest/<module>/%s.spec.ts", o.Code)
 	case o.Kind == "fullstack" && !strings.HasPrefix(f.Path, "tests/web/"):
-		return fmt.Errorf("this case is a browser case: the path must be tests/web/<module>/%s.spec.ts", o.Code)
+		return fmt.Errorf("this case is a browser case: the path must be tests/web/<app>/%s.spec.ts", o.Code)
+	case !webAppOK(f.Path, o.WebApps):
+		return fmt.Errorf("a web spec must be in an app folder, tests/web/<app>/%s.spec.ts with <app> one of %s; %s is not an app, so Playwright would find no test there", o.Code, strings.Join(o.WebApps, ", "), Clip(f.Path, 120))
 	}
 	c := f.Content
 	if strings.TrimSpace(c) == "" {
