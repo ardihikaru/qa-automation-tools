@@ -540,10 +540,66 @@ func (p *Pool) ReadyPR(ctx context.Context, wt, prURL, title, body string) error
 	if t := strings.TrimSpace(title); t == "" || len(t) > 250 || strings.HasPrefix(t, "-") {
 		return inputErr("invalid PR title")
 	}
-	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--title", title, "--body", body); err != nil {
+	// CASE_AUTO_PR.md §3.2: ready first, then the title and body, so a failure never leaves a
+	// ready-looking title on a draft. `gh pr ready` exits 0 on a pull request that is ready already.
+	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "ready", prURL); err != nil {
 		return err
 	}
-	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "ready", prURL)
+	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--title", title, "--body", body); err != nil {
+		return fmt.Errorf("%w: %v", ErrEditAfterReady, err)
+	}
+	return nil
+}
+
+// ErrEditAfterReady: ReadyPR marked the pull request ready, then could not set its title and body.
+var ErrEditAfterReady = errors.New("the pull request is ready but its title and body were not updated")
+
+// ReadyLabelColor and ReadyLabelDescription describe the label LabelPR creates (CASE_AUTO_PR.md §3.2).
+const (
+	ReadyLabelColor       = "0E8A16"
+	ReadyLabelDescription = "QA tool: test case automated, PR ready"
+)
+
+// EnsureLabel creates label in the pull request's repository when it is missing (`gh label create
+// --force`, idempotent and safe when two jobs race; gh's output is not parsed). Add it with LabelPR.
+// GitHub only. WRITE-CLASS: repoWriteAllowed(RepoOpOpenPR).
+func (p *Pool) EnsureLabel(ctx context.Context, wt, prURL, label string) error {
+	if err := p.prTarget(wt, prURL); err != nil {
+		return err
+	}
+	if !labelRe.MatchString(label) {
+		return inputErr("invalid label")
+	}
+	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "label", "create", label, "--color", ReadyLabelColor, "--description", ReadyLabelDescription, "--force")
+	return err
+}
+
+// UnlabelPR removes label from the pull request. GitHub only. WRITE-CLASS: repoWriteAllowed(RepoOpOpenPR).
+func (p *Pool) UnlabelPR(ctx context.Context, wt, prURL, label string) error {
+	if err := p.prTarget(wt, prURL); err != nil {
+		return err
+	}
+	if !labelRe.MatchString(label) {
+		return inputErr("invalid label")
+	}
+	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--remove-label", label)
+	return err
+}
+
+// DraftPR turns a pull request back into a draft (`gh pr ready --undo`) and sets its title: a job
+// that continues an earlier job's pull request clears that job's ready signal (CASE_AUTO_PR.md §3.2).
+// GitHub only. WRITE-CLASS: repoWriteAllowed(RepoOpOpenPR).
+func (p *Pool) DraftPR(ctx context.Context, wt, prURL, title string) error {
+	if err := p.prTarget(wt, prURL); err != nil {
+		return err
+	}
+	if t := strings.TrimSpace(title); t == "" || len(t) > 250 || strings.HasPrefix(t, "-") {
+		return inputErr("invalid PR title")
+	}
+	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "ready", "--undo", prURL); err != nil {
+		return err
+	}
+	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--title", title)
 	return err
 }
 

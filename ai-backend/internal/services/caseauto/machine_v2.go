@@ -2272,9 +2272,12 @@ func (v *v2) publish(ctx context.Context, ap *Approval) (*Outcome, error) {
 			v.set(ctx, "pushed_sha", sha)
 		}
 	}
-	url, err := v.m.finalPR(ctx, job, v.ws, msg, v.prBody(ap))
+	url, ready, err := v.m.finalPR(ctx, job, v.ws, readyTitle(msg), v.prBody(ap))
 	if err != nil {
 		return nil, v.fail(ctx, StepPR, "opening the pull request failed: %v", err)
+	}
+	if ready {
+		v.m.readySignals(ctx, job, v.ws, url, "Run on staging: "+v.passedText()+".")
 	}
 	v.set(ctx, "pr_url", url)
 	v.ev(ctx, "info", StepDone, "pull request opened: "+url)

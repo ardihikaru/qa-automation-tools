@@ -272,6 +272,10 @@ func (r *Router) gaosJobStatus(w http.ResponseWriter, req *http.Request, jobID s
 	// Pull requests page and accepts the page link only on the host it is configured to trust.
 	if u := gaosPRURL(job); u != "" {
 		out["pr_url"] = u
+		// CASE_AUTO_PR.md §3.2: whether the pull request is ready (absent for older jobs).
+		if v := gaosPayloadString(job, "pr_state"); v == caseauto.PRStateDraft || v == caseauto.PRStateReady {
+			out["pr_state"] = v
+		}
 	}
 	// GAOS_RELEASE_B.md §3.3: the commit pushed after the approval, and the auto-merge outcome.
 	if v := gaosPayloadString(job, "pushed_sha"); v != "" {

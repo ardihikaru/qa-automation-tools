@@ -777,6 +777,10 @@ export interface JobEvents {
   phase?: string;
   approval?: JobApproval | null;
   pr_url?: string;
+  /** The checkpoint draft pull request while the job runs (sent only while there is no pr_url). */
+  draft_pr_url?: string;
+  /** Whether the job's pull request is ready (not a draft); absent for older jobs (CASE_AUTO_PR.md §3.2). */
+  pr_state?: 'draft' | 'ready';
   // Optional extras the backend may add; the view degrades without them.
   case_code?: string;
   branch?: string;

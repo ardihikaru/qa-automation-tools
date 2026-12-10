@@ -22,7 +22,7 @@ type PRState struct {
 var (
 	prURLExactRe = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$`)
 	shaHexRe     = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	labelRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,49}$`)
+	labelRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,49}$`)
 )
 
 // PRStatus runs `gh pr view <url> --json state,mergedAt,mergeCommit,isDraft,headRefName` in the clone at rootDir.

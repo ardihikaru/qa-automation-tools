@@ -362,13 +362,17 @@ func (e *fakeEvents) all() string {
 	return strings.Join(e.list, "\n")
 }
 
-type fakeState struct{ kv map[string]interface{} }
+type fakeState struct {
+	kv   map[string]interface{}
+	keys []string // every SetPayload key, in order
+}
 
 func (s *fakeState) SetPayload(_ context.Context, _ string, k string, v interface{}) {
 	if s.kv == nil {
 		s.kv = map[string]interface{}{}
 	}
 	s.kv[k] = v
+	s.keys = append(s.keys, k)
 }
 
 type fakeInbox struct {

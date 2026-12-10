@@ -854,9 +854,13 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 	}
 	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s",
 		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, reviewNote(ap)))
-	url, err := m.finalPR(ctx, job, r.ws, msg, body)
+	url, ready, err := m.finalPR(ctx, job, r.ws, readyTitle(msg), body)
 	if err != nil {
 		return nil, m.fail(ctx, job, StepPR, "opening the pull request failed: %v", err)
+	}
+	if ready {
+		m.readySignals(ctx, job, r.ws, url, fmt.Sprintf("Run on staging: %s (passed %d, failed %d, skipped %d).",
+			r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped))
 	}
 	m.setPayload(ctx, job, "pr_url", url)
 	m.ev(ctx, job, "info", StepDone, "pull request opened: "+url)

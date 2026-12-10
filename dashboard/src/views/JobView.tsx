@@ -216,7 +216,7 @@ export default function JobView() {
     return path ? { path, content: undefined } : null;
   }, [meta.spec, events]);
   const report = useMemo(() => reportFrom(meta.report, events), [meta.report, events]);
-  const prUrl = safeUrl(meta.pr_url);
+  const prUrl = safeUrl(meta.pr_url ?? meta.draft_pr_url);
   const agent: JobAgent | null = meta.agent && meta.agent.version >= 2 ? meta.agent : null;
   const blocked = useMemo(() => (agent || meta.phase === BLOCKED_STEP ? blockedReason(events) : null), [agent, meta.phase, events]);
   const waiting = useMemo(() => (terminal ? null : waitingFor(events)), [terminal, events]);
@@ -312,6 +312,14 @@ export default function JobView() {
               <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="sr-only">(opens in a new tab)</span>
             </a>
+          )}
+          {prUrl && meta.pr_state && (
+            <span
+              className={`badge whitespace-nowrap ${meta.pr_state === 'ready' ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-700'}`}
+              title={meta.pr_state === 'ready' ? 'The test case is automated and the pull request is ready for review' : 'The pull request is still a draft'}
+            >
+              {meta.pr_state === 'ready' ? 'PR ready' : 'PR draft'}
+            </span>
           )}
         </div>
       </header>
