@@ -95,6 +95,68 @@ ON DUPLICATE KEY UPDATE nonce = VALUES(nonce), ciphertext = VALUES(ciphertext), 
 	})
 }
 
+// ErrStale is returned by PutIfVersion and DeleteIfVersion when the row changed (or appeared, or
+// disappeared) since the caller read version.
+var ErrStale = errors.New("configstore: the value changed since it was read")
+
+// PutIfVersion is Put guarded by optimistic concurrency: version is the Meta.Version the caller
+// read, or "" when the caller saw no row (then the row must still not exist). A mismatch is ErrStale
+// and nothing is written.
+func (s *Store) PutIfVersion(ctx context.Context, scope, key, value, version string, actor Actor, action, auditKey string) error {
+	if !s.Enabled() {
+		return ErrDisabled
+	}
+	nonce, ct, err := s.Key.Seal(scope, key, []byte(value))
+	if err != nil {
+		return err
+	}
+	var want []byte
+	if version != "" {
+		if want, err = hex.DecodeString(version); err != nil {
+			return ErrStale
+		}
+	}
+	return s.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		var res sql.Result
+		var err error
+		if want == nil {
+			res, err = tx.ExecContext(ctx, `INSERT IGNORE INTO config_values (scope, k, nonce, ciphertext, key_id, updated_by, updated_by_name, updated_at)
+VALUES (?,?,?,?,?,?,?,UTC_TIMESTAMP(3))`, scope, key, nonce, ct, s.Key.ID(), nullIfEmpty(actor.ID), clip(actor.Name, 100))
+		} else {
+			res, err = tx.ExecContext(ctx, `UPDATE config_values SET nonce = ?, ciphertext = ?, key_id = ?, updated_by = ?, updated_by_name = ?, updated_at = UTC_TIMESTAMP(3)
+WHERE scope = ? AND k = ? AND nonce = ?`, nonce, ct, s.Key.ID(), nullIfEmpty(actor.ID), clip(actor.Name, 100), scope, key, want)
+		}
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrStale
+		}
+		return insertAudit(ctx, tx, actor, scope, auditKey, action)
+	})
+}
+
+// DeleteIfVersion deletes the row only while it still has version; otherwise ErrStale.
+func (s *Store) DeleteIfVersion(ctx context.Context, scope, key, version string, actor Actor, auditKey string) error {
+	if !s.Enabled() {
+		return ErrDisabled
+	}
+	want, err := hex.DecodeString(version)
+	if err != nil || len(want) == 0 {
+		return ErrStale
+	}
+	return s.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM config_values WHERE scope = ? AND k = ? AND nonce = ?`, scope, key, want)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrStale
+		}
+		return insertAudit(ctx, tx, actor, scope, auditKey, ActionClear)
+	})
+}
+
 // Delete removes a row; it reports whether one existed and audits only then.
 func (s *Store) Delete(ctx context.Context, scope, key string, actor Actor, auditKey string) (bool, error) {
 	if !s.Enabled() {

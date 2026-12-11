@@ -230,3 +230,88 @@ export function ago(iso?: string): string {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   return `${Math.floor(s / 86400)} d ago`;
 }
+
+// ---- role login credentials (docs/designs/ROLE_LOGIN_CREDENTIALS.md section 4) ----
+
+export interface RoleCredential {
+  role: string;
+  username: string;
+  password_set: boolean;
+  env_username: string;
+  env_password: string;
+}
+
+export type RoleDelivery = 'ok' | 'no_runner_env' | 'runner_env_unreadable' | 'over_limit' | 'none';
+
+export interface RoleCredentialsResponse {
+  stored: boolean;
+  storage_enabled: boolean;
+  can_edit: boolean;
+  read_only_reason: '' | 'impersonating' | 'role' | 'storage_disabled' | string;
+  /** The row's version; send it back with every write ("" = no row yet). */
+  version: string;
+  updated_by?: string;
+  updated_at?: string;
+  error?: string;
+  automation_repo: { id: number; name: string } | null;
+  delivery: RoleDelivery | string;
+  delivery_message?: string;
+  /** Runner env names starting with QA_ROLE_ (the role variable wins on submit). */
+  clashes: string[] | null;
+  roles: RoleCredential[] | null;
+}
+
+const roleBase = (pid: number) => `/api/products/${pid}/role-credentials`;
+const roleOne = (pid: number, role: string) => `${roleBase(pid)}/${encodeURIComponent(role)}`;
+
+export const getRoleCredentials = (pid: number, signal?: AbortSignal) => api<RoleCredentialsResponse>(roleBase(pid), { signal });
+export const createRoleCredential = (pid: number, c: { role: string; username: string; password: string }, version: string) =>
+  api<RoleCredentialsResponse>(roleBase(pid), { method: 'POST', body: JSON.stringify({ ...c, version }) });
+/** `password` undefined = keep the stored password. */
+export const updateRoleCredential = (pid: number, role: string, c: { username: string; password?: string }, version: string) =>
+  api<RoleCredentialsResponse>(roleOne(pid, role), {
+    method: 'PUT',
+    body: JSON.stringify(c.password === undefined ? { username: c.username, version } : { username: c.username, password: c.password, version }),
+  });
+export const deleteRoleCredential = (pid: number, role: string, version: string) =>
+  api<RoleCredentialsResponse>(`${roleOne(pid, role)}?version=${encodeURIComponent(version)}`, { method: 'DELETE' });
+export const deleteAllRoleCredentials = (pid: number, version: string) =>
+  api<RoleCredentialsResponse>(`${roleBase(pid)}?version=${encodeURIComponent(version)}`, { method: 'DELETE' });
+
+export const ROLE_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const MAX_ROLES = 30;
+const PM_PLACEHOLDER = '__FROM_PASSWORD_MANAGER__';
+
+// Client-side checks mirroring decisions 3 and 10; the server stays the authority. Values are never quoted.
+export function roleNameProblem(role: string): string | null {
+  if (!role) return 'Role is required.';
+  if (role.length > 30) return 'At most 30 characters.';
+  if (!ROLE_NAME_RE.test(role)) return 'Lower-case letters and digits, words joined by single hyphens (e.g. ward-nurse).';
+  return null;
+}
+
+// eslint-disable-next-line no-control-regex
+const CTRL = /[\u0000-\u001f\u007f]/;
+const urlShaped = (v: string) => /^https?:\/\//i.test(v);
+
+export function roleUsernameProblem(u: string): string | null {
+  if (!u) return 'Username is required.';
+  if ([...u].length > 100) return 'At most 100 characters.';
+  if (CTRL.test(u)) return 'No control characters.';
+  if (u.trim() !== u) return 'No leading or trailing spaces.';
+  if (urlShaped(u)) return 'Must not be a URL.';
+  if (u === PM_PLACEHOLDER) return 'Enter the real username, not the placeholder.';
+  return null;
+}
+
+/** `required` = false on edit, where an empty password keeps the stored one. */
+export function rolePasswordProblem(p: string, required: boolean): string | null {
+  if (!p) return required ? 'Password is required.' : null;
+  if ([...p].length < 8) return 'At least 8 characters.';
+  if (new TextEncoder().encode(p).length > 4096) return 'At most 4 KiB.';
+  if (CTRL.test(p)) return 'No control characters.';
+  if (p.trim() !== p) return 'No leading or trailing spaces.';
+  if (urlShaped(p)) return 'Must not be a URL.';
+  if (p === PM_PLACEHOLDER) return 'Enter the real password, not the placeholder.';
+  return null;
+}

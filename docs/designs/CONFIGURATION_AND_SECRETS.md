@@ -199,6 +199,8 @@ Never stores, never logs the candidate or the answer body, 10 s timeout, result 
 
 ## 7. Per-product runner env
 
+The automation repo's per-role login accounts are a separate sealed row delivered on top of this runner env: see [ROLE_LOGIN_CREDENTIALS.md](ROLE_LOGIN_CREDENTIALS.md). Names starting with `QA_ROLE_` are reserved for it.
+
 ### 7.1 Backend
 
 Routes under `/api/products/{id}/runner-env` (`internal/api/runner_env.go`):

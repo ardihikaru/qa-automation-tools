@@ -6,6 +6,7 @@ import SubmitButton from '../../components/SubmitButton';
 import RepoCard, { BranchesField, RepoAction } from './RepoCard';
 import KnowledgeCard from '../knowledge/KnowledgeCard';
 import GaosCard from './GaosCard';
+import RoleCredentialsCard from './RoleCredentialsCard';
 import RunnerEnvCard from './RunnerEnvCard';
 import CaseResultsCard from './CaseResultsCard';
 import {
@@ -420,6 +421,9 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
 
       {/* CONFIGURATION_AND_SECRETS.md 8.4: Admin and DevOps (the server checks too). */}
       {canToggle && <RunnerEnvCard product={product} />}
+
+      {/* ROLE_LOGIN_CREDENTIALS.md section 6: same audience as the runner env (the server checks too). */}
+      {canToggle && <RoleCredentialsCard product={product} />}
 
       <CaseResultsCard product={product} />
 

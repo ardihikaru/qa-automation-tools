@@ -13,6 +13,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/qa-automation/ai-backend/internal/services/configstore"
@@ -199,6 +200,13 @@ func (r *Router) handleRunnerEnv(w http.ResponseWriter, req *http.Request, pid i
 		writeCodedError(w, http.StatusBadRequest, "invalid", err.Error())
 		return
 	}
+	// ROLE_LOGIN_CREDENTIALS.md decision 5: QA_ROLE_* belongs to the login credentials card.
+	for _, v := range next.Vars {
+		if strings.HasPrefix(v.Name, configstore.RoleEnvPrefix) {
+			writeCodedError(w, http.StatusBadRequest, "invalid", v.Name+" is reserved for the login credentials (names starting with "+configstore.RoleEnvPrefix+")")
+			return
+		}
+	}
 	scope := configstore.ProductScope(pid)
 	names := changedNames(current, next)
 	if len(next.Vars) == 0 {
@@ -265,17 +273,12 @@ func (r *Router) withRunnerEnv(ctx context.Context, pid int, params map[string]i
 		return
 	}
 	env, stored, err := r.loadRunnerEnv(ctx, pid)
-	if !stored {
-		return
+	if stored && err != nil && warn != nil {
+		warn("the runner env stored in the app could not be read (" + err.Error() + "); using the host env file")
 	}
-	if err != nil {
-		if warn != nil {
-			warn("the runner env stored in the app could not be read (" + err.Error() + "); using the host env file")
-		}
-		return
+	if stored && err == nil && len(env.Vars) > 0 {
+		params["env"] = env.Map()
 	}
-	if len(env.Vars) == 0 {
-		return
-	}
-	params["env"] = env.Map()
+	// ROLE_LOGIN_CREDENTIALS.md: role accounts go on top of a usable runner env only.
+	r.addRoleCredentials(ctx, pid, env, stored && len(env.Vars) > 0, err, params, warn)
 }

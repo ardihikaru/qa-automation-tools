@@ -28,6 +28,13 @@ JSON document under `runner_env`). Used by `cmd/server` (the boot overlay) and `
   value, 32 KiB total, 48 KiB encoded, no control characters but a line break), `Map`, `Marshal`;
   `ParseRunnerEnv`, `ParseDotenv` (the executor's dotenv rules; sensitive-looking names marked
   secret; bad lines by number only), `Merge` (a secret stays secret), `LooksSecret`.
+- `rolecreds.go` ([ROLE_LOGIN_CREDENTIALS.md](../../../../docs/designs/ROLE_LOGIN_CREDENTIALS.md)):
+  `RoleCredentials{Roles}` (key `role_credentials` under `product:<id>`) with `Validate` (role
+  `^[a-z0-9]+(-[a-z0-9]+)*$` ≤ 30, ≤ 30 roles, username/password rules), `Find`, `Vars`, `Combine`
+  (role variables over a runner env), `Marshal`; `ParseRoleCredentials`, `RoleEnvNames`,
+  `RoleClashes`, `RoleEnvPrefix` (`QA_ROLE_`).
+- `store.go` also has `PutIfVersion` / `DeleteIfVersion`: optimistic concurrency on `List`'s
+  `Version` (`""` = the row must not exist); a mismatch is `ErrStale` and nothing is written.
 
 ## Invariants
 

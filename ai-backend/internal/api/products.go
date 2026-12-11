@@ -487,6 +487,9 @@ func (r *Router) handleProducts(w http.ResponseWriter, req *http.Request) {
 	case len(parts) >= 2 && parts[1] == "runner-env":
 		// CONFIGURATION_AND_SECRETS.md section 7 (its own role checks).
 		r.handleRunnerEnv(w, req, id, parts[2:])
+	case len(parts) >= 2 && parts[1] == "role-credentials":
+		// ROLE_LOGIN_CREDENTIALS.md (its own role checks).
+		r.handleRoleCredentials(w, req, id, parts[2:])
 	case len(parts) == 1:
 		switch req.Method {
 		case http.MethodGet:
