@@ -7,6 +7,8 @@ import RepoCard, { BranchesField, RepoAction } from './RepoCard';
 import KnowledgeCard from '../knowledge/KnowledgeCard';
 import GaosCard from './GaosCard';
 import RunnerEnvCard from './RunnerEnvCard';
+import PrivateFilesCard from './PrivateFilesCard';
+import { useAuth } from '../../auth/AuthContext';
 import CaseResultsCard from './CaseResultsCard';
 import {
   ApiError,
@@ -82,6 +84,9 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
   const [addError, setAddError] = useState<string | null>(null);
   const [editRepo, setEditRepo] = useState<{ repo: Repo; name: string; repo_url: string; root_dir: string; sub_dir: string } | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
+  const { user } = useAuth();
+  // AUTOMATION_PRIVATE_FILES.md: real Admin only (role Admin, not impersonated); the server checks too.
+  const isRealAdmin = user?.role === 'Admin' && !user.impersonator;
 
   useEffect(() => () => window.clearTimeout(reloadTimer.current), []);
 
@@ -420,6 +425,8 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
 
       {/* CONFIGURATION_AND_SECRETS.md 8.4: Admin and DevOps (the server checks too). */}
       {canToggle && <RunnerEnvCard product={product} />}
+
+      {isRealAdmin && <PrivateFilesCard product={product} />}
 
       <CaseResultsCard product={product} />
 

@@ -27,6 +27,8 @@ const (
 	ActionClear   = "clear"
 	ActionRestart = "restart"
 	ActionImport  = "import"
+	// ActionView records that a secret-bearing content was shown (AUTOMATION_PRIVATE_FILES.md).
+	ActionView = "view"
 )
 
 // Actor is who changes a value (the real user, never an impersonated identity).
@@ -227,6 +229,15 @@ func (s *Store) Audit(ctx context.Context, scope string, limit int) ([]AuditEntr
 	return out, rows.Err()
 }
 
+// RecordAudit writes one audit row that is not tied to a sealed value (AUTOMATION_PRIVATE_FILES.md:
+// private file view/set/clear). It never takes a value.
+func (s *Store) RecordAudit(ctx context.Context, actor Actor, scope, key, action string) error {
+	if s == nil || s.DB == nil {
+		return ErrDisabled
+	}
+	return s.DB.WithTx(ctx, func(tx *sql.Tx) error { return insertAudit(ctx, tx, actor, scope, key, action) })
+}
+
 // RecordRestart writes the audit row of a restart.
 func (s *Store) RecordRestart(ctx context.Context, actor Actor) error {
 	if s == nil || s.DB == nil {
@@ -239,7 +250,7 @@ func (s *Store) RecordRestart(ctx context.Context, actor Actor) error {
 
 func insertAudit(ctx context.Context, tx *sql.Tx, actor Actor, scope, key, action string) error {
 	switch action {
-	case ActionSet, ActionClear, ActionRestart, ActionImport:
+	case ActionSet, ActionClear, ActionRestart, ActionImport, ActionView:
 	default:
 		return fmt.Errorf("configstore: unknown audit action %q", action)
 	}
