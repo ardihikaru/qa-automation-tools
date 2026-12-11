@@ -998,7 +998,7 @@ func (p *poolRepo) ReadFile(ws caseauto.Workspace, rel string) ([]byte, error) {
 func (p *poolRepo) ListSpecs(ws caseauto.Workspace) ([]string, error) {
 	ws = p.project(ws)
 	var out []string
-	for _, base := range []string{"tests/web", "tests/api/rest"} {
+	for _, base := range []string{"tests/web", "tests/api/rest", "tests/api/graphql"} {
 		root := filepath.Join(ws.Dir, filepath.FromSlash(base))
 		_ = filepath.WalkDir(root, func(p string, de os.DirEntry, err error) error {
 			if err != nil {
@@ -1021,7 +1021,7 @@ func (p *poolRepo) ListSpecs(ws caseauto.Workspace) ([]string, error) {
 func (p *poolRepo) WriteFile(ws caseauto.Workspace, rel string, data []byte) error {
 	// Re-check the path: only a spec under tests/ is ever written.
 	if !runnableSpec(rel) || !strings.Contains(rel, "/") {
-		return errors.New("refusing to write outside tests/web or tests/api/rest")
+		return errors.New("refusing to write outside tests/web, tests/api/rest or tests/api/graphql")
 	}
 	return writeConfinedFile(p.project(ws), rel, data)
 }

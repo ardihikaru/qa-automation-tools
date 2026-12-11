@@ -41,7 +41,31 @@ const (
 	StatusApproved        = "APPROVED"
 	StatusChangesRequired = "CHANGES_REQUIRED"
 	StatusNeedsPageObject = "NEEDS_PAGE_OBJECT"
+	StatusNeedsContract   = "NEEDS_CONTRACT"
 )
+
+// Lanes: which pipeline a case runs (its catalog level wins over the GAOS repo kind).
+const (
+	LaneWeb     = "web"     // WEB/E2E: page object slice, page object review, web spec
+	LaneREST    = "rest"    // API: contract slice (src/api/rest), contract review, REST spec
+	LaneGraphQL = "graphql" // GQL: contract slice (src/api/graphql), contract review, GraphQL spec
+)
+
+// LaneForLevel maps a catalog level to its lane ("" = unknown: the GAOS kind decides).
+func LaneForLevel(level string) string {
+	switch strings.ToUpper(strings.TrimSpace(level)) {
+	case "WEB", "E2E":
+		return LaneWeb
+	case "API", "REST":
+		return LaneREST
+	case "GQL", "GRAPHQL":
+		return LaneGraphQL
+	}
+	return ""
+}
+
+// IsAPILane reports whether lane is one of the API lanes.
+func IsAPILane(lane string) bool { return lane == LaneREST || lane == LaneGraphQL }
 
 // ProtectedFloor is the built-in protected list (§6.2): never writable by a role. A pattern
 // without "/" matches the base name at any depth (gitignore style); one with "/" is anchored at
@@ -139,6 +163,13 @@ type GuardScope struct {
 	Kind      string   // GAOS repo kind: "be" | "fullstack" | ""
 	App       string   // the case route's app from the app map (slice role; "" = no web app)
 	Protected []string // manifest.protected, added to the floor
+	// Lane is the case's pipeline (LaneWeb, LaneREST, LaneGraphQL; "" = decided by Kind). On an
+	// API lane the slice role is the contract slice: it writes src/api/<rest|graphql>/** and
+	// src/data/**, and the case spec sits in the lane's folder.
+	Lane string
+	// Contract is set when the API contract slice runs: the contract layer (src/api/**,
+	// src/data/**) then belongs to the slice role, and the spec role writes tests/api/** only.
+	Contract bool
 }
 
 // WriteGuard is the stateless part of §6.2: rel must be a clean repo path ending in .ts, at most
@@ -164,6 +195,9 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 	}
 	switch role {
 	case RoleSlice:
+		if IsAPILane(g.Lane) {
+			return contractSliceGuard(rel, g.Lane)
+		}
 		if g.App == "" || !appNameRe.MatchString(g.App) {
 			return errors.New("the case's route has no app in the app map: no page object can be written")
 		}
@@ -179,7 +213,7 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 			return nil
 		}
 		if CaseCodeRe.MatchString(g.Code) && PathRe(g.Code).MatchString(rel) {
-			return fmt.Errorf("%s: the case spec must be at %s: Playwright runs web specs only in tests/web/<app>/, so a spec anywhere else is never found", rel, caseSpecPathHint(g))
+			return fmt.Errorf("%s: the case spec must be at %s: Playwright runs web specs only in tests/web/<app>/, REST specs in tests/api/rest/ and GraphQL specs in tests/api/graphql/, so a spec anywhere else is never found", rel, caseSpecPathHint(g))
 		}
 		switch {
 		case strings.HasPrefix(rel, "tests/"):
@@ -190,6 +224,8 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 				return fmt.Errorf("%s: the only spec this job may write is the case's own", rel)
 			}
 			return nil
+		case g.Contract && (strings.HasPrefix(rel, "src/api/") || strings.HasPrefix(rel, "src/data/")):
+			return fmt.Errorf("%s: the contract layer (src/api/**, src/data/**) belongs to the contract slice: answer HANDOFF {\"status\":\"NEEDS_CONTRACT\",\"reason\":\"…\"} naming what is missing", rel)
 		case strings.HasPrefix(rel, "src/data/"):
 			return nil
 		case strings.HasPrefix(rel, "src/api/"):
@@ -198,11 +234,31 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 			}
 			return nil
 		}
-		return fmt.Errorf("%s: the spec role may only write the case spec, tests/<web|api/rest>/<module>/** helpers, src/data/** and src/api/<app>/**", rel)
+		if g.Contract {
+			return fmt.Errorf("%s: the spec role may only write the case spec and helpers under %s", rel, helperFolderHint(g))
+		}
+		return fmt.Errorf("%s: the spec role may only write the case spec, helpers under %s, src/data/** and src/api/<app>/**", rel, helperFolderHint(g))
 	case RoleReviewer:
 		return errors.New("the reviewer role writes no files")
 	}
 	return fmt.Errorf("unknown role %q", role)
+}
+
+// contractSliceGuard is the contract slice's write scope on an API lane: the lane's contract
+// folder below a service or endpoint (src/api/rest/<service>/**, src/api/graphql/<endpoint>/**)
+// and src/data/**. src/api/core/** and *.db.ts stay on the protected floor.
+func contractSliceGuard(rel, lane string) error {
+	dir := "src/api/" + lane + "/"
+	switch {
+	case strings.HasPrefix(rel, "src/data/"):
+		return nil
+	case strings.HasPrefix(rel, dir):
+		if strings.Count(strings.TrimPrefix(rel, dir), "/") < 1 {
+			return fmt.Errorf("%s: contract files go under %s<service or endpoint>/", rel, dir)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s: the contract slice may only write %s<service or endpoint>/**/*.ts and src/data/**/*.ts", rel, dir)
 }
 
 func isCaseSpec(rel string, g GuardScope) bool {
@@ -216,6 +272,7 @@ func isCaseSpec(rel string, g GuardScope) bool {
 var (
 	webModuleRe = regexp.MustCompile(`^tests/web/[a-z0-9][a-z0-9_-]{0,40}/`)
 	apiModuleRe = regexp.MustCompile(`^tests/api/rest/[a-z0-9][a-z0-9_-]{0,40}/`)
+	gqlModuleRe = regexp.MustCompile(`^tests/api/graphql/[a-z0-9][a-z0-9_-]{0,40}/[a-z0-9][a-z0-9_-]{0,40}/`)
 )
 
 func specFolderOK(rel string, g GuardScope) bool {
@@ -223,39 +280,71 @@ func specFolderOK(rel string, g GuardScope) bool {
 	if web && g.App != "" {
 		web = strings.HasPrefix(rel, "tests/web/"+g.App+"/")
 	}
-	api := apiModuleRe.MatchString(rel)
+	rest := apiModuleRe.MatchString(rel)
+	gql := gqlModuleRe.MatchString(rel)
+	switch g.Lane {
+	case LaneWeb:
+		return web
+	case LaneREST:
+		return rest
+	case LaneGraphQL:
+		return gql
+	}
 	switch g.Kind {
 	case "be":
-		return api
+		return rest || gql
 	case "fullstack":
 		return web
 	}
-	return web || api
+	return web || rest || gql
 }
+
+// Folder hints per lane.
+const (
+	restSpecHint = "tests/api/rest/<service>/"
+	gqlSpecHint  = "tests/api/graphql/<endpoint>/<module>/"
+)
 
 // caseSpecPathHint is the case spec path the guard accepts, for error messages and prompts.
 func caseSpecPathHint(g GuardScope) string {
 	web := "tests/web/" + webAppOrPlaceholder(g.App) + "/" + g.Code + ".spec.ts"
-	api := "tests/api/rest/<module>/" + g.Code + ".spec.ts"
+	rest := restSpecHint + g.Code + ".spec.ts"
+	gql := gqlSpecHint + g.Code + ".spec.ts"
+	switch g.Lane {
+	case LaneWeb:
+		return web
+	case LaneREST:
+		return rest
+	case LaneGraphQL:
+		return gql
+	}
 	switch g.Kind {
 	case "be":
-		return api
+		return rest + " or " + gql
 	case "fullstack":
 		return web
 	}
-	return web + " or " + api
+	return web + ", " + rest + " or " + gql
 }
 
 // helperFolderHint names the folders a spec helper may go in.
 func helperFolderHint(g GuardScope) string {
 	web := "tests/web/" + webAppOrPlaceholder(g.App) + "/"
+	switch g.Lane {
+	case LaneWeb:
+		return web
+	case LaneREST:
+		return restSpecHint
+	case LaneGraphQL:
+		return gqlSpecHint
+	}
 	switch g.Kind {
 	case "be":
-		return "tests/api/rest/<module>/"
+		return restSpecHint + " or " + gqlSpecHint
 	case "fullstack":
 		return web
 	}
-	return web + " or tests/api/rest/<module>/"
+	return web + ", " + restSpecHint + " or " + gqlSpecHint
 }
 
 func webAppOrPlaceholder(app string) string {
@@ -268,11 +357,11 @@ func webAppOrPlaceholder(app string) string {
 func kindFolder(kind string) string {
 	switch kind {
 	case "be":
-		return "api/rest"
+		return "<api/rest/<service>|api/graphql/<endpoint>/<module>>"
 	case "fullstack":
-		return "web"
+		return "web/<app>"
 	}
-	return "<web|api/rest>"
+	return "<web/<app>|api/rest/<service>|api/graphql/<endpoint>/<module>>"
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -280,15 +369,18 @@ func kindFolder(kind string) string {
 
 // SliceHandoff is the slice role's HANDOFF block.
 type SliceHandoff struct {
-	Status          string     `json:"status"`
-	App             string     `json:"app"`
-	Route           string     `json:"route"`
-	FrontendSources []string   `json:"frontend_sources"`
-	Changed         []string   `json:"changed"`
-	Deleted         []string   `json:"deleted,omitempty"`
-	Coverage        []Coverage `json:"coverage"`
-	Assumptions     []string   `json:"assumptions"`
-	BlockedReason   string     `json:"blocked_reason"`
+	Status          string   `json:"status"`
+	App             string   `json:"app"`
+	Route           string   `json:"route"`
+	FrontendSources []string `json:"frontend_sources"`
+	// Sources are the contract slice's sources of truth (API lanes): "<repo>:<path>" of the
+	// GraphQL documents, schema, resolver or router it read.
+	Sources       []string   `json:"sources,omitempty"`
+	Changed       []string   `json:"changed"`
+	Deleted       []string   `json:"deleted,omitempty"`
+	Coverage      []Coverage `json:"coverage"`
+	Assumptions   []string   `json:"assumptions"`
+	BlockedReason string     `json:"blocked_reason"`
 }
 
 // Coverage is one row of the slice handoff's coverage table.
@@ -515,10 +607,10 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 				return nil, fmt.Errorf("HANDOFF is not valid JSON of the required shape: %v", err)
 			}
 			switch {
-			case h.Status == StatusNeedsPageObject && strings.TrimSpace(h.Reason) != "" && h.BlockedReason == "":
+			case (h.Status == StatusNeedsPageObject || h.Status == StatusNeedsContract) && strings.TrimSpace(h.Reason) != "" && h.BlockedReason == "":
 			case h.Status == StatusBlocked && strings.TrimSpace(h.BlockedReason) != "" && h.Reason == "":
 			default:
-				return nil, errors.New(`HANDOFF must be {"status":"NEEDS_PAGE_OBJECT","reason":"…"} or {"status":"BLOCKED","blocked_reason":"…"}`)
+				return nil, errors.New(`HANDOFF must be {"status":"NEEDS_PAGE_OBJECT","reason":"…"} (web), {"status":"NEEDS_CONTRACT","reason":"…"} (API) or {"status":"BLOCKED","blocked_reason":"…"}`)
 			}
 			r.SpecHandoff = &h
 		case len(handoffs) == 0 && len(r.Files) > 0:
@@ -529,7 +621,7 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 				}
 			}
 			if n != 1 {
-				return nil, fmt.Errorf("exactly one file must be the case's spec tests/%s/<app or module>/%s.spec.ts (found %d)", kindFolder(kind), code, n)
+				return nil, fmt.Errorf("exactly one file must be the case's spec tests/%s/%s.spec.ts (found %d)", kindFolder(kind), code, n)
 			}
 		default:
 			return nil, errors.New("the spec role answers with FILE: blocks (one of them the case's spec) or with exactly one HANDOFF: block, not both")
@@ -657,6 +749,12 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 		o := wc.Validate
 		o.Code = wc.Guard.Code
 		o.Kind = wc.Guard.Kind
+		switch {
+		case wc.Guard.Lane == LaneWeb:
+			o.Kind = "fullstack"
+		case IsAPILane(wc.Guard.Lane):
+			o.Kind = "be"
+		}
 		o.UpdatePath = ""
 		o.AllowedImports = map[string]bool{"@fixtures": true}
 		for k := range allowed {

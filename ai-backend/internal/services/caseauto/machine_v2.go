@@ -291,6 +291,8 @@ type v2 struct {
 
 	man       *Manifest
 	web       bool
+	lane      string // LaneWeb, LaneREST, LaneGraphQL or "" (an API case of unknown lane)
+	contract  bool   // the API contract slice + contract review run before the spec
 	app       string
 	guard     GuardScope
 	checkouts map[string]Checkout
@@ -323,6 +325,7 @@ type v2 struct {
 	poFiles   []string // page object files of the case's route (automation paths)
 	poImports map[string]bool
 	exImports map[string]bool
+	areaImps  map[string]map[string]bool // helper import allow-list per contract area (src/api/rest, src/api/graphql, src/data)
 	fixtures  map[string]bool
 	specRest  string // v1's prompt content for the spec role (case, fixtures, clients, examples, policies)
 
@@ -344,7 +347,7 @@ func (m *Machine) newV2(job Job) (*v2, error) {
 		prompts: map[string]roleParts{}, baseline: map[string]bool{}, baselined: map[string]bool{},
 		baselineRec: CheckBaseline{Typecheck: []string{}, Files: map[string][]string{}},
 		fileRole:    map[string]string{}, created: map[string]bool{}, orig: map[string]origEntry{},
-		poImports: map[string]bool{}, exImports: map[string]bool{}}, nil
+		poImports: map[string]bool{}, exImports: map[string]bool{}, areaImps: map[string]map[string]bool{}}, nil
 }
 
 func (v *v2) code() string { return v.job.Case.Code }
@@ -403,7 +406,7 @@ func (m *Machine) runV2(ctx context.Context, job Job) (*Outcome, error) {
 	if err := v.context(ctx, false); err != nil {
 		return nil, err
 	}
-	if v.web {
+	if v.web || v.contract {
 		if err := v.sliceReview(ctx, ""); err != nil {
 			return nil, err
 		}
@@ -602,30 +605,35 @@ func (v *v2) context(ctx context.Context, resume bool) error {
 	}
 	v.set(ctx, "read_roots", v.roots)
 
-	// Level and write scope.
-	switch strings.ToUpper(job.Case.Level) {
-	case "WEB", "E2E":
-		v.web = true
+	// Lane and write scope. The case's level picks the pipeline (WEB/E2E: page objects; API/GQL:
+	// the API contract layer); the GAOS kind decides only an unknown level, and a backend-only
+	// repo never runs the web path.
+	v.lane = LaneForLevel(job.Case.Level)
+	switch {
+	case job.Kind == "be" && v.lane == LaneWeb:
+		v.lane = ""
+	case v.lane == "" && job.Kind == "fullstack":
+		v.lane = LaneWeb
 	}
-	switch job.Kind {
-	case "be":
-		v.web = false
-	case "fullstack":
-		v.web = true
+	v.web = v.lane == LaneWeb
+	if !v.web && man.API != nil {
+		// The API pipeline's prompts (docs/api-e2e-pipeline.md): contract slice, contract review, spec.
+		v.man = man.ForAPI()
+		v.contract = IsAPILane(v.lane)
 	}
-	v.guard = GuardScope{Code: job.Case.Code, Kind: job.Kind, Protected: man.Protected}
+	v.guard = GuardScope{Code: job.Case.Code, Kind: job.Kind, Protected: man.Protected, Lane: v.lane, Contract: v.contract}
 	v.repeat = man.RepeatFor(v.web)
 	v.set(ctx, "repeat_each", v.repeat)
 
 	// Every file the backend itself reads for prompts.
 	for _, role := range []string{RoleSlice, RoleReviewer, RoleSpec} {
-		for _, p := range man.RolePrompts(role) {
+		for _, p := range v.man.RolePrompts(role) {
 			if rp, err := ParseRepoPath(p); err == nil {
 				v.extraRead = append(v.extraRead, rp)
 			}
 		}
 	}
-	for _, a := range man.Always {
+	for _, a := range v.man.Always {
 		if rp, err := ParseRepoPath(a.File); err == nil {
 			v.extraRead = append(v.extraRead, rp)
 		}
@@ -662,15 +670,25 @@ func (v *v2) context(ctx context.Context, resume bool) error {
 	if err := v.loadSpecContext(ctx); err != nil {
 		return err
 	}
-	if v.web {
+	switch {
+	case v.web:
 		if err := v.webContext(ctx, resume); err != nil {
+			return err
+		}
+	case v.contract && !resume:
+		if err := v.startSlice(ctx); err != nil {
 			return err
 		}
 	}
 	v.set(ctx, "agent_sources", v.sources)
 	path := "API"
-	if v.web {
+	switch {
+	case v.web:
 		path = "web (app " + v.app + ")"
+	case v.contract:
+		path = "API " + v.lane + " (contract slice, contract review, spec)"
+	case v.lane != "":
+		path = "API " + v.lane + " (spec only: the manifest has no api pipeline)"
 	}
 	v.ev(ctx, "info", StepContext, fmt.Sprintf("manifest checked; %s path; %d repo checkout(s); runs repeat %d×", path, len(v.checkouts), v.repeat))
 	return nil
@@ -783,7 +801,7 @@ func (v *v2) loadSpecContext(ctx context.Context) error {
 		return v.fail(ctx, StepContext, "could not list the repo's specs: %v", err)
 	}
 	var examples []string
-	for _, p := range pickExamples(specs, job.Case.Code, 2) {
+	for _, p := range pickExamples(laneSpecs(specs, v.lane), job.Case.Code, 2) {
 		b, err := v.m.Repo.ReadFile(v.ws, p)
 		if err != nil {
 			continue
@@ -1140,11 +1158,19 @@ func (v *v2) imports(kind, rel string) map[string]bool {
 		for k := range v.exImports {
 			out[k] = true
 		}
+		if strings.HasPrefix(rel, "tests/api/") {
+			for k := range v.apiSpecAliases() {
+				out[k] = true
+			}
+		}
 	case FileKindPageObject:
 		for k := range v.poImports {
 			out[k] = true
 		}
 	case FileKindHelper:
+		for k := range v.areaImports(rel) {
+			out[k] = true
+		}
 		dir := path.Dir(rel)
 		ents, _ := os.ReadDir(filepath.Join(v.proj, filepath.FromSlash(dir)))
 		var srcs []string
@@ -1345,20 +1371,225 @@ Scope: judge only the files the slice changed and the page objects this case use
 
 const specRulesV2 = `You are the SPEC role (SOP phase 4-5): you write ONE Playwright test file (TypeScript, @playwright/test) that automates a single manual test case of SUT, plus at most a few helpers it needs.
 Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" for a line range of a clipped file, "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" lines only) OR your result, never both:
-- Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at the SPEC PATH given below (browser UI: tests/web/<APP>/<CASE_CODE>.spec.ts, the APP folder exactly, never a feature or menu name such as admin; REST: tests/api/rest/<module>/<CASE_CODE>.spec.ts, <module> lower case). Playwright runs web specs only in tests/web/<APP>/: a spec in any other folder is never found.
-- Or exactly one "HANDOFF:" line with one fenced JSON block: {"status":"NEEDS_PAGE_OBJECT","reason":"<what page object or method is missing>"} or {"status":"BLOCKED","blocked_reason":"<why a human must decide, e.g. an application defect>"}.
+- Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at the SPEC PATH given below (browser UI: tests/web/<APP>/<CASE_CODE>.spec.ts, the APP folder exactly, never a feature or menu name such as admin; REST: tests/api/rest/<service>/<CASE_CODE>.spec.ts; GraphQL: tests/api/graphql/<endpoint>/<module>/<CASE_CODE>.spec.ts, mirroring src/api/graphql/<endpoint>/<module>/; folders lower case). Playwright runs web specs only in tests/web/<APP>/, REST specs only in tests/api/rest/ and GraphQL specs only in tests/api/graphql/: a spec in any other folder is never found.
+- Or exactly one "HANDOFF:" line with one fenced JSON block: {"status":"NEEDS_PAGE_OBJECT","reason":"<what page object or method is missing>"} (web), {"status":"NEEDS_CONTRACT","reason":"<what operation, schema, client method, factory or kit is missing>"} (API, when an APPROVED API CONTRACT LAYER is given below) or {"status":"BLOCKED","blocked_reason":"<why a human must decide, e.g. an application defect>"}.
 Rules:
 - Every test(...) title starts with the case code, a space and a short description. No test.only/skip/fixme/fail/slow.
-- A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). REST specs call services through the client fixtures and their methods only.
+- A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). An API spec (REST or GraphQL) calls the service only through the API clients of src/api/** (a host fixture, or a client constructed with the request fixture like the example specs) and their methods: never raw request.get/post. Import clients, kits and factories by their @api/... or @data/... alias. GraphQL: assert the status/message envelope or errors[0].extensions.code, never only HTTP 200.
 - No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins, no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
 - A test that creates data must register its removal with cleanup.add(...).
-- You may create helpers under tests/web/<APP>/ (web) or tests/api/rest/<module>/ (REST), src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
+- You may create helpers under tests/web/<APP>/ (web) or the case spec's folder (API), and, unless an APPROVED API CONTRACT LAYER is given below, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
 - At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials.
 `
+
+const apiSliceRules = `You are the CONTRACT SLICE role (API contract slice, SOP phase 2 of the API/GraphQL pipeline, docs/api-e2e-pipeline.md) of an automated pipeline. You write or audit the API contract layer one manual test case needs: operations, zod schemas, client methods, factories and kits. A separate reviewer checks your work; a separate spec role writes the test on top of it. You write NO spec.
+Reply with EITHER read requests OR your result, never both in one reply:
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
+- Result: zero or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file, then exactly one "HANDOFF:" line followed by one fenced JSON block:
+  {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<service or GraphQL endpoint, e.g. his-backend>","route":"<GraphQL operation(s) or REST method + route>","frontend_sources":["frontend:<path>", ...],"sources":["<repo>:<path>", ...],"changed":[<exactly the FILE paths>],"coverage":[{"case":"<CASE_CODE>","interaction":"<operation or route + the response shape asserted: envelope / errors[] / HTTP code>","page_object":"<client method / operation constant / schema / factory / kit used>","available":true}],"assumptions":["..."],"blocked_reason":"..."}
+  Zero files with READY_FOR_REVIEW is an audit-only result (the existing contract layer already covers the case).
+Rules:
+- Read the contract from its source, never guess: the GraphQL documents the frontend sends (GREP the frontend repo for the operation name), the schema/resolver when a repo holding them is readable, and the existing contract files. List what you read in "sources"/"frontend_sources". If the operation's arguments or fields cannot be read from any source, answer BLOCKED and name what is missing.
+- Search before you create (reuse -> extend -> share -> create): GREP src/api for the operation/field name and route first; never copy an operation into a second file or make a second client for the same host + module. Extend an existing file in place (NEED it in full first).
+- GraphQL: <module>.operations.ts with one defineOperation<TData, TVars>('Name', ...) constant per operation (from @api/core/graphql-client), selecting only the fields the case asserts; <module>.schemas.ts with strict zod schemas (no z.any(), no .passthrough() for asserted fields); an optional <module>.client.ts extending the module client pattern of the existing modules (e.g. src/api/graphql/his-backend/user/). REST: <service>.client.ts methods returning APIResponse (no status assertions in the client) and <service>.schemas.ts for success and error bodies.
+- No business assertions in clients or kits. Factories give valid unique data (uniqueId). Kits follow docs/kits-catalog.md and key teardown on the literal ids they created.
+- Write only src/api/<rest|graphql>/<service or endpoint>/**/*.ts of the case's lane (CONTRACT FOLDER below) and src/data/**/*.ts. An existing file may be modified only after this conversation was served it in full; files over 20 KiB are read-only. You delete no files.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens.
+- Protected files (src/fixtures/**, src/api/core/**, config, docs, .claude, package files, *.db.ts, ...) are never written: wiring a client into a host fixture is not needed when the spec can construct the client with the request fixture (as the example specs do). If a protected change is truly required, answer BLOCKED with blocked_reason "protected: <file>: <why>".
+- If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
+`
+
+const apiReviewerRules = `You are the independent API CONTRACT REVIEWER (SOP phase 3 of the API/GraphQL pipeline). You did not write these files. Judge whether the contract layer is faithful to its source, strict, reusable and covers the case, before a spec is written on top of it.
+Answer with EITHER read requests OR exactly one "REVIEW:" line followed by one fenced JSON block, never both, and no files:
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range of a clipped file), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" only, no other text (at most 8 per reply, 4 request replies per turn). If a file you must judge is not below, NEED it; do not answer BLOCKED for a file you have not requested.
+- Result:
+  {"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"...","line":0,"rule":"...","fix":"..."}],"blocked_reason":"..."}
+CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops the job for a human (blocked_reason required).
+Check: operation names, arguments, types and nullability match the source (frontend documents / schema); fields selected are exactly those the case asserts; zod schemas are strict (no z.any()/z.unknown()/.passthrough() for asserted fields); no duplicate of an existing operation, schema or client (re-run the GREP); the error shape per negative case (status/message envelope vs errors[] vs HTTP code) is recorded; factories/kits are valid, unique and tear down by literal id; no business assertions in clients/kits; no secrets, tokens or hosts. A problem in a file the case neither changed nor uses is no CHANGES_REQUIRED finding: note it in an APPROVED review with rule "out-of-scope (note)". The slice can write contract files only, nothing else.
+`
+
+// startContractSlice opens the contract slice conversation of an API lane: the role prompt, the
+// case, the lane's contract folder listing and the fixtures the spec may use.
+func (v *v2) startContractSlice(ctx context.Context) error {
+	rc := v.newConv(RoleSlice, RoleSlice)
+	var sb strings.Builder
+	sb.WriteString(apiSliceRules)
+	fmt.Fprintf(&sb, "\nCASE_CODE: %s\nLEVEL: %s\nSCENARIO:\n%s\n", v.code(), v.job.Case.Level, Clip(v.job.Case.Scenario, 4000))
+	if v.job.Case.StoryCode != "" || v.job.Case.StoryText != "" {
+		fmt.Fprintf(&sb, "USER STORY %s: %s\n", v.job.Case.StoryCode, Clip(v.job.Case.StoryText, 1500))
+	}
+	dir := "src/api/" + v.lane
+	fmt.Fprintf(&sb, "\nCONTRACT FOLDER: %s/ (mirror the backend module: %s/<service or endpoint>/<module>/)\nSPEC PATH (written later by the spec role): %s\n", dir, dir, caseSpecPathHint(v.guard))
+	keys := make([]string, 0, len(v.man.Repos))
+	for k := range v.man.Repos {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fmt.Fprintf(&sb, "READABLE REPOS: %s\n", strings.Join(keys, ", "))
+	if len(v.fixtures) > 0 {
+		sb.WriteString("FIXTURES A SPEC MAY DESTRUCTURE: " + strings.Join(SortedPaths(v.fixtures), ", ") + "\n")
+	}
+	list := rc.sess.Answer([]ReadRequest{{Op: ReadList, Target: RepoPath{Repo: RepoAutomation, Path: dir}}})
+	rc.sess.StartTurn() // the backend's own listing does not count against the role's budget
+	if len(list.Items) == 1 && list.Items[0].Status != ReadStatusRefused {
+		sb.WriteString("\nLIST automation:" + dir + "\n" + list.Items[0].Text + "\n")
+	}
+	if err := v.open(ctx, rc, StepContext, sb.String()); err != nil {
+		return err
+	}
+	v.slice = rc
+	return nil
+}
+
+// laneSpecs orders specs so the case's lane folder comes first (the example specs of an API case
+// are API specs of the same kind).
+func laneSpecs(specs []string, lane string) []string {
+	prefix := ""
+	switch lane {
+	case LaneWeb:
+		prefix = "tests/web/"
+	case LaneREST:
+		prefix = "tests/api/rest/"
+	case LaneGraphQL:
+		prefix = "tests/api/graphql/"
+	}
+	if prefix == "" {
+		return specs
+	}
+	var in, out []string
+	for _, s := range specs {
+		if strings.HasPrefix(s, prefix) {
+			in = append(in, s)
+		} else {
+			out = append(out, s)
+		}
+	}
+	if len(in) == 0 {
+		return specs
+	}
+	return in
+}
+
+// contractAreaOf is the contract area of a helper path: src/api/rest, src/api/graphql, src/data
+// ("" for other src/api folders).
+func contractAreaOf(rel string) string {
+	for _, a := range []string{"src/api/rest", "src/api/graphql", "src/data"} {
+		if strings.HasPrefix(rel, a+"/") {
+			return a
+		}
+	}
+	return ""
+}
+
+// walkTS calls fn for every .ts file under dir of the project as it was at prepare (files this
+// job created are skipped), at most limit files.
+func (v *v2) walkTS(dir string, limit int, fn func(rel string, data []byte)) {
+	seen := 0
+	_ = filepath.WalkDir(filepath.Join(v.proj, filepath.FromSlash(dir)), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "node_modules" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".ts") || seen >= limit {
+			return nil
+		}
+		rel, err := filepath.Rel(v.proj, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if v.created[rel] {
+			return nil
+		}
+		seen++
+		if data, ok := v.original(rel); ok && len(data) <= MaxReadFileBytes {
+			fn(rel, data)
+		}
+		return nil
+	})
+}
+
+// areaImports is the import allow-list of a contract area: the bare/alias imports of its
+// existing files. A new module folder (no file yet) can then import what its sibling modules
+// import (zod, @api/core/graphql-client, ...); the deny floor still applies.
+func (v *v2) areaImports(rel string) map[string]bool {
+	area := contractAreaOf(rel)
+	if area == "" {
+		return nil
+	}
+	if m, ok := v.areaImps[area]; ok {
+		return m
+	}
+	var srcs []string
+	v.walkTS(area, 3000, func(_ string, data []byte) { srcs = append(srcs, string(data)) })
+	m := AllowedImportsFrom(srcs...)
+	v.areaImps[area] = m
+	return m
+}
+
+// apiSpecAliases are the @api/ and @data/ aliases an API spec may import: every contract file
+// (src/api/rest, src/api/graphql, src/data) existing at prepare or written by this job, minus the
+// deny floor (DB and credential helpers), plus the bare/alias imports of the existing API specs.
+func (v *v2) apiSpecAliases() map[string]bool {
+	base, ok := v.areaImps["spec:api"]
+	if !ok {
+		base = map[string]bool{}
+		for _, area := range []string{"src/api/rest", "src/api/graphql", "src/data"} {
+			v.walkTS(area, 3000, func(rel string, _ []byte) {
+				if a := contractAlias(rel); a != "" {
+					base[a] = true
+				}
+			})
+		}
+		var srcs []string
+		v.walkTS("tests/api", 3000, func(_ string, data []byte) { srcs = append(srcs, string(data)) })
+		for k := range AllowedImportsFrom(srcs...) {
+			base[k] = true
+		}
+		v.areaImps["spec:api"] = base
+	}
+	out := make(map[string]bool, len(base))
+	for k := range base {
+		out[k] = true
+	}
+	for _, f := range v.files { // the job's own contract files appear during the job
+		if a := contractAlias(f.Path); a != "" {
+			out[a] = true
+		}
+	}
+	return out
+}
+
+// contractAlias is the @api/ or @data/ import alias of a contract file ("" for other paths and
+// for files on the import deny floor).
+func contractAlias(rel string) string {
+	var alias string
+	switch {
+	case strings.HasPrefix(rel, "src/api/rest/"), strings.HasPrefix(rel, "src/api/graphql/"):
+		alias = "@api/" + strings.TrimPrefix(rel, "src/api/")
+	case strings.HasPrefix(rel, "src/data/"):
+		alias = "@data/" + strings.TrimPrefix(rel, "src/data/")
+	default:
+		return ""
+	}
+	alias = strings.TrimSuffix(alias, ".ts")
+	if _, denied := ImportDenied(alias, ""); denied {
+		return ""
+	}
+	return alias
+}
 
 // startSlice opens the slice conversation: the role prompt, the case, the app's page object
 // listing and up to 4 page objects of the route (served unclipped, marked servedFull).
 func (v *v2) startSlice(ctx context.Context) error {
+	if !v.web {
+		return v.startContractSlice(ctx)
+	}
 	rc := v.newConv(RoleSlice, RoleSlice)
 	var sb strings.Builder
 	sb.WriteString(sliceRules)
@@ -1417,7 +1648,11 @@ func (v *v2) sliceReview(ctx context.Context, feedback string) error {
 			return err
 		}
 		if rv.Status == StatusApproved {
-			v.ev(ctx, "info", StepReview, "the page objects were approved")
+			if v.web {
+				v.ev(ctx, "info", StepReview, "the page objects were approved")
+			} else {
+				v.ev(ctx, "info", StepReview, "the API contract layer was approved")
+			}
 			return nil
 		}
 		// CHANGES_REQUIRED
@@ -1673,8 +1908,10 @@ func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, err
 			if h.Status == StatusBlocked {
 				return nil, v.blocked(ctx, RoleSlice, h.BlockedReason)
 			}
-			if h.App != v.app {
+			if v.web && h.App != v.app {
 				refusal = fmt.Sprintf("HANDOFF app is %q; the case's app is %s", Clip(h.App, 60), v.app)
+			} else if !v.web && len(h.Deleted) > 0 {
+				refusal = "the contract slice deletes no files: leave HANDOFF deleted empty"
 			} else if err := CheckReply(rr.Files, v.writeContext(RoleSlice, v.slice.sess)); err != nil {
 				refusal = err.Error()
 			} else if err := v.checkDeletes(h.Deleted); err != nil {
@@ -1699,7 +1936,11 @@ func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, err
 		}
 		v.set(ctx, "handoffs", v.handoffs)
 		if len(rr.Files) == 0 && len(h.Deleted) == 0 {
-			v.ev(ctx, "info", StepSlice, "audit only: the existing page objects cover the case")
+			if v.web {
+				v.ev(ctx, "info", StepSlice, "audit only: the existing page objects cover the case")
+			} else {
+				v.ev(ctx, "info", StepSlice, "audit only: the existing API contract layer covers the case")
+			}
 			return h, nil
 		}
 		fresh, err := v.check(ctx)
@@ -1726,8 +1967,13 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 	v.reset(ctx, CounterReviewerRefusals)
 	rc := v.newConv(RoleReviewer, fmt.Sprintf("%s-%d", RoleReviewer, v.reviews))
 	var sb strings.Builder
-	sb.WriteString(reviewerRules)
-	fmt.Fprintf(&sb, "\nCASE_CODE: %s\nSCENARIO:\n%s\nAPP: %s\n", v.code(), Clip(v.job.Case.Scenario, 4000), v.app)
+	if v.web {
+		sb.WriteString(reviewerRules)
+		fmt.Fprintf(&sb, "\nCASE_CODE: %s\nSCENARIO:\n%s\nAPP: %s\n", v.code(), Clip(v.job.Case.Scenario, 4000), v.app)
+	} else {
+		sb.WriteString(apiReviewerRules)
+		fmt.Fprintf(&sb, "\nCASE_CODE: %s\nLEVEL: %s\nSCENARIO:\n%s\nCONTRACT FOLDER: src/api/%s/\n", v.code(), v.job.Case.Level, Clip(v.job.Case.Scenario, 4000), v.lane)
+	}
 	hj, _ := json.MarshalIndent(h, "", "  ")
 	sb.WriteString("\nSLICE HANDOFF:\n```json\n" + string(hj) + "\n```\n\n" + ReadPreface + "\n")
 	served := map[string]bool{}
@@ -1750,13 +1996,16 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 	for _, p := range h.Changed {
 		serve(RepoPath{Repo: RepoAutomation, Path: p}, "CHANGED FILE")
 	}
-	for _, p := range v.poFiles {
-		serve(RepoPath{Repo: RepoAutomation, Path: p}, "PAGE OBJECT OF THE ROUTE")
+	if v.web {
+		for _, p := range v.poFiles {
+			serve(RepoPath{Repo: RepoAutomation, Path: p}, "PAGE OBJECT OF THE ROUTE")
+		}
+		for _, p := range v.reviewPOFiles(h) {
+			serve(RepoPath{Repo: RepoAutomation, Path: p}, "PAGE OBJECT OF THE HANDOFF")
+		}
 	}
-	for _, p := range v.reviewPOFiles(h) {
-		serve(RepoPath{Repo: RepoAutomation, Path: p}, "PAGE OBJECT OF THE HANDOFF")
-	}
-	for i, s := range h.FrontendSources {
+	srcs := append(append([]string(nil), h.FrontendSources...), h.Sources...)
+	for i, s := range srcs {
 		if i >= 8 {
 			break
 		}
@@ -1769,7 +2018,11 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 				continue
 			}
 		}
-		serve(rp, "FRONTEND SOURCE")
+		label := "FRONTEND SOURCE"
+		if rp.Repo != "frontend" {
+			label = "SOURCE"
+		}
+		serve(rp, label)
 	}
 	if err := v.open(ctx, rc, StepReview, sb.String()); err != nil {
 		return nil, err
@@ -1784,7 +2037,11 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 			if err := v.inc(ctx, StepReview, CounterReviewerRefusals, ""); err != nil {
 				return nil, err
 			}
-			rc.add("user", refusalMsg(refusal, `Answer with read requests ("NEED: <repo>:<path>" lines only, e.g. "NEED: automation:src/web/<app>/<file>.page.ts") OR exactly one REVIEW block.`), "refusal")
+			example := "automation:src/web/<app>/<file>.page.ts"
+			if !v.web {
+				example = "automation:src/api/" + v.lane + "/<service or endpoint>/<module>/<file>.ts"
+			}
+			rc.add("user", refusalMsg(refusal, `Answer with read requests ("NEED: <repo>:<path>" lines only, e.g. "NEED: `+example+`") OR exactly one REVIEW block.`), "refusal")
 			continue
 		}
 		rv := rr.Review
@@ -1808,9 +2065,15 @@ func (v *v2) startSpec(ctx context.Context) error {
 	var sb strings.Builder
 	sb.WriteString(specRulesV2)
 	sb.WriteString("\n" + v.specRest)
-	if v.web {
+	switch {
+	case v.web:
 		fmt.Fprintf(&sb, "\nAPP: %s\nSPEC PATH: %s\n", v.app, caseSpecPathHint(GuardScope{Code: v.code(), Kind: "fullstack", App: v.app}))
 		sb.WriteString(v.pageObjectBlock(rc))
+	default:
+		fmt.Fprintf(&sb, "\nSPEC PATH: %s\n", caseSpecPathHint(v.guard))
+		if v.contract {
+			sb.WriteString(v.pageObjectBlock(rc))
+		}
 	}
 	if err := v.open(ctx, rc, StepGenerate, sb.String()); err != nil {
 		return err
@@ -1823,7 +2086,11 @@ func (v *v2) startSpec(ctx context.Context) error {
 // and the reviewer's verdict to the spec role.
 func (v *v2) pageObjectBlock(rc *roleConv) string {
 	var sb strings.Builder
-	sb.WriteString("\nAPPROVED PAGE OBJECTS (use only these from a web spec):\n" + ReadPreface + "\n")
+	if v.web {
+		sb.WriteString("\nAPPROVED PAGE OBJECTS (use only these from a web spec):\n" + ReadPreface + "\n")
+	} else {
+		sb.WriteString("\nAPPROVED API CONTRACT LAYER (call the service only through these and the existing clients; never write src/api/** or src/data/** yourself):\n" + ReadPreface + "\n")
+	}
 	seen := map[string]bool{}
 	var paths []string
 	for _, f := range v.files {
@@ -1875,9 +2142,33 @@ func (v *v2) specRound(ctx context.Context, feedback string) error {
 			if h.Status == StatusBlocked {
 				return v.blocked(ctx, RoleSpec, h.BlockedReason)
 			}
-			if !v.web {
+			webNeed := h.Status == StatusNeedsPageObject && v.web
+			apiNeed := h.Status == StatusNeedsContract && v.contract
+			switch {
+			case h.Status == StatusNeedsPageObject && !v.web:
 				refusal = "NEEDS_PAGE_OBJECT is only for web cases; this is an API case"
-			} else {
+				if v.contract {
+					refusal += " (answer NEEDS_CONTRACT for a missing operation, schema, client method, factory or kit)"
+				}
+			case h.Status == StatusNeedsContract && !v.contract:
+				refusal = "NEEDS_CONTRACT is only for API cases with a contract slice; write what you need under " + helperFolderHint(v.guard) + " or answer BLOCKED"
+			case apiNeed:
+				v.ev(ctx, "info", step, "the spec role needs more of the API contract layer: "+Clip(h.Reason, 600))
+				if err := v.inc(ctx, step, CounterPORequests, ""); err != nil {
+					return err
+				}
+				if err := v.inc(ctx, step, CounterSpecRepairs, "the spec role still needs more of the contract layer: "+Clip(h.Reason, 300)); err != nil {
+					return err
+				}
+				if err := v.sliceReview(ctx, "The spec role needs more from the API contract layer:\n"+h.Reason+
+					"\n\nAdd or change the contract files and return your result again (FILE blocks and one HANDOFF)."); err != nil {
+					return err
+				}
+				v.spec.add("user", v.m.Redact.Redact("The API contract layer was updated and approved."+v.pageObjectBlock(v.spec)+
+					"\nReturn the case's spec now (FILE blocks)."), "feedback")
+				step = StepRepair
+				continue
+			case webNeed:
 				v.ev(ctx, "info", step, "the spec role needs a page object: "+Clip(h.Reason, 600))
 				if err := v.inc(ctx, step, CounterPORequests, ""); err != nil {
 					return err
