@@ -105,6 +105,7 @@ All `/api/cost/*` (except `/gateway`) read `ai_call_log` and take `from`/`to` (`
 | `/api/config/audit` | GET | Admin/DevOps: `config_audit` rows (no value column), `?scope=server|product:<id>` |
 | `/api/admin/restart/preview`, `/api/admin/restart` | GET, POST | real Admin: preview `{boot_id, pending, active_jobs}`; POST `{confirm:"restart", force?}` 202 then the restart hook (drain, exit 0); 409 `nothing_pending` / `restarting`, 503 without a hook |
 | `/api/products/{id}/runner-env[/import]` | GET, PUT, POST | `handleRunnerEnv` (`runner_env.go`): GET Admin/DevOps (secret values never returned); PUT `{vars:[{name,secret,value?}]}` and POST import `{text, mode}` real Admin. Sealed under `product:<id>`/`runner_env`; added as `params.env` on both executor submit paths (`withRunnerEnv`), never to `job_runs.payload` |
+| `/api/products/{id}/private-files[/{name}]` | GET, PUT, DELETE | `handlePrivateFiles` (`private_files.go`, AUTOMATION_PRIVATE_FILES.md): real Admin only; lists, shows (full content, audited `view`), writes `{content}` (JSON checked for `*.json`, 256 KiB) and deletes the git-ignored files of the automation clone's `test-data/private`; audit scope `repo:<id>`, key `private_file:<name>`; `Cache-Control: no-store` |
 | `/api/epic-batches/{id}/cancel` | POST | 200 the batch; 403; 404; 409 `bad_transition` unless running. Takes `caseAuto.mu`, so no job of the batch starts after it returns |
 
 Any other path returns 404 `Not Found` (`dispatchAuthenticated` default).

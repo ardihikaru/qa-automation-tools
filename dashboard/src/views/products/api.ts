@@ -258,3 +258,50 @@ export function mainRepo(p: Product): Repo | undefined {
 export function automationRepo(p: Product): Repo | undefined {
   return p.repos?.find((r) => r.is_automation);
 }
+
+// ---- private files of the automation repo (docs/designs/AUTOMATION_PRIVATE_FILES.md section 4) ----
+// Real Admin only (the server answers 403 otherwise). Content is never cached by the client.
+
+export interface PrivateFileEntry {
+  name: string;
+  size: number;
+  modified_at: string;
+  /** README.md and *.example.json: listed and readable, never written or deleted. */
+  read_only: boolean;
+}
+export interface PrivateFilesList {
+  automation_repo: { id: number; name: string };
+  dir: string;
+  files: PrivateFileEntry[];
+}
+export interface PrivateFile {
+  name: string;
+  content: string;
+  read_only: boolean;
+  modified_at: string;
+}
+
+const privateBase = (pid: number) => `/api/products/${pid}/private-files`;
+const privatePath = (pid: number, name: string) => `${privateBase(pid)}/${encodeURIComponent(name)}`;
+const noStore: RequestInit = { cache: 'no-store' };
+
+export const listPrivateFiles = (pid: number, signal?: AbortSignal) => api<PrivateFilesList>(privateBase(pid), { ...noStore, signal });
+export const getPrivateFile = (pid: number, name: string, signal?: AbortSignal) => api<PrivateFile>(privatePath(pid, name), { ...noStore, signal });
+export const putPrivateFile = (pid: number, name: string, content: string) =>
+  api<PrivateFile>(privatePath(pid, name), { method: 'PUT', body: JSON.stringify({ content }), cache: 'no-store' });
+export const deletePrivateFile = (pid: number, name: string) => api<void>(privatePath(pid, name), { method: 'DELETE' });
+
+/** The `code` of an API error body (e.g. `no_repo`, `not_ignored`, `invalid`, `forbidden`). */
+export const apiErrorCode = (e: unknown): string => (e instanceof ApiError && typeof e.body.code === 'string' ? e.body.code : '');
+
+const PRIVATE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
+export const PRIVATE_MAX_BYTES = 256 * 1024;
+export const isTemplateName = (n: string) => n.endsWith('.example.json');
+
+/** Mirrors the server's name rule for a new editable file. Returns an error text or null. */
+export function privateNameProblem(n: string): string | null {
+  if (!n) return 'Name is required.';
+  if (!PRIVATE_NAME_RE.test(n) || n.includes('..')) return 'Use 1 to 60 letters, digits, ".", "_" or "-", starting with a letter or digit.';
+  if (n === 'README.md' || isTemplateName(n)) return 'README.md and *.example.json are read-only templates.';
+  return null;
+}

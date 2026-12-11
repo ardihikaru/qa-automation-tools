@@ -19,7 +19,8 @@ JSON document under `runner_env`). Used by `cmd/server` (the boot overlay) and `
 - `store.go`: `Store{DB, Key}` with `Put` (seal + upsert + audit in one transaction), `Delete` (audit
   only when a row was deleted), `Get` (`ErrNotFound`, `ErrKeyMismatch`, `ErrUndecryptable`,
   `ErrDisabled`), `Rows` (for the overlay), `List` (metadata and a `Version` that changes on every
-  write; never a value), `Audit`, `RecordRestart`, `ProductScope(id)`, `JoinNames`.
+  write; never a value), `Audit`, `RecordRestart`, `RecordAudit` (an audit row with no sealed value; action `view` added for
+  AUTOMATION_PRIVATE_FILES.md), `ProductScope(id)`, `JoinNames`.
 - `overlay.go`: `Boot(ctx, store)` loads the key, snapshots the deploy env of every registry key
   (`BaseEnv`), applies every readable `server` row with `os.Setenv`, and returns a `BootState`
   (`BootID`, `Versions`, `Failed`, `Applied`); `Apply` is the pure part; `BootState.Pending(list)`
