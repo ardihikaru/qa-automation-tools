@@ -66,7 +66,7 @@ func ParseReply(reply string) (GeneratedFile, error) {
 
 // PathRe returns the only path pattern a generated spec may have for code.
 func PathRe(code string) *regexp.Regexp {
-	return regexp.MustCompile(`^tests/(?:web|api/rest)/[a-z0-9][a-z0-9_-]{0,40}/` + regexp.QuoteMeta(code) + `\.spec\.ts$`)
+	return regexp.MustCompile(`^tests/(?:web|api/rest|api/graphql/[a-z0-9][a-z0-9_-]{0,40})/[a-z0-9][a-z0-9_-]{0,40}/` + regexp.QuoteMeta(code) + `\.spec\.ts$`)
 }
 
 // ValidateOptions are the facts a generated file is checked against.
@@ -78,7 +78,7 @@ type ValidateOptions struct {
 	// test callback may only destructure these plus Playwright's built-ins.
 	Fixtures map[string]bool
 	// Kind is the repository kind GAOS asked for (GAOS_RELEASE_B.md §3.2): "be" allows only
-	// tests/api/rest/, "fullstack" only tests/web/; "" allows either.
+	// tests/api/ (rest or graphql), "fullstack" only tests/web/; "" allows either.
 	Kind string
 	// UpdatePath is set on an update: the file must be returned at exactly this existing path
 	// (which may be any runnable spec folder, e.g. tests/api/graphql/), instead of PathRe's.
@@ -196,12 +196,12 @@ func Validate(f GeneratedFile, o ValidateOptions) error {
 			return fmt.Errorf("the path must be the existing spec %s", o.UpdatePath)
 		}
 	case !PathRe(o.Code).MatchString(f.Path) || path.Clean(f.Path) != f.Path:
-		return fmt.Errorf("the path must be tests/<web|api/rest>/<module>/%s.spec.ts", o.Code)
+		return fmt.Errorf("the path must be tests/<web/<app>|api/rest/<service>|api/graphql/<endpoint>/<module>>/%s.spec.ts", o.Code)
 	}
 	switch {
 	case o.UpdatePath != "":
-	case o.Kind == "be" && !strings.HasPrefix(f.Path, "tests/api/rest/"):
-		return fmt.Errorf("this repository is backend only: the path must be tests/api/rest/<module>/%s.spec.ts", o.Code)
+	case o.Kind == "be" && !strings.HasPrefix(f.Path, "tests/api/"):
+		return fmt.Errorf("this repository is backend only: the path must be tests/api/rest/<service>/%s.spec.ts or tests/api/graphql/<endpoint>/<module>/%s.spec.ts", o.Code, o.Code)
 	case o.Kind == "fullstack" && !strings.HasPrefix(f.Path, "tests/web/"):
 		return fmt.Errorf("this case is a browser case: the path must be tests/web/<app>/%s.spec.ts", o.Code)
 	case !webAppOK(f.Path, o.WebApps):

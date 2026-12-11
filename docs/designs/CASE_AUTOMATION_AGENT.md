@@ -26,7 +26,7 @@ Status: **Draft rev 3, reviewed together with its implementation in one PR** (20
 * No staging DB residue query. The QA tools have no SUT DB access; the PR evidence says `residue: not verified by the QA tools`, and every written test that creates data must register `cleanup.add(...)` (lint, §6.4).
 * The standards repo's helper scripts (`map-page.mjs`, `audit-coverage.mjs`) are not run. The slice role reads the frontend source through the read protocol instead.
 * No egress firewall for the executor (a residual risk shared with v1, §11; follow-up, not part of this spec).
-* `MOB` cases stay `not_runnable`; `GQL` cases keep today's behaviour (`PathRe` allows only `tests/web/` and `tests/api/rest/`, so neither version creates them); self-hosted git hosts keep their current PR rules.
+* `MOB` cases stay `not_runnable`; self-hosted git hosts keep their current PR rules. `GQL` cases are created in `tests/api/graphql/<endpoint>/<module>/` (§7.3).
 
 ## 3. Decisions
 
@@ -211,6 +211,16 @@ prepare ─ context ─┬─ [WEB] slice ─ check ─ review ─┬─ APPROVE
 * **approval**: unchanged doors and record. The card and the GAOS item add: files per role, the slice handoff summary, the last review verdict and finding count, the check result, and `passed N×`. *Needs changes* text goes to the spec role (new spec round); it may answer `NEEDS_PAGE_OBJECT`.
 * **push / pr**: unchanged guards. `Commit(ctx, ws, message, rels []string)` commits exactly `payload.files[]` plus the epic file. The PR body follows `manifest.pr_template` if set, else today's body, and always contains the SOP §10 evidence block (`TEST_ENV: staging`, the `case_run` command with `--repeat-each`, `residue: not verified by the QA tools`). No auto-merge (decision 9).
 * **Resume / orphans**: v1 rules, with `payload.files[] = [{path, role}]` replacing `spec_path`. A v2 job resumed at approval re-checks every entry against §6.2 for its role and that it exists in the worktree; any failure fails the job ("cannot resume: <path>"). The pinned read-only worktrees are re-created at the SHAs in `agent_sources`.
+
+### 7.3 API lanes: contract slice → contract review → spec
+
+The automation repo's API/GraphQL SOP (`docs/api-e2e-pipeline.md`) has the same phases as the web SOP, but phases 2–3 build and review the **API contract layer** (operations, zod schemas, clients, factories, kits) instead of page objects.
+
+* **Lane.** `LaneForLevel(case.level)`: `WEB`/`E2E` → `web`, `API`/`REST` → `rest`, `GQL`/`GRAPHQL` → `graphql`. The level wins over the GAOS kind; the kind decides only an unknown level (`fullstack` → web), and a `be` repo never runs the web lane.
+* **Manifest `api` block** (optional): `{"roles": {slice, reviewer, spec}, "always": [...]}` with the same rules as the top level (§4). An API-lane job uses `Manifest.ForAPI()` (the api roles and always files, everything else from the top level). Without the block an API case runs the spec role alone, as before (no contract phase).
+* **Contract slice** (role `slice` on an API lane): writes `src/api/<lane>/<service or endpoint>/**/*.ts` and `src/data/**/*.ts` only (`src/api/core/**`, `src/fixtures/**` and `*.db.ts` stay protected), deletes nothing, and returns the slice HANDOFF with `app` = service/endpoint, `route` = operation(s) or route, and `sources` (`<repo>:<path>` of what it read). The import allow-list of a helper is the imports of its directory **plus** those of its whole area (`src/api/rest`, `src/api/graphql`, `src/data`), so a new module folder can import `zod` and `@api/core/graphql-client` like its siblings; the deny floor still applies.
+* **Contract review** (role `reviewer`): built-in API reviewer rules (faithful to the source, strict schemas, exact field selection, no duplicates, error shape per case, teardown by literal id) plus the manifest prompt; serves the changed files and the handoff's `frontend_sources`/`sources`.
+* **Spec**: the case spec at `tests/api/rest/<service>/<CODE>.spec.ts` or `tests/api/graphql/<endpoint>/<module>/<CODE>.spec.ts` (`PathRe`), helpers in that folder only; it may import every `@api/<rest|graphql>/…` and `@data/…` contract file (existing or written by the job, minus the deny floor). It may not write `src/api/**`/`src/data/**` while a contract slice runs: it answers `{"status":"NEEDS_CONTRACT","reason":"…"}` instead, which counts like `NEEDS_PAGE_OBJECT` (`po_requests`, `spec_repairs`) and goes back through slice → check → review.
 
 ## 8. Executor contract changes (`playwright-executor`)
 

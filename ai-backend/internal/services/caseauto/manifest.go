@@ -56,6 +56,16 @@ type Manifest struct {
 	ExtraImports ExtraImports      `json:"extra_imports"`
 	PRTemplate   string            `json:"pr_template"`
 	RepeatEach   RepeatEach        `json:"repeat_each"`
+	// API is the API/GraphQL pipeline (the automation repo's docs/api-e2e-pipeline.md): the
+	// prompts and always files of its contract slice, contract reviewer and spec roles. Absent =
+	// an API case runs the spec role alone with the top-level prompts (no contract phase).
+	API *ManifestPipeline `json:"api,omitempty"`
+}
+
+// ManifestPipeline is the role prompts and always files of one pipeline (manifest.api).
+type ManifestPipeline struct {
+	Roles  ManifestRoles `json:"roles"`
+	Always []AlwaysEntry `json:"always"`
 }
 
 // ManifestRoot is one read root: a directory of a repo, pinned at the SHA of Branch (default:
@@ -206,6 +216,19 @@ func (m *Manifest) RolePrompts(role string) []string {
 	return rp.Prompt
 }
 
+// ForAPI returns the manifest an API-path job uses: a copy whose roles and always files are
+// manifest.api's. Without manifest.api it returns m itself.
+func (m *Manifest) ForAPI() *Manifest {
+	if m.API == nil {
+		return m
+	}
+	c := *m
+	c.Roles = m.API.Roles
+	c.Always = m.API.Always
+	c.API = nil
+	return &c
+}
+
 // RepeatFor returns the case_run repeat count for a web (web=true) or API case.
 func (m *Manifest) RepeatFor(web bool) int {
 	if web {
@@ -340,42 +363,12 @@ func (m *Manifest) Check(productRepos []string, automationRepo string) error {
 		return nil
 	}
 
-	// roles
-	for _, role := range []string{RoleSlice, RoleReviewer, RoleSpec} {
-		ps := m.RolePrompts(role)
-		if len(ps) == 0 {
-			return fmt.Errorf("manifest: roles.%s needs at least one prompt path", role)
-		}
-		if len(ps) > maxManifestList {
-			return fmt.Errorf("manifest: roles.%s has too many prompt paths", role)
-		}
-		for i, p := range ps {
-			if err := readable(fmt.Sprintf("roles.%s.prompt[%d]", role, i), p); err != nil {
-				return err
-			}
-		}
+	if err := m.checkRolesAlways("", m.Roles, m.Always, readable); err != nil {
+		return err
 	}
-
-	// always
-	if len(m.Always) > maxManifestList {
-		return errors.New("manifest: too many always entries")
-	}
-	for i, a := range m.Always {
-		if err := readable(fmt.Sprintf("always[%d].file", i), a.File); err != nil {
+	if m.API != nil {
+		if err := m.checkRolesAlways("api.", m.API.Roles, m.API.Always, readable); err != nil {
 			return err
-		}
-		for role, prefixes := range a.Sections {
-			if role != RoleSlice && role != RoleReviewer && role != RoleSpec {
-				return fmt.Errorf("manifest: always[%d].sections names an unknown role %q", i, Clip(role, 40))
-			}
-			if len(prefixes) == 0 || len(prefixes) > maxSectionPrefixN {
-				return fmt.Errorf("manifest: always[%d].sections.%s must list 1..%d heading prefixes", i, role, maxSectionPrefixN)
-			}
-			for _, p := range prefixes {
-				if !strings.HasPrefix(p, "#") || strings.TrimSpace(p) != p || strings.ContainsAny(p, "\r\n") {
-					return fmt.Errorf("manifest: always[%d].sections.%s: %q is not a heading prefix", i, role, Clip(p, 40))
-				}
-			}
 		}
 	}
 
@@ -433,6 +426,52 @@ func (m *Manifest) Check(productRepos []string, automationRepo string) error {
 			return fmt.Errorf("manifest: repeat_each.%s must be 1..%d", name, MaxRepeatEach)
 		}
 	}
+	return nil
+}
+
+// checkRolesAlways checks one pipeline's roles (every role needs a readable prompt) and always
+// entries (readable files, known roles, heading prefixes). prefix names the field ("" or "api.").
+func (m *Manifest) checkRolesAlways(prefix string, roles ManifestRoles, always []AlwaysEntry, readable func(field, s string) error) error {
+	view := Manifest{Roles: roles}
+	// roles
+	for _, role := range []string{RoleSlice, RoleReviewer, RoleSpec} {
+		ps := view.RolePrompts(role)
+		if len(ps) == 0 {
+			return fmt.Errorf("manifest: "+prefix+"roles.%s needs at least one prompt path", role)
+		}
+		if len(ps) > maxManifestList {
+			return fmt.Errorf("manifest: "+prefix+"roles.%s has too many prompt paths", role)
+		}
+		for i, p := range ps {
+			if err := readable(fmt.Sprintf(prefix+"roles.%s.prompt[%d]", role, i), p); err != nil {
+				return err
+			}
+		}
+	}
+
+	// always
+	if len(always) > maxManifestList {
+		return fmt.Errorf("manifest: too many %salways entries", prefix)
+	}
+	for i, a := range always {
+		if err := readable(fmt.Sprintf(prefix+"always[%d].file", i), a.File); err != nil {
+			return err
+		}
+		for role, prefixes := range a.Sections {
+			if role != RoleSlice && role != RoleReviewer && role != RoleSpec {
+				return fmt.Errorf("manifest: "+prefix+"always[%d].sections names an unknown role %q", i, Clip(role, 40))
+			}
+			if len(prefixes) == 0 || len(prefixes) > maxSectionPrefixN {
+				return fmt.Errorf("manifest: "+prefix+"always[%d].sections.%s must list 1..%d heading prefixes", i, role, maxSectionPrefixN)
+			}
+			for _, p := range prefixes {
+				if !strings.HasPrefix(p, "#") || strings.TrimSpace(p) != p || strings.ContainsAny(p, "\r\n") {
+					return fmt.Errorf("manifest: "+prefix+"always[%d].sections.%s: %q is not a heading prefix", i, role, Clip(p, 40))
+				}
+			}
+		}
+	}
+
 	return nil
 }
 
