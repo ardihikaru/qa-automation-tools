@@ -42,6 +42,7 @@ import { LangToggle, TranslateHint } from './TypingLang';
 import FeaturePicker, { FeatureOption } from './FeaturePicker';
 import SearchSelect, { SelectOption } from '../../components/SearchSelect';
 import { codeNameOptions, storyOptions as storyPickerRows, withCurrent } from './pickerOptions';
+import { useAiEnabled } from '../../lib/ai';
 
 export type EditTarget =
   | { kind: 'module_create'; parts: { code: string; name: string }[]; partCode?: string }
@@ -140,7 +141,8 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   const wantsSubs = kind === 'feature_create' || kind === 'feature_update';
   const modulePicker = target.kind === 'feature_create' && target.modules ? target.modules : null;
 
-  const [lang, setLang] = useState<Lang>(language);
+  const aiOn = useAiEnabled();
+  const [lang, setLang] = useState<Lang>(aiOn ? language : 'en');
   const [base, setBase] = useState<Base | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadTry, setLoadTry] = useState(0);

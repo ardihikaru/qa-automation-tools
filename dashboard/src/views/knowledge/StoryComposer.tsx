@@ -28,6 +28,7 @@ import { epicOptions } from './pickerOptions';
 import { LangToggle } from './TypingLang';
 import { CaseLinksEditor, LinkRow, MermaidEditor, areaCls } from './StoryAuthoring';
 import type { KbLang } from './lang';
+import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
 
 interface Props {
   pid: number;
@@ -87,7 +88,8 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
   // step 1
   const [epic, setEpic] = useState('');
   const [featureCodes, setFeatureCodes] = useState<string[]>([]);
-  const [lang, setLang] = useState<KbLang>(language);
+  const aiOn = useAiEnabled();
+  const [lang, setLang] = useState<KbLang>(aiOn ? language : 'en');
   const [text, setText] = useState('');
   // the AI call
   const [composingSince, setComposingSince] = useState<number | null>(null);
@@ -280,7 +282,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
                   Back to the proposal
                 </button>
               )}
-              <SubmitButton type="submit" className="btn btn-primary" loading={composing} loadingLabel="Asking the AI…">
+              <SubmitButton type="submit" className="btn btn-primary" loading={composing} loadingLabel="Asking the AI…" disabled={!aiOn} title={aiOn ? undefined : AI_OFF_HINT}>
                 <Sparkles className="w-4 h-4" aria-hidden="true" /> Ask AI
               </SubmitButton>
             </div>
@@ -423,7 +425,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
                 <button type="button" className="btn btn-secondary inline-flex items-center gap-1.5" disabled={composing || submitting} onClick={() => setStep('describe')}>
                   <ArrowLeft className="w-4 h-4" aria-hidden="true" /> Edit the description
                 </button>
-                <SubmitButton className="btn btn-secondary" loading={composing} loadingLabel="Asking the AI…" disabled={submitting} onClick={() => void ask()}>
+                <SubmitButton className="btn btn-secondary" loading={composing} loadingLabel="Asking the AI…" disabled={!aiOn || submitting} title={aiOn ? undefined : AI_OFF_HINT} onClick={() => void ask()}>
                   <RefreshCw className="w-4 h-4" aria-hidden="true" /> Regenerate
                 </SubmitButton>
               </div>

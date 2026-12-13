@@ -8,6 +8,7 @@ import { useUnsavedChangesGuard } from '../lib/useUnsavedChangesGuard';
 import IntegrationsTab from './settings/IntegrationsTab';
 import HistoryTab from './settings/HistoryTab';
 import { canSeeConfig } from './settings/api';
+import { useAi } from '../lib/ai';
 
 interface SettingsResponse {
   ai: {
@@ -113,6 +114,61 @@ function TimezoneCard({ zone, canEdit }: { zone: string; canEdit: boolean }) {
         )}
       </div>
     </section>
+  );
+}
+
+// The AI switch. Off (the default) means no model is called and every action that needs one is refused.
+function AiSwitch({ canEdit }: { canEdit: boolean }) {
+  const { enabled, setEnabled } = useAi();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const toggle = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await setEnabled(!enabled);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not change the AI setting');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pb-3 mb-1 border-b border-gray-100 space-y-1">
+      <div className="flex items-center justify-between gap-3">
+        <span id="ai-switch-label" className="text-sm font-medium text-gray-900">
+          AI agents
+        </span>
+        <span className="inline-flex items-center gap-2 text-sm text-gray-700">
+          <span aria-hidden="true">{enabled ? 'On' : 'Off'}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={enabled}
+            aria-labelledby="ai-switch-label"
+            aria-describedby="ai-switch-help"
+            aria-busy={busy}
+            disabled={!canEdit || busy}
+            onClick={toggle}
+            className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${enabled ? 'bg-primary-600' : 'bg-gray-300'}`}
+          >
+            <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow motion-safe:transition-transform ${enabled ? 'translate-x-5' : ''}`} />
+          </button>
+        </span>
+      </div>
+      <p id="ai-switch-help" className="text-xs text-gray-500">
+        {enabled ? 'Models are called for automation, translation, story composing and summaries.' : 'No model is called. Creating automation, translation, story composing, policy drafting and summaries are disabled. Running existing specs still works.'}
+        {!canEdit && ' Only an Admin or DevOps can change this.'}
+      </p>
+      {err && (
+        <p role="alert" className="text-sm text-red-700 break-words">
+          {err}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -243,7 +299,9 @@ function OverviewTab() {
                 </span>
               )}
             </div>
-            <dl className="card-body">
+            <div className="card-body">
+              <AiSwitch canEdit={canEditZone} />
+              <dl>
               <Row label="Provider">{data.ai.provider || '—'}</Row>
               <Row label="Gateway">
                 {data.ai.gateway} <span className="text-gray-500">({data.ai.gateway_host || 'unset'})</span>
@@ -255,7 +313,8 @@ function OverviewTab() {
               <Row label="Health">
                 <span className={statusBadge(data.ai.health)}>{data.ai.health}</span>
               </Row>
-            </dl>
+              </dl>
+            </div>
           </section>
 
           <section className="card">

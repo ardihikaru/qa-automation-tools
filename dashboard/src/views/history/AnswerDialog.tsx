@@ -8,6 +8,7 @@ import { ApiError } from '../products/api';
 import { entityHref, errorText, formatMs } from '../knowledge/api';
 import { jobHref } from '../knowledge/CaseAutomation';
 import { AnswerResult, Decision, WaitingApproval, answerFromHistory, answerSourceLabel } from './api';
+import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
 
 const OPTIONS: { value: Decision; label: string; hint: string }[] = [
   { value: 'approve', label: 'Approve', hint: 'Commit, push the branch and open the pull request.' },
@@ -42,6 +43,7 @@ function conflictText(body: Record<string, unknown>): string {
 
 export default function AnswerDialog({ item, onClose, onAnswered }: { item: WaitingApproval; onClose: () => void; onAnswered: () => void }) {
   const [decision, setDecision] = useState<Decision | null>(null);
+  const aiOn = useAiEnabled();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -135,13 +137,16 @@ export default function AnswerDialog({ item, onClose, onAnswered }: { item: Wait
           <fieldset>
             <legend className="text-sm font-medium text-gray-700 mb-1">Your answer</legend>
             <div className="space-y-1">
-              {OPTIONS.map((o) => (
+              {OPTIONS.map((o) => {
+                const off = o.value === 'changes' && !aiOn;
+                return (
                 <label key={o.value} className="flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-gray-50 cursor-pointer">
                   <input
                     type="radio"
                     name="decision"
                     value={o.value}
                     checked={decision === o.value}
+                    disabled={off}
                     onChange={() => {
                       setDecision(o.value);
                       setErr(null);
@@ -149,10 +154,11 @@ export default function AnswerDialog({ item, onClose, onAnswered }: { item: Wait
                     className="mt-1"
                   />
                   <span className="text-sm">
-                    <span className="font-medium text-gray-900">{o.label}</span> <span className="text-gray-500">{o.hint}</span>
+                    <span className="font-medium text-gray-900">{o.label}</span> <span className="text-gray-500">{off ? `${AI_OFF_HINT}.` : o.hint}</span>
                   </span>
                 </label>
-              ))}
+                );
+              })}
             </div>
           </fieldset>
           <div>

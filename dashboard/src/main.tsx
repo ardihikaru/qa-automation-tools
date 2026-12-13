@@ -5,14 +5,17 @@ import App from './App';
 import { AuthProvider } from './auth/AuthContext';
 import { ToastProvider } from './components/Toast';
 import './index.css';
+import { AiStatusProvider } from './lib/ai';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <BrowserRouter>
       <AuthProvider>
-        <ToastProvider>
-          <App />
-        </ToastProvider>
+        <AiStatusProvider>
+          <ToastProvider>
+            <App />
+          </ToastProvider>
+        </AiStatusProvider>
       </AuthProvider>
     </BrowserRouter>
   </React.StrictMode>

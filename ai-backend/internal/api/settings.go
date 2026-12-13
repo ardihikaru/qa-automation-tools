@@ -2,12 +2,18 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // zone database for time.LoadLocation on hosts without one
+
+	"github.com/qa-automation/ai-backend/internal/services/ai"
 )
 
 // DefaultTimezone is the system timezone until app_settings says otherwise.
@@ -38,6 +44,7 @@ type settingsAI struct {
 	TimeoutSeconds int    `json:"timeout_seconds"`
 	Health         string `json:"health"`
 	Pinned         bool   `json:"pinned"`
+	Enabled        bool   `json:"enabled"` // the AI switch (app_settings.ai_enabled), off by default
 }
 
 type settingsResponse struct {
@@ -112,6 +119,78 @@ ON DUPLICATE KEY UPDATE v = VALUES(v), updated_by = VALUES(updated_by), updated_
 	writeJSON(w, http.StatusOK, map[string]string{"timezone": body.Timezone})
 }
 
+const (
+	codeAIDisabled    = "ai_disabled"
+	aiSettingDeadline = 3 * time.Second
+)
+
+// AIEnabled is the AI switch. It is read on every use, so it needs no restart. A missing row, a
+// read error or no database all mean off.
+func (r *Router) AIEnabled() bool {
+	d := r.getDB()
+	if d == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), aiSettingDeadline)
+	defer cancel()
+	var v string
+	err := d.QueryRow(ctx, `SELECT v FROM app_settings WHERE k = 'ai_enabled'`).Scan(&v)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("settings: reading the AI switch: %v", err)
+		}
+		return false
+	}
+	return v == "true"
+}
+
+// aiOff reports that the AI service is there and switched off.
+func (r *Router) aiOff() bool { return r.aiService != nil && !r.aiService.Enabled() }
+
+func writeAIDisabled(w http.ResponseWriter) {
+	writeCodedError(w, http.StatusServiceUnavailable, codeAIDisabled, ai.ErrDisabled.Error())
+}
+
+// handleSettingsAI serves GET /api/settings/ai (any user) and PUT {enabled} (Admin, DevOps).
+func (r *Router) handleSettingsAI(w http.ResponseWriter, req *http.Request) {
+	switch req.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]bool{"enabled": r.AIEnabled()})
+		return
+	case http.MethodPut:
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !canToggleWork(req) {
+		writeJSONError(w, http.StatusForbidden, "only Admin or DevOps can turn AI on or off")
+		return
+	}
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeStrictJSON(w, req, 1<<10, &body) {
+		return
+	}
+	if body.Enabled == nil {
+		writeJSONError(w, http.StatusBadRequest, "enabled must be true or false")
+		return
+	}
+	d := r.getDB()
+	if d == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "database not available")
+		return
+	}
+	if _, err := d.Exec(req.Context(), `INSERT INTO app_settings (k, v, updated_by, updated_at) VALUES ('ai_enabled', ?, ?, UTC_TIMESTAMP())
+ON DUPLICATE KEY UPDATE v = VALUES(v), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`, strconv.FormatBool(*body.Enabled), userID(req)); err != nil {
+		log.Printf("settings: writing the AI switch: %v", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	log.Printf("settings: AI switched enabled=%v by %s", *body.Enabled, userID(req))
+	writeJSON(w, http.StatusOK, map[string]bool{"enabled": *body.Enabled})
+}
+
 // hostOnly strips scheme, userinfo, path and query so nothing sensitive leaks.
 func hostOnly(raw string) string {
 	if raw == "" {
@@ -161,6 +240,7 @@ func (r *Router) handleSettings(w http.ResponseWriter, req *http.Request) {
 			NoFallback:     s.NoFallback,
 			TimeoutSeconds: s.TimeoutSeconds,
 			Health:         aiHealth,
+			Enabled:        r.AIEnabled(),
 			Pinned:         s.AIProvider == "ai-manager" && s.ManagerProvider != "" && s.NoFallback,
 		},
 		Executor: map[string]string{

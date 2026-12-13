@@ -278,7 +278,8 @@ func (p *Proposer) await(ctx context.Context, job ProposalJob, d Draft, ext stri
 		gctx += "\nJob: " + job.JobURL
 	}
 	a, err := caseauto.AwaitApproval(ctx, caseauto.AwaitDeps{
-		Approvals: p.Approvals, Inbox: inbox, Poll: p.Poll, GaosPoll: p.GaosPoll, TTL: p.TTL, Now: p.Now, Sleep: p.Sleep,
+		HoldChanges: func() bool { return ai.Off(p.LLM) },
+		Approvals:   p.Approvals, Inbox: inbox, Poll: p.Poll, GaosPoll: p.GaosPoll, TTL: p.TTL, Now: p.Now, Sleep: p.Sleep,
 		Event: func(level, msg string) { p.ev(ctx, job, level, caseauto.StepApproval, msg) },
 	}, caseauto.AwaitRequest{
 		JobID: job.ID, ProductID: job.ProductID, ExternalID: ext, GaosProductID: job.GaosProductID, LogPrefix: "learnloop",

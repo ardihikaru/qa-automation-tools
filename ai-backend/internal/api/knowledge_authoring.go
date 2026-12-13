@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/qa-automation/ai-backend/internal/services/ai"
 	"github.com/qa-automation/ai-backend/internal/services/knowledge"
 )
 
@@ -72,6 +73,8 @@ func (r *Router) handleStoryAuthoring(w http.ResponseWriter, req *http.Request, 
 func writeComposeError(w http.ResponseWriter, err error) {
 	var ce *knowledge.ComposeError
 	switch {
+	case errors.Is(err, ai.ErrDisabled):
+		writeAIDisabled(w)
 	case errors.Is(err, knowledge.ErrComposeDisabled):
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.As(err, &ce):

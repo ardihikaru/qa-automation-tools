@@ -751,7 +751,8 @@ func (m *Machine) approve(ctx context.Context, r *run, ext string) (*Approval, e
 		inbox = m.Inbox
 	}
 	a, err := AwaitApproval(ctx, AwaitDeps{
-		Approvals: m.Approvals, Inbox: inbox, Poll: m.Poll, GaosPoll: m.GaosPoll, TTL: m.ApprovalTTL,
+		HoldChanges: func() bool { return ai.Off(m.LLM) },
+		Approvals:   m.Approvals, Inbox: inbox, Poll: m.Poll, GaosPoll: m.GaosPoll, TTL: m.ApprovalTTL,
 		Now: m.now, Sleep: m.sleep,
 		Event: func(level, msg string) { m.ev(ctx, job, level, StepApproval, msg) },
 	}, AwaitRequest{

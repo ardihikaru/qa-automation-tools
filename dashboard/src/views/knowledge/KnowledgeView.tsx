@@ -37,6 +37,7 @@ import DraftInfoTip from './DraftInfo';
 import StoryComposer from './StoryComposer';
 import TranslationStatusChip from './TranslationStatus';
 import { DEFAULT_PAGE_SIZE, Paging, parsePage, parseSize } from './paging';
+import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
 
 const TABS = [
   { id: 'modules', label: 'Modules' },
@@ -79,6 +80,7 @@ export default function KnowledgeView() {
   const [draft, setDraft] = useState<{ kind: DraftKind; existing?: StoryDetail | TestCaseDetail } | null>(null);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
+  const aiOn = useAiEnabled();
   // The drawer keeps showing the last entity while it slides out.
   const [shown, setShown] = useState<Target | null>(target);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -313,7 +315,7 @@ export default function KnowledgeView() {
                     </button>
                     <DraftInfoTip variant="story" />
                   </span>
-                  <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setComposerOpen(true)}>
+                  <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8 disabled:opacity-50 disabled:cursor-not-allowed" onClick={() => setComposerOpen(true)} disabled={!aiOn} title={aiOn ? undefined : AI_OFF_HINT}>
                     <Sparkles className="w-4 h-4" aria-hidden="true" /> New story (AI)
                   </button>
                   <span className="inline-flex items-center">

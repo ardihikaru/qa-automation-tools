@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/qa-automation/ai-backend/internal/auth"
+	"github.com/qa-automation/ai-backend/internal/services/ai"
 	"github.com/qa-automation/ai-backend/internal/services/knowledge"
 )
 
@@ -69,6 +70,8 @@ func writeKnowledgeError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, knowledge.ErrExportTooLarge):
 		writeJSONError(w, http.StatusRequestEntityTooLarge, err.Error())
+	case errors.Is(err, ai.ErrDisabled):
+		writeAIDisabled(w)
 	case errors.Is(err, knowledge.ErrTranslationDisabled):
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.As(err, &draftErr):

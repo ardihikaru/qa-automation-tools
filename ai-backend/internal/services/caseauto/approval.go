@@ -24,6 +24,8 @@ type AwaitDeps struct {
 	Sleep     func(ctx context.Context, d time.Duration) error
 	// Event writes one job event of step approval (already redacted by the caller's sink).
 	Event func(level, msg string)
+	// HoldChanges, when true, leaves a "Needs changes" answer unrecorded (AI is switched off).
+	HoldChanges func() bool
 }
 
 // AwaitRequest is one approval round.
@@ -126,7 +128,9 @@ func AwaitApproval(ctx context.Context, d AwaitDeps, req AwaitRequest) (*Approva
 			if it, err := d.Inbox.GetInboxItem(ctx, req.GaosProductID, ext); err == nil {
 				switch it.Status {
 				case gaossync.InboxAnswered:
-					if st, ok := DecisionFromAnswer(it.OptionLabel, string(it.Choice)); ok {
+					st, ok := DecisionFromAnswer(it.OptionLabel, string(it.Choice))
+					// "Needs changes" is left in the Inbox while it cannot be acted on.
+					if ok && !(st == ApprovalChanges && d.HoldChanges != nil && d.HoldChanges()) {
 						_, _ = d.answer(ctx, ext, st, AnswerMeta{By: "gaos", Text: Clip(it.Text, 1000), Source: SourceGAOS,
 							Actor: ActorFromDetail(it.Source), Detail: it.Source})
 						continue

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,6 +13,9 @@ import (
 	"github.com/qa-automation/ai-backend/internal/config"
 	"github.com/qa-automation/ai-backend/internal/models"
 )
+
+// ErrDisabled is returned instead of calling a model while AI is switched off in Configuration.
+var ErrDisabled = errors.New("AI is turned off in Configuration")
 
 // Service is the backend's AI facade. All LLM traffic goes through a ChatProvider
 // (default: ai-manager over WireGuard; fallback: MiniMax direct).
@@ -30,6 +34,7 @@ type Service struct {
 	lastUsage ChatResult
 	recorder  CallRecorder
 	convStore ConversationStore
+	gate      func() bool
 }
 
 // SetConversationStore installs the store that keeps every exchange (AI_CONVERSATIONS.md).
@@ -45,6 +50,24 @@ func (s *Service) SetRecorder(r CallRecorder) {
 	s.usageMu.Lock()
 	s.recorder = r
 	s.usageMu.Unlock()
+}
+
+// SetGate installs the on/off switch, asked before every use. nil = always on (tests, CLI tools).
+func (s *Service) SetGate(gate func() bool) {
+	s.usageMu.Lock()
+	s.gate = gate
+	s.usageMu.Unlock()
+}
+
+// Enabled reports whether the switch allows AI. It says nothing about credentials.
+func (s *Service) Enabled() bool {
+	if s == nil {
+		return false
+	}
+	s.usageMu.Lock()
+	gate := s.gate
+	s.usageMu.Unlock()
+	return gate == nil || gate()
 }
 
 // NewService creates a MiniMax-backed AI service (legacy constructor).
@@ -93,9 +116,14 @@ func (s *Service) Upstream() string {
 	return s.provider.Upstream()
 }
 
-// Configured reports whether the active provider has the credentials it needs.
-func (s *Service) Configured() bool {
+// Ready reports whether the active provider has the credentials it needs, whatever the switch says.
+func (s *Service) Ready() bool {
 	return s != nil && s.provider != nil && s.provider.Configured()
+}
+
+// Configured reports whether AI can be used now: Ready and switched on.
+func (s *Service) Configured() bool {
+	return s.Ready() && s.Enabled()
 }
 
 // Health returns the active provider's health ("ok", "configured", "not_configured", ...).
@@ -127,6 +155,9 @@ func (s *Service) ChatFeature(prompt, feature string) (string, error) {
 func (s *Service) ChatMessages(ctx context.Context, messages []models.Message, opts ChatOpts) (string, error) {
 	if s == nil || s.provider == nil {
 		return "", fmt.Errorf("AI service not initialised")
+	}
+	if !s.Enabled() {
+		return "", ErrDisabled
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()

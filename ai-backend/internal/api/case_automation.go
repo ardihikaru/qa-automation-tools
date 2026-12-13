@@ -32,6 +32,7 @@ import (
 
 	"github.com/qa-automation/ai-backend/internal/auth"
 	"github.com/qa-automation/ai-backend/internal/db"
+	"github.com/qa-automation/ai-backend/internal/services/ai"
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/caseresults"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
@@ -269,6 +270,9 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		out := refuse(http.StatusServiceUnavailable, "draining", "the server is restarting; try again in a moment")
 		out.Err.RetryAfter = true
 		return out
+	}
+	if action != "run" && r.aiOff() {
+		return refuse(http.StatusServiceUnavailable, codeAIDisabled, ai.ErrDisabled.Error())
 	}
 	if r.executor == nil || r.repoPool == nil || r.caseAuto.hostPool == "" {
 		return refuse(http.StatusServiceUnavailable, "unconfigured", "case automation is not configured (playwright-executor, REPO_POOL_DIR and REPO_POOL_HOST_DIR are needed)")
