@@ -29,6 +29,7 @@ import { AgentApprovalDetails, AgentCard } from './CaseAgentPanels';
 import { answerSourceLabel } from './history/api';
 import JobHistory from './knowledge/JobHistory';
 import { formatElapsed, formatInZone, useSystemTimezone } from '../lib/time';
+import { AI_OFF_HINT, useAiEnabled } from '../lib/ai';
 
 const POLL_MS = 2000;
 const AFTER_TERMINAL_MS = 30_000;
@@ -580,6 +581,7 @@ function ApprovalCard({
   const [sent, setSent] = useState<ApprovalDecision | null>(null);
   const open = OPEN_APPROVAL.includes((approval.status ?? 'open').toLowerCase()) && !terminal && !sent;
   const needsText = text.trim() === '';
+  const aiOn = useAiEnabled();
 
   const submit = async (decision: ApprovalDecision) => {
     if (busy) return;
@@ -656,7 +658,7 @@ function ApprovalCard({
               <SubmitButton loading={busy === 'approve'} loadingLabel="Approving…" disabled={busy !== null} onClick={() => submit('approve')} className="btn btn-primary h-9 px-3 text-sm gap-1.5">
                 <Check className="w-4 h-4" aria-hidden="true" /> Approve
               </SubmitButton>
-              <SubmitButton loading={busy === 'changes'} loadingLabel="Sending…" disabled={busy !== null} onClick={() => submit('changes')} className="btn btn-secondary h-9 px-3 text-sm gap-1.5">
+              <SubmitButton loading={busy === 'changes'} loadingLabel="Sending…" disabled={!aiOn || busy !== null} title={aiOn ? undefined : AI_OFF_HINT} onClick={() => submit('changes')} className="btn btn-secondary h-9 px-3 text-sm gap-1.5">
                 <MessageSquareWarning className="w-4 h-4" aria-hidden="true" /> Needs changes
               </SubmitButton>
               <SubmitButton loading={busy === 'reject'} loadingLabel="Rejecting…" disabled={busy !== null} onClick={() => submit('reject')} className="btn btn-danger h-9 px-3 text-sm gap-1.5">

@@ -4,6 +4,7 @@ import { FilePlus2, Play } from 'lucide-react';
 import SubmitButton from '../../components/SubmitButton';
 import { useToast } from '../../components/Toast';
 import { CaseJob, createAutomation, errorText, getJobEvents, isTerminalJob, listCaseJobs, runCase } from './api';
+import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
 
 export const JOB_CHIP_CLASS: Record<string, string> = {
   queued: 'bg-gray-100 text-gray-700',
@@ -62,6 +63,7 @@ export const RUNNABLE_CASE_CODE = /^TC-[A-Z0-9]+-[0-9]{3,4}$/;
 /** Run / Create automation buttons plus the status chip of the case's last job. */
 export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite, compact, removed, level }: Props) {
   const toast = useToast();
+  const aiOn = useAiEnabled();
   const [last, setLast] = useState<CaseJob | null>(null);
   const [busy, setBusy] = useState<'run' | 'create' | null>(null);
   const hasSpec = !!specPaths?.length;
@@ -145,8 +147,8 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
         <SubmitButton
           loading={busy === 'create'}
           loadingLabel={compact ? <span className="sr-only">Starting</span> : 'Starting…'}
-          disabled={jobActive || busy !== null}
-          title={reason ?? `Generate a spec for ${code} and open a PR`}
+          disabled={!aiOn || jobActive || busy !== null}
+          title={!aiOn ? AI_OFF_HINT : (reason ?? `Generate a spec for ${code} and open a PR`)}
           aria-label={`Create automation for ${code}`}
           onClick={() => start('create')}
           className={`btn btn-primary gap-1.5 ${size}`}

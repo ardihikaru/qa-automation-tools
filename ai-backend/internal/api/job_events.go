@@ -288,6 +288,11 @@ func (r *Router) handleJobApproval(w http.ResponseWriter, req *http.Request, job
 		writeJSONError(w, http.StatusBadRequest, "say what to change")
 		return
 	}
+	// "Needs changes" asks the model again: refused while AI is off, so the approval stays open.
+	if status == caseauto.ApprovalChanges && r.aiOff() {
+		writeAIDisabled(w)
+		return
+	}
 	ctx := req.Context()
 	store := &caseauto.ApprovalStore{DB: d}
 	a, err := store.Latest(ctx, jobID)

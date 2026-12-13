@@ -31,6 +31,7 @@ import {
   STATE_LABEL,
   TimelineItem,
 } from './api';
+import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
 
 const MAX_SELECTED = 10;
 
@@ -173,8 +174,9 @@ export function FindingsTab({
   const selProducts = new Set(page.items.filter((f) => selected.includes(f.id)).map((f) => f.product_id));
   const toggle = (f: Finding) =>
     setSelected((s) => (s.includes(f.id) ? s.filter((x) => x !== f.id) : s.length >= MAX_SELECTED ? s : [...s, f.id]));
+  const aiOn = useAiEnabled();
   const draftProblem =
-    selected.length === 0 ? 'Select new findings to draft a policy from.' : selProducts.size > 1 ? 'Select findings of one product only.' : '';
+    !aiOn ? AI_OFF_HINT : selected.length === 0 ? 'Select new findings to draft a policy from.' : selProducts.size > 1 ? 'Select findings of one product only.' : '';
 
   const draft = async () => {
     if (busy || draftProblem) return;
@@ -215,7 +217,7 @@ export function FindingsTab({
             {selected.length ? `${selected.length} selected` : 'Select up to 10 new findings of one product on this page'}
           </span>
           <span className="flex-1" />
-          {draftProblem && selected.length > 0 && <span className="text-xs text-red-700">{draftProblem}</span>}
+          {draftProblem && (selected.length > 0 || !aiOn) && <span className="text-xs text-red-700">{draftProblem}</span>}
           <SubmitButton className="btn btn-primary h-8 px-3 text-sm" loading={busy} loadingLabel="Starting…" disabled={!!draftProblem} onClick={draft}>
             Draft policy{selected.length ? ` from ${selected.length}` : ''}
           </SubmitButton>
@@ -296,6 +298,7 @@ function ProposalActions({ p, onChanged }: { p: Proposal; onChanged: () => void 
   const toast = useToast();
   const [busy, setBusy] = useState('');
   const [changes, setChanges] = useState(false);
+  const aiOn = useAiEnabled();
   const [text, setText] = useState('');
   const answer = async (decision: 'approve' | 'reject' | 'changes') => {
     if (busy) return;
@@ -332,14 +335,14 @@ function ProposalActions({ p, onChanged }: { p: Proposal; onChanged: () => void 
           <SubmitButton className="btn btn-primary h-8 px-3 text-sm" loading={busy === 'approve'} loadingLabel="Approving…" onClick={() => answer('approve')}>
             Approve and open PR
           </SubmitButton>
-          <button type="button" className="btn btn-secondary h-8 px-3 text-sm" aria-expanded={changes} onClick={() => setChanges((v) => !v)}>
+          <button type="button" className="btn btn-secondary h-8 px-3 text-sm" aria-expanded={changes} onClick={() => setChanges((v) => !v)} disabled={!aiOn} title={aiOn ? undefined : AI_OFF_HINT}>
             Needs changes
           </button>
           <SubmitButton className="btn btn-secondary h-8 px-3 text-sm" loading={busy === 'reject'} loadingLabel="Rejecting…" onClick={() => answer('reject')}>
             Reject
           </SubmitButton>
         </div>
-        {changes && (
+        {changes && aiOn && (
           <form
             className="space-y-2"
             onSubmit={(e: FormEvent) => {

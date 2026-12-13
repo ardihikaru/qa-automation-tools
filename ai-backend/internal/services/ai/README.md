@@ -84,6 +84,8 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
   $0.01 per 1K output tokens). Prefer `LastUsage().CostUSD` when ai-manager
   reports a real cost.
 
+- **AI switch.** `Service.SetGate(func() bool)` is asked on every use. While it returns false, `ChatMessages` returns `ErrDisabled` without calling the provider (no ledger row, no conversation) and `Configured()` is false; `Ready()` reports credentials only. No gate = on (tests, `cmd/verifyai`). The server wires it to `app_settings.ai_enabled`, off by default (`aiService.go`; `gate_test.go`).
+
 ## Side Effects
 
 - `aimanager.go:aiManagerProvider.Chat` / `Health` make outbound HTTP calls to

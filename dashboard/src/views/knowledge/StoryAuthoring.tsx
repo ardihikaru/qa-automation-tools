@@ -18,6 +18,7 @@ import { CaseStatusChip, CodeLabel, ErrorNote } from './ui';
 import { inputCls } from './styles';
 import { LangToggle, TranslateHint } from './TypingLang';
 import type { KbLang } from './lang';
+import { useAiEnabled } from '../../lib/ai';
 
 export const areaCls = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent';
 const labelCls = 'block text-sm font-medium text-gray-700 mb-1';
@@ -340,7 +341,8 @@ const i18nText = (i: I18n | undefined, f: string) => {
 /** Edits the description (EN or ID), the flow and the linked cases of one story: PUT stories/{code}/details. */
 export function StoryDetailsModal({ pid, code, onClose, onSaved }: { pid: number; code: string; onClose: () => void; onSaved: (s: StoryDetail) => void }) {
   const { language } = useAuth();
-  const [lang, setLang] = useState<KbLang>(language);
+  const aiOn = useAiEnabled();
+  const [lang, setLang] = useState<KbLang>(aiOn ? language : 'en');
   const [base, setBase] = useState<Record<KbLang, string> | null>(null);
   const [desc, setDesc] = useState('');
   const [flow, setFlow] = useState('');

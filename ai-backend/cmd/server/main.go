@@ -87,6 +87,9 @@ func main() {
 
 	// Initialize router with possibly nil database
 	router := api.NewRouter(database, aiService, learningService, skillsService)
+	// The AI switch of the Configuration page. Off until someone turns it on; no database = off.
+	aiService.SetGate(router.AIEnabled)
+	log.Printf("   AI: enabled=%v (Configuration page switch)", router.AIEnabled())
 	router.SetConfigStore(configStore, bootState)
 	// POST /api/admin/restart wakes the shutdown path below (buffered, never blocks the handler).
 	restartCh := make(chan struct{}, 1)

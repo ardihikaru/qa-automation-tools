@@ -26,6 +26,7 @@ import { LangToggle, TranslateHint } from './TypingLang';
 import DraftInfoTip from './DraftInfo';
 import CaseFields from './CaseFields';
 import type { KbLang } from './lang';
+import { useAiEnabled } from '../../lib/ai';
 
 export type DraftKind = 'story' | 'test_case';
 
@@ -79,7 +80,8 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   const [storyList, setStoryList] = useState<{ epic: string; items: { code: string; text: string }[] } | null>(null);
   // The language the user types in; when editing, both stored texts so an untouched text can
   // follow the toggle and go back in its exact English form.
-  const [lang, setLang] = useState<KbLang>(language);
+  const aiOn = useAiEnabled();
+  const [lang, setLang] = useState<KbLang>(aiOn ? language : 'en');
   const [base, setBase] = useState<Record<KbLang, string> | null>(null);
 
   const [saving, setSaving] = useState(false);

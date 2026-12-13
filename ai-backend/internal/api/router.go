@@ -816,6 +816,8 @@ func (r *Router) dispatchAuthenticated(w http.ResponseWriter, req *http.Request)
 	// Settings (read-only, non-secret)
 	case "/api/settings":
 		r.handleSettings(w, req)
+	case "/api/settings/ai":
+		r.handleSettingsAI(w, req)
 	case "/api/settings/timezone":
 		r.handleSettingsTimezone(w, req)
 

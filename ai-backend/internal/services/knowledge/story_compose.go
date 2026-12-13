@@ -251,7 +251,7 @@ func (s *Syncer) UpdateStoryDetails(ctx context.Context, pid int, code, userID s
 	var orig *draftOriginal
 	if desc != "" && b.Lang == LangID {
 		if s.drafts == nil || !s.drafts.Enabled() {
-			return nil, ErrTranslationDisabled
+			return nil, s.drafts.disabledErr()
 		}
 		cctx, cancel := context.WithTimeout(ctx, s.aiTimeout)
 		en, src, err := s.drafts.draftToEnglish(cctx, pid, desc, LangID)
@@ -443,6 +443,9 @@ func checkCompose(r composeReply, cands []composeCandidate, typed string) (*Comp
 
 // ComposeStory asks the model for a proposal. It saves nothing. An invalid reply is retried once.
 func (s *Syncer) ComposeStory(ctx context.Context, pid int, r ComposeRequest) (*ComposeResult, error) {
+	if ai.Off(s.composer) {
+		return nil, ai.ErrDisabled
+	}
 	if s.composer == nil || !s.composer.Configured() {
 		return nil, ErrComposeDisabled
 	}

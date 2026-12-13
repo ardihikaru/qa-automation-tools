@@ -2411,7 +2411,8 @@ func (v *v2) approve(ctx context.Context, ext string) (*Approval, error) {
 		inbox = v.m.Inbox
 	}
 	a, err := AwaitApproval(ctx, AwaitDeps{
-		Approvals: v.m.Approvals, Inbox: inbox, Poll: v.m.Poll, GaosPoll: v.m.GaosPoll, TTL: v.m.ApprovalTTL,
+		HoldChanges: func() bool { return ai.Off(v.m.LLM) },
+		Approvals:   v.m.Approvals, Inbox: inbox, Poll: v.m.Poll, GaosPoll: v.m.GaosPoll, TTL: v.m.ApprovalTTL,
 		Now: v.m.now, Sleep: v.m.sleep,
 		Event: func(level, msg string) { v.ev(ctx, level, StepApproval, msg) },
 	}, AwaitRequest{

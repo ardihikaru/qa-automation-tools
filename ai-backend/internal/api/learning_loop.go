@@ -495,6 +495,10 @@ func (r *Router) learnCreateProposal(w http.ResponseWriter, req *http.Request, d
 		return
 	}
 	ctx := req.Context()
+	if r.learn.llm == nil && r.aiOff() {
+		writeAIDisabled(w)
+		return
+	}
 	if r.learnLLM() == nil || r.repoPool == nil {
 		writeCodedError(w, http.StatusServiceUnavailable, "unconfigured", "the learning loop needs AI and the repo pool")
 		return
@@ -790,6 +794,9 @@ func (r *Router) runPolicyPropose(id string, payload map[string]interface{}, res
 	}
 	d := r.getDB()
 	llm := r.learnLLM()
+	if llm == nil && resume != nil && r.aiService.Ready() {
+		llm = r.aiService
+	}
 	if d == nil || llm == nil {
 		fail(errors.New("the learning loop is not available (database or AI not configured)"), caseauto.StepPrepare)
 		return
@@ -844,7 +851,7 @@ func (r *Router) ResumeProposals(ctx context.Context) {
 		}
 	}
 	rows.Close()
-	usable := r.learnLLM() != nil
+	usable := r.learnLLM() != nil || r.aiService.Ready()
 	var resumed, failed int
 	for _, j := range jobs {
 		rec := j

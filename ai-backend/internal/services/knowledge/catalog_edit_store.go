@@ -175,7 +175,7 @@ func (s *Syncer) ConvertCatalogEdit(ctx context.Context, pid int, r *CatalogEdit
 		return nil, nil
 	}
 	if s.drafts == nil || !s.drafts.Enabled() {
-		return nil, ErrTranslationDisabled
+		return nil, s.drafts.disabledErr()
 	}
 	current, err := s.currentCatalogText(ctx, pid, r)
 	if err != nil {

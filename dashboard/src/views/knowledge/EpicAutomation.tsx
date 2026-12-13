@@ -5,6 +5,7 @@ import SubmitButton from '../../components/SubmitButton';
 import { useToast } from '../../components/Toast';
 import { automateEpic, cancelEpicBatch, EpicAutomation as EpicState, EpicCaseState, errorText, getEpicAutomation } from './api';
 import { jobHref } from './CaseAutomation';
+import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
 
 const STATE_LABEL: Record<EpicCaseState, string> = {
   pending: 'waiting',
@@ -39,6 +40,7 @@ interface Props {
  */
 export default function EpicAutomation({ pid, epic }: Props) {
   const toast = useToast();
+  const aiOn = useAiEnabled();
   const [state, setState] = useState<EpicState | null>(null);
   const [error, setError] = useState('');
   const [max, setMax] = useState(10);
@@ -147,12 +149,13 @@ export default function EpicAutomation({ pid, epic }: Props) {
                 className="w-16 rounded border border-gray-300 px-2 h-8 text-sm"
               />
             </label>
-            <SubmitButton className="btn btn-primary h-8 px-3 text-sm" loading={busy} loadingLabel="Starting…" onClick={start}>
+            <SubmitButton className="btn btn-primary h-8 px-3 text-sm" loading={busy} loadingLabel="Starting…" onClick={start} disabled={!aiOn} title={aiOn ? undefined : AI_OFF_HINT}>
               Start
             </SubmitButton>
           </span>
         ) : null}
       </div>
+      {!aiOn && <p className="text-sm text-amber-800">{AI_OFF_HINT}{running ? ': the batch waits until it is on.' : '.'}</p>}
       {!batch || !running ? (
         <p className="text-sm text-gray-600">
           {state.eligible > 0

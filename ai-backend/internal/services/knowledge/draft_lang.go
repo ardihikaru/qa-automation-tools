@@ -164,7 +164,7 @@ func (s *Syncer) convertDraft(ctx context.Context, pid int, raw any) (*draftOrig
 	}
 	if !s.drafts.Enabled() {
 		if lang == LangID {
-			return nil, ErrTranslationDisabled
+			return nil, s.drafts.disabledErr()
 		}
 		return nil, nil
 	}

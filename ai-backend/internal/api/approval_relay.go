@@ -24,6 +24,7 @@ import (
 
 	"github.com/qa-automation/ai-backend/internal/auth"
 	"github.com/qa-automation/ai-backend/internal/db"
+	"github.com/qa-automation/ai-backend/internal/services/ai"
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
 	"github.com/qa-automation/ai-backend/internal/services/repopool"
@@ -111,6 +112,9 @@ func (r *Router) applyGaosAnswer(ctx context.Context, d *db.DB, ext, jobID, stat
 		if e := r.approvalGate(ctx, d, ext); e != nil {
 			return false, caseauto.ApprovalOpen, &gateRefusal{e: e}
 		}
+	}
+	if status == caseauto.ApprovalChanges && r.aiOff() {
+		return false, caseauto.ApprovalOpen, &gateRefusal{e: &caseErr{Status: http.StatusServiceUnavailable, Code: codeAIDisabled, Msg: ai.ErrDisabled.Error()}}
 	}
 	text = caseauto.Clip(r.caseAuto.redact.Redact(strings.TrimSpace(text)), 1000)
 	actor := caseauto.ActorFromDetail(detail)

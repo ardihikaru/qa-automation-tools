@@ -45,6 +45,12 @@ type ChatResult struct {
 	RequestedProvider string
 }
 
+// Off reports whether v has an on/off switch (*Service does) and it is off.
+func Off(v any) bool {
+	s, ok := v.(interface{ Enabled() bool })
+	return ok && !s.Enabled()
+}
+
 // ChatProvider is the single seam between the backend and any LLM gateway.
 // Implementations: aiManagerProvider (default, via WireGuard) and minimaxProvider (fallback).
 type ChatProvider interface {

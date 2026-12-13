@@ -114,11 +114,19 @@ func (t *Translator) Trigger(productID int) {
 	}
 }
 
+// disabledErr says why translation cannot run: the AI switch, else the configuration.
+func (t *Translator) disabledErr() error {
+	if t != nil && ai.Off(t.ai) {
+		return ai.ErrDisabled
+	}
+	return ErrTranslationDisabled
+}
+
 // StartRun starts a forced run (POST .../translations/run): backoff and give-up are ignored. It
 // returns the run id, ErrTranslationDisabled, ErrNotFound, or a *ConflictError while one runs.
 func (t *Translator) StartRun(ctx context.Context, productID int) (int64, error) {
 	if !t.Enabled() {
-		return 0, ErrTranslationDisabled
+		return 0, t.disabledErr()
 	}
 	if err := t.s.productExists(ctx, productID); err != nil {
 		return 0, err
@@ -518,6 +526,14 @@ func (t *Translator) process(st *runState, items []field) {
 	}
 	st.mu.Unlock()
 	res, err := t.call(st, items)
+	if errors.Is(err, ai.ErrDisabled) {
+		// Switched off during the run: stop, without counting the fields as failed.
+		st.mu.Lock()
+		st.aborted = true
+		st.err = ai.ErrDisabled.Error()
+		st.mu.Unlock()
+		return
+	}
 	if err == nil {
 		n := t.write(st, items, res)
 		st.mu.Lock()
@@ -567,6 +583,9 @@ func (t *Translator) call(st *runState, items []field) ([]batchOut, error) {
 		Temperature: 0.1, Feature: translateFeature, Model: t.cfg.Model,
 		Conversation: &ai.ConvRef{Kind: ai.ConvTranslation, Ref: strconv.FormatInt(st.runID, 10), ProductID: st.pid, Title: st.convTitle},
 	})
+	if errors.Is(err, ai.ErrDisabled) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, &transportError{err}
 	}

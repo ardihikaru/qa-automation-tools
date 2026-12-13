@@ -432,6 +432,10 @@ func (r *Router) epicStart(ctx context.Context, w http.ResponseWriter, req *http
 	if len(codes) > max {
 		codes = codes[:max]
 	}
+	if r.aiOff() {
+		writeAIDisabled(w)
+		return
+	}
 	if r.executor == nil || r.repoPool == nil || r.caseAuto.hostPool == "" || r.aiService == nil || !r.aiService.Configured() {
 		writeCodedError(w, http.StatusServiceUnavailable, "unconfigured", "case automation is not configured")
 		return
@@ -610,6 +614,12 @@ func (r *Router) epicStep(ctx context.Context, d *db.DB, b *epicBatch) {
 		switch res.Err.Code {
 		case "draining", "unconfigured", "batch_not_running":
 			return // nothing more this tick; not a failure of the case
+		case codeAIDisabled:
+			// The batch waits; the note is cleared by the next successful enqueue.
+			if err := setBatchNote(ctx, d, b.ID, res.Err.Msg); err != nil {
+				log.Printf("epic batch %s: note: %v", b.ID, err)
+			}
+			return
 		case "git_host_unreachable", "git_host_redirected":
 			// GITLAB_MERGE_REQUESTS.md §5.2: retried next tick; the note says why.
 			if err := setBatchNote(ctx, d, b.ID, res.Err.Msg); err != nil {
