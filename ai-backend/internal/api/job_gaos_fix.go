@@ -303,6 +303,11 @@ func (r *Router) handleTriggerJobGAOSFix(w http.ResponseWriter, req *http.Reques
 			}
 			_ = saveGAOSFixState(ctx, d, job, failed)
 			appendJobEvent(ctx, d, jobID, "warn", "gaos_fix", "failed to trigger GAOS fix ("+mode+"): "+err.Error())
+			var gf *gaossync.Failure
+			if errors.As(err, &gf) {
+				writeJSONError(w, http.StatusBadGateway, gf.Error())
+				return
+			}
 			writeOpError(w, "trigger GAOS fix", err)
 		}
 		return

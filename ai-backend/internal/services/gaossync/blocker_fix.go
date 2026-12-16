@@ -15,12 +15,39 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	BlockerModeDefect = "defect"
 	BlockerModeInbox  = "inbox"
+
+	// GAOS Inbox validator caps (gaos/dashboard/api_inbox.go:76-94).
+	gaosInboxTitleMax    = 120
+	gaosInboxQuestionMax = 500
+	gaosInboxContextMax  = 3950 // GAOS enforces <= 4000 runes
 )
+
+func clipInboxRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	if max == 1 {
+		return "…"
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n >= max-1 {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	b.WriteRune('…')
+	return b.String()
+}
 
 // BlockerFixInput is the job context forwarded to GAOS when an operator clicks "Trigger Fix in GAOS".
 type BlockerFixInput struct {
@@ -139,13 +166,14 @@ func (s *Syncer) TriggerBlockerFix(ctx context.Context, productID int, in Blocke
 		if in.CaseCode != "" {
 			title = fmt.Sprintf("Blocked: %s (%s)", in.CaseCode, in.JobID)
 		}
-		question := strings.TrimSpace(in.BlockedReason)
-		if question == "" {
-			question = "An automation role answered BLOCKED and needs a person or agent to resolve it."
+		title = clipInboxRunes(strings.Join(strings.Fields(title), " "), gaosInboxTitleMax)
+
+		fullReason := strings.TrimSpace(in.BlockedReason)
+		if fullReason == "" {
+			fullReason = "An automation role answered BLOCKED and needs a person or agent to resolve it."
 		}
-		if len(question) > 1800 {
-			question = question[:1800] + "…"
-		}
+		question := clipInboxRunes(fullReason, gaosInboxQuestionMax)
+
 		var ctxParts []string
 		if in.JobURL != "" {
 			ctxParts = append(ctxParts, "Job: "+in.JobURL)
@@ -156,17 +184,18 @@ func (s *Syncer) TriggerBlockerFix(ctx context.Context, productID int, in Blocke
 		if in.Branch != "" {
 			ctxParts = append(ctxParts, "Branch: "+in.Branch)
 		}
+		if utf8.RuneCountInString(fullReason) > gaosInboxQuestionMax {
+			ctxParts = append(ctxParts, "Full blocked reason:\n"+fullReason)
+		}
 		if p := strings.TrimSpace(in.Prompt); p != "" {
-			if len(p) > 3500 {
-				p = p[:3500] + "\n…"
-			}
 			ctxParts = append(ctxParts, p)
 		}
+		ctxText := clipInboxRunes(strings.Join(ctxParts, "\n"), gaosInboxContextMax)
 		_, err := s.CreateInboxItem(ctx, gaosPID, InboxCreate{
 			ExternalID: extID,
 			Title:      title,
 			Question:   question,
-			Context:    strings.Join(ctxParts, "\n"),
+			Context:    ctxText,
 			Options: []InboxOption{
 				{Label: "Fixed — ready to retry", Description: "The blocker is resolved; start a new automation job."},
 				{Label: "Mark case blocked", Description: "Keep the case marked blocked in the test catalog."},
