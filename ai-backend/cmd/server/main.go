@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"net/http"
@@ -71,7 +72,49 @@ func main() {
 	config.ClearCache()
 	cfg = config.LoadConfig()
 
-	aiService := ai.NewFromConfig(cfg.Backend.AI)
+	// Single-gate ("1 pintu") AI Profile store: every AI call resolves the active default profile live.
+	var sqlDB *sql.DB
+	if database != nil {
+		sqlDB = database.SQL
+	}
+	allowPrivateAI := strings.EqualFold(strings.TrimSpace(os.Getenv("AI_ALLOW_PRIVATE_URLS")), "true") ||
+		strings.TrimSpace(os.Getenv("AI_ALLOW_PRIVATE_URLS")) == "" // WireGuard LAN gateway by default on private deployments
+	profileStore := ai.NewProfileStore(sqlDB, configStore.Key, allowPrivateAI)
+	legacyCreds := ai.ProfileCredentials{
+		LoginID:   cfg.Backend.AI.ManagerLoginID,
+		SecretKey: cfg.Backend.AI.ManagerSecretKey,
+	}
+	if cfg.Backend.AI.ManagerURL != "" {
+		legacyProv := cfg.Backend.AI.ManagerProvider
+		if legacyProv == "" {
+			legacyProv = "claude"
+		}
+		profileStore.SetBootFallback(ai.Profile{
+			ID:          "env-default",
+			Name:        "Environment Default",
+			GatewayType: ai.ProfileGatewayAIManager,
+			BaseURL:     strings.TrimRight(cfg.Backend.AI.ManagerURL, "/"),
+			AuthType:    ai.ProfileAuthBasic,
+			DefaultTier: ai.TierHeavy,
+			Chain: []ai.FallbackStep{{
+				Provider:   legacyProv,
+				HeavyModel: cfg.Backend.AI.ManagerModel,
+				FallbackOn: []string{ai.FallbackQuota, ai.FallbackUnavailable},
+			}},
+		}, legacyCreds)
+	}
+	if seedPath := strings.TrimSpace(os.Getenv("AI_PROFILES_SEED_FILE")); seedPath != "" {
+		if n, err := profileStore.SeedFromFile(context.Background(), seedPath, cfg.Backend.AI.ManagerURL, legacyCreds); err != nil {
+			log.Printf("Warning: AI profiles boot seed (%s): %v", seedPath, err)
+		} else if n > 0 {
+			log.Printf("   AI Profiles: seeded %d profiles from %s", n, seedPath)
+		}
+	}
+	aiTimeout := time.Duration(cfg.Backend.AI.TimeoutSeconds) * time.Second
+	if aiTimeout <= 0 {
+		aiTimeout = 180 * time.Second
+	}
+	aiService := ai.NewServiceWithProvider(ai.NewChainProvider(profileStore, "qa-automation", aiTimeout), aiTimeout)
 	if database != nil {
 		// Initialize DB-backed services (MySQL-backed *db.DB wrapper).
 		aiService.SetRecorder(&ai.SQLRecorder{DB: database.SQL})
@@ -91,6 +134,7 @@ func main() {
 	aiService.SetGate(router.AIEnabled)
 	log.Printf("   AI: enabled=%v (Configuration page switch)", router.AIEnabled())
 	router.SetConfigStore(configStore, bootState)
+	router.SetProfileStore(profileStore)
 	// POST /api/admin/restart wakes the shutdown path below (buffered, never blocks the handler).
 	restartCh := make(chan struct{}, 1)
 	router.SetRestartHook(func() {

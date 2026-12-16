@@ -1263,6 +1263,27 @@ CREATE TABLE IF NOT EXISTS config_audit (
 	// so the Runs tab can open that run's HTML report. '' for CI/upload reports and rows from before.
 	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'pw_runs' AND column_name = 'executor_run_id'
 ALTER TABLE pw_runs ADD COLUMN executor_run_id VARCHAR(64) NOT NULL DEFAULT '' AFTER job_id;`,
+	// AI Profiles: named AI gateway connections with ordered tier-pair fallback chains.
+	// Credentials are AES-256-GCM sealed under QATOOL_CONFIG_KEY (same key as config_values).
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'ai_profiles'
+CREATE TABLE IF NOT EXISTS ai_profiles (
+  id VARCHAR(64) NOT NULL PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  description VARCHAR(500) NOT NULL DEFAULT '',
+  gateway_type VARCHAR(32) NOT NULL DEFAULT 'ai-manager',
+  base_url VARCHAR(512) NOT NULL,
+  auth_type VARCHAR(16) NOT NULL DEFAULT 'basic',
+  auth_nonce VARBINARY(12) NULL,
+  auth_ciphertext MEDIUMBLOB NULL,
+  key_id VARCHAR(16) NOT NULL DEFAULT '',
+  default_tier VARCHAR(16) NOT NULL DEFAULT 'heavy',
+  chain_json MEDIUMTEXT NOT NULL,
+  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  updated_by VARCHAR(64) NOT NULL DEFAULT '',
+  updated_by_name VARCHAR(100) NOT NULL DEFAULT '',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_ai_profiles_default (is_default)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

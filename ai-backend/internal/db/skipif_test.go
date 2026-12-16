@@ -56,6 +56,7 @@ func TestGuardedMigrationsAreKnown(t *testing.T) {
 		"CREATE TABLE IF NOT EXISTS config_values",               // CONFIGURATION_AND_SECRETS.md
 		"CREATE TABLE IF NOT EXISTS config_audit",                // CONFIGURATION_AND_SECRETS.md
 		"ALTER TABLE pw_runs ADD COLUMN executor_run_id",         // PLAYWRIGHT_HTML_REPORT.md section 14
+		"CREATE TABLE IF NOT EXISTS ai_profiles",                 // AI Profiles (single-gate fallback chains)
 	}
 	var got []string
 	for _, m := range migrations {
