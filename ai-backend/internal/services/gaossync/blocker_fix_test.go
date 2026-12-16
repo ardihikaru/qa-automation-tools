@@ -3,11 +3,14 @@ package gaossync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qa-automation/ai-backend/internal/testdb"
 )
 
 func TestMintReadOnlyLinkSuccessAndFallback(t *testing.T) {
@@ -56,5 +59,29 @@ func TestMintReadOnlyLinkSuccessAndFallback(t *testing.T) {
 	u2, err := s.MintReadOnlyLink(context.Background(), "p-6", "inbox", "old-gaos", 24)
 	if err != nil || u2 != "" {
 		t.Fatalf("expected graceful empty fallback on 404, got u=%q err=%v", u2, err)
+	}
+}
+
+func TestLoadGAOSProduct(t *testing.T) {
+	d := testdb.New(t)
+	if _, err := d.Exec(context.Background(),
+		`INSERT INTO products (id, name, repo_url, staging_url, root_dir, branch) VALUES (3, 'SUT', 'https://example.org/r', 'https://stag.example.org', 'r', 'main')`); err != nil {
+		t.Fatalf("insert product: %v", err)
+	}
+	if _, err := d.Exec(context.Background(),
+		`INSERT INTO product_settings (product_id, gaos_integrated, gaos_product_id) VALUES (3, 1, 'p-6')`); err != nil {
+		t.Fatalf("insert settings: %v", err)
+	}
+	s := &Syncer{
+		db:         d,
+		configured: true,
+		cl:         &client{base: "http://127.0.0.1:1", token: "tok", hc: newHTTPClient(), timeout: time.Second, sleep: sleepCtx},
+	}
+	pid, err := s.ProductGAOSID(context.Background(), 3)
+	if err != nil || pid != "p-6" {
+		t.Fatalf("ProductGAOSID(3) = %q, %v; want p-6, nil", pid, err)
+	}
+	if _, err := s.ProductGAOSID(context.Background(), 999); !errors.Is(err, ErrNotIntegrated) {
+		t.Fatalf("ProductGAOSID(999) err = %v, want ErrNotIntegrated", err)
 	}
 }
