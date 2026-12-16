@@ -4,6 +4,7 @@
 *   **Status:** Approved (retrospective: written alongside the implementation on branch `feature/ai-manager-egm-sut-deploy`)
 *   **Date:** 2026-11-13
 *   **Amended 2026-11-13:** the public name changed from `qa.mfardiansyah.id` to `qa-tool.mfardiansyah.id` (old name removed, cert lineage `qa-tool`). URLs below use the new name; internal identifiers (`deploy/qa-tool/`, `qa-tool.conf`, `$qatool_`) are unchanged.
+*   **Amended 2026-12-16 (PR #159 & #161):** the single-provider `claude-v3`/`claude-ardi` pin was generalized into DB-managed **AI Profiles** (`ai_profiles`, `ProfileStore` + single-gate `ChainProvider`). All LLM traffic and `/api/cost/gateway` reads still go through `ai-manager` with `no_fallback: true` enforced per gateway call, while `ChainProvider` resolves the active default profile live (no restart), executes ordered tier-pair (`heavy`/`standard`) fallback steps, and surfaces all attempted step failures if a chain is exhausted. `AI_MANAGER_*` env vars remain as the `env-default` boot fallback when `ai_profiles` is empty.
 
 --------------------------------------------------------------------------------
 
