@@ -17,13 +17,20 @@ if [[ -n "$INSTANCE" ]]; then
   [[ "$INSTANCE" =~ ^[a-z][a-z0-9-]{0,20}$ ]] || { echo "QATOOL_INSTANCE must match ^[a-z][a-z0-9-]{0,20}$"; exit 1; }
   ENV_FILE="$HERE/.env.$INSTANCE"
   export QATOOL_ENV_FILE=".env.$INSTANCE" QATOOL_IMAGE_TAG="$INSTANCE"
-  COMPOSE=(docker compose -p "qa-automation-$INSTANCE" -f "$HERE/docker-compose.prod.yml" --env-file "$ENV_FILE")
+  COMPOSE=(docker compose -p "qa-automation-$INSTANCE" -f "$HERE/docker-compose.prod.yml")
+  LOCAL_OVERRIDE="$HERE/docker-compose.$INSTANCE.local.yml"
   LOG="$HERE/deploys.$INSTANCE.log"
 else
   ENV_FILE="$HERE/.env.prod"
-  COMPOSE=(docker compose -f "$HERE/docker-compose.prod.yml" --env-file "$ENV_FILE")
+  COMPOSE=(docker compose -f "$HERE/docker-compose.prod.yml")
+  LOCAL_OVERRIDE="$HERE/docker-compose.local.yml"
   LOG="$HERE/deploys.log"
 fi
+if [[ -f "$LOCAL_OVERRIDE" ]]; then
+  echo "using local compose override: $(basename "$LOCAL_OVERRIDE")"
+  COMPOSE+=(-f "$LOCAL_OVERRIDE")
+fi
+COMPOSE+=(--env-file "$ENV_FILE")
 
 [[ -f "$ENV_FILE" ]] || { echo "missing $ENV_FILE (copy .env.prod.example)"; exit 1; }
 [[ "$(stat -c %a "$ENV_FILE")" == "600" ]] || chmod 600 "$ENV_FILE"

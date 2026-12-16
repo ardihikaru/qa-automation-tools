@@ -20,7 +20,7 @@ Everything private travels over the WireGuard mesh `10.8.0.0/24` (hub: `edge-hos
 - `nginx.dashboard.conf`: the in-container nginx (SPA + reverse proxy to `backend:8080`). It resolves `backend` through Docker's DNS per request (`resolver 127.0.0.11`, a variable `proxy_pass`), so a backend-only restart from the dashboard is reached again even on a new address.
 - `nginx-edge.conf`: a mirror of the edge-host vhost. The repo copy is the source of truth for content; the live file must stay byte-identical to it.
 - `.env.prod.example`: template for `.env.prod`, which lives only on app-host with mode 600 and is gitignored.
-- `deploy.sh [<sha> | --branch <b>]`: pulls the current branch, or checks out `<sha>` to roll back, or returns to branch `<b>` to roll forward. Then it runs `up -d --build` and gates on `database: connected` plus an anonymous `/api/auth/me` returning 401. Every run is appended to `deploys.log`.
+- `deploy.sh [<sha> | --branch <b>]`: pulls the current branch, or checks out `<sha>` to roll back, or returns to branch `<b>` to roll forward. Then it runs `up -d --build` and gates on `database: connected` plus an anonymous `/api/auth/me` returning 401. Every run is appended to `deploys.log`. If an untracked host-local override file exists (`docker-compose.local.yml` for the default instance, or `docker-compose.<instance>.local.yml` when `QATOOL_INSTANCE` is set), `deploy.sh` automatically includes it via `-f` (useful for host-specific overrides such as dual-binding a second interface IP without editing tracked files).
 
 ## Invariants
 - Never publish container ports on `0.0.0.0`: Docker bypasses ufw. Bind to `10.8.0.9` only.
