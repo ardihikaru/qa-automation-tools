@@ -511,4 +511,25 @@ func TestFailOrphanedTranslationRuns(t *testing.T) {
 	}
 }
 
+func TestTranslateModelAndTier(t *testing.T) {
+	cases := []struct {
+		in        string
+		wantModel string
+		wantTier  string
+	}{
+		{"standard", "", ai.TierStandard},
+		{"STANDARD", "", ai.TierStandard},
+		{"profile", "", ai.TierStandard},
+		{"heavy", "", ai.TierHeavy},
+		{"claude-haiku-5-5", "claude-haiku-5-5", ""},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		m, tier := translateModelAndTier(tc.in)
+		if m != tc.wantModel || tier != tc.wantTier {
+			t.Errorf("translateModelAndTier(%q) = (%q, %q), want (%q, %q)", tc.in, m, tier, tc.wantModel, tc.wantTier)
+		}
+	}
+}
+
 var _ = fmt.Sprint

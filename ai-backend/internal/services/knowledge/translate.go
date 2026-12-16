@@ -579,8 +579,9 @@ func (t *Translator) call(st *runState, items []field) ([]batchOut, error) {
 		}
 	}
 	st.calls++
+	model, tier := translateModelAndTier(t.cfg.Model)
 	text, err := t.ai.ChatMessages(t.ctx, buildRequest(items), ai.ChatOpts{
-		Temperature: 0.1, Feature: translateFeature, Model: t.cfg.Model,
+		Temperature: 0.1, Feature: translateFeature, Model: model, Tier: tier,
 		Conversation: &ai.ConvRef{Kind: ai.ConvTranslation, Ref: strconv.FormatInt(st.runID, 10), ProductID: st.pid, Title: st.convTitle},
 	})
 	if errors.Is(err, ai.ErrDisabled) {
@@ -595,10 +596,10 @@ func (t *Translator) call(st *runState, items []field) ([]batchOut, error) {
 	st.out += u.OutputTokens
 	st.cost += u.CostUSD
 	// ai-manager echoes the requested model, so this proves little; it still catches a gateway that
-	// reports another one. Once per run, never an error.
-	if u.Model != "" && u.Model != t.cfg.Model && !st.warned {
+	// reports another one. Once per run, never an error. Skip when using a profile tier selector.
+	if model != "" && u.Model != "" && u.Model != model && !st.warned {
 		st.warned = true
-		log.Printf("knowledge: translation run %d: asked for model %q, the reply says %q", st.runID, t.cfg.Model, u.Model)
+		log.Printf("knowledge: translation run %d: asked for model %q, the reply says %q", st.runID, model, u.Model)
 	}
 	st.mu.Unlock()
 	reply, err := parseReply(text)
@@ -606,6 +607,19 @@ func (t *Translator) call(st *runState, items []field) ([]batchOut, error) {
 		return nil, err
 	}
 	return validateBatch(items, reply)
+}
+
+// translateModelAndTier maps AI_TRANSLATION_MODEL to either a profile tier selector
+// ("standard", "profile" -> TierStandard; "heavy" -> TierHeavy) or an explicit model pin.
+func translateModelAndTier(configured string) (model, tier string) {
+	switch strings.ToLower(strings.TrimSpace(configured)) {
+	case "standard", "profile":
+		return "", ai.TierStandard
+	case "heavy":
+		return "", ai.TierHeavy
+	default:
+		return configured, ""
+	}
 }
 
 // write stores the validated translations in one transaction and returns how many were written.

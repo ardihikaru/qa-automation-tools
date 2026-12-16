@@ -16,9 +16,12 @@ const (
 type ChatOpts struct {
 	Temperature float64
 	MaxTokens   int
-	// Model overrides the configured upstream model for this call (ai-manager only; the provider
-	// stays pinned). Empty = the provider's configured model.
+	// Model overrides the configured upstream model for step 0 of this call. Empty = resolve from
+	// the active profile's tier pair (or the provider's default model).
 	Model string
+	// Tier selects the active AI profile's tier-pair slot ("heavy" or "standard") across every step
+	// of the fallback chain. Empty = the active profile's DefaultTier. Ignored on step 0 if Model is set.
+	Tier string
 	// Feature labels the call for the cost ledger (e.g. "classify-issue"); Caller is sent to
 	// ai-manager for its own usage attribution. Both are optional.
 	Feature string

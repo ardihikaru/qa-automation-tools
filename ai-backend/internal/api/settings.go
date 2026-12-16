@@ -45,6 +45,10 @@ type settingsAI struct {
 	Health         string `json:"health"`
 	Pinned         bool   `json:"pinned"`
 	Enabled        bool   `json:"enabled"` // the AI switch (app_settings.ai_enabled), off by default
+	ProfileID      string `json:"profile_id,omitempty"`
+	ProfileName    string `json:"profile_name,omitempty"`
+	DefaultTier    string `json:"default_tier,omitempty"`
+	ChainSteps     int    `json:"chain_steps,omitempty"`
 }
 
 type settingsResponse struct {
@@ -217,7 +221,36 @@ func (r *Router) handleSettings(w http.ResponseWriter, req *http.Request) {
 		upstream = r.aiService.Upstream()
 		aiHealth = r.aiService.Health(ctx)
 	}
+	gateway := "ai-manager"
+	gatewayHost := hostOnly(s.ManagerURL)
 	model := s.ManagerModel
+	noFallback := s.NoFallback
+	pinned := s.AIProvider == "ai-manager" && s.ManagerProvider != "" && s.NoFallback
+	var profileID, profileName, defaultTier string
+	var chainSteps int
+
+	if r.aiProfiles != nil {
+		if p, _, err := r.aiProfiles.GetWithCredentials(ctx, ""); err == nil {
+			if p.GatewayType != "" {
+				gateway = p.GatewayType
+			}
+			if h := hostOnly(p.BaseURL); h != "" {
+				gatewayHost = h
+			}
+			profileID = p.ID
+			profileName = p.Name
+			defaultTier = p.DefaultTier
+			chainSteps = len(p.Chain)
+			if len(p.Chain) > 0 {
+				model = p.Chain[0].ModelForTier(p.DefaultTier)
+				if upstream == "" {
+					upstream = p.Name + " (" + p.Chain[0].Provider + ")"
+				}
+			}
+			noFallback = true
+			pinned = len(p.Chain) > 0
+		}
+	}
 	if model == "" {
 		model = "(upstream default)"
 	}
@@ -233,15 +266,19 @@ func (r *Router) handleSettings(w http.ResponseWriter, req *http.Request) {
 	resp := settingsResponse{
 		AI: settingsAI{
 			Provider:       s.AIProvider,
-			Gateway:        "ai-manager",
-			GatewayHost:    hostOnly(s.ManagerURL),
+			Gateway:        gateway,
+			GatewayHost:    gatewayHost,
 			Upstream:       upstream,
 			Model:          model,
-			NoFallback:     s.NoFallback,
+			NoFallback:     noFallback,
 			TimeoutSeconds: s.TimeoutSeconds,
 			Health:         aiHealth,
 			Enabled:        r.AIEnabled(),
-			Pinned:         s.AIProvider == "ai-manager" && s.ManagerProvider != "" && s.NoFallback,
+			Pinned:         pinned,
+			ProfileID:      profileID,
+			ProfileName:    profileName,
+			DefaultTier:    defaultTier,
+			ChainSteps:     chainSteps,
 		},
 		Executor: map[string]string{
 			"host":   hostOnly(s.ExecutorURL),

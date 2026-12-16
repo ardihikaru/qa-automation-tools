@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"strings"
@@ -18,18 +19,73 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/qa-automation/ai-backend/internal/config"
+	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/ai"
+	"github.com/qa-automation/ai-backend/internal/services/configstore"
 )
 
 func main() {
 	_ = godotenv.Load()
 	cfg := config.LoadConfig()
 
-	svc := ai.NewFromConfig(cfg.Backend.AI)
+	var database *db.DB
+	var sqlDB *sql.DB
+	if cfg.GetDatabaseURL() != "" || cfg.Backend.Database.Host != "" {
+		if d, err := db.NewConnection(cfg); err == nil {
+			defer d.Close()
+			database = d
+			sqlDB = d.SQL
+		}
+	}
+	var cfgKey *configstore.Key
+	if rawKey := strings.TrimSpace(os.Getenv(configstore.EnvKey)); rawKey != "" {
+		if k, err := configstore.LoadKey(rawKey); err == nil {
+			cfgKey = k
+		}
+	}
+
+	allowPrivate := strings.EqualFold(strings.TrimSpace(os.Getenv("AI_ALLOW_PRIVATE_URLS")), "true") ||
+		strings.TrimSpace(os.Getenv("AI_ALLOW_PRIVATE_URLS")) == ""
+	profileStore := ai.NewProfileStore(sqlDB, cfgKey, allowPrivate)
+	if cfg.Backend.AI.ManagerURL != "" {
+		legacyProv := cfg.Backend.AI.ManagerProvider
+		if legacyProv == "" {
+			legacyProv = "claude"
+		}
+		profileStore.SetBootFallback(ai.Profile{
+			ID:          "env-default",
+			Name:        "Environment Default",
+			GatewayType: ai.ProfileGatewayAIManager,
+			BaseURL:     strings.TrimRight(cfg.Backend.AI.ManagerURL, "/"),
+			AuthType:    ai.ProfileAuthBasic,
+			DefaultTier: ai.TierHeavy,
+			Chain: []ai.FallbackStep{{
+				Provider:   legacyProv,
+				HeavyModel: cfg.Backend.AI.ManagerModel,
+				FallbackOn: []string{ai.FallbackQuota, ai.FallbackUnavailable},
+			}},
+		}, ai.ProfileCredentials{
+			LoginID:   cfg.Backend.AI.ManagerLoginID,
+			SecretKey: cfg.Backend.AI.ManagerSecretKey,
+		})
+	}
+	aiTimeout := time.Duration(cfg.Backend.AI.TimeoutSeconds) * time.Second
+	if aiTimeout <= 0 {
+		aiTimeout = 180 * time.Second
+	}
+	var svc *ai.Service
+	if cfg.Backend.AI.Provider == ai.ProviderMiniMax {
+		svc = ai.NewFromConfig(cfg.Backend.AI)
+	} else {
+		svc = ai.NewServiceWithProvider(ai.NewChainProvider(profileStore, "qa-verifyai", aiTimeout), aiTimeout)
+	}
+
 	fmt.Printf("provider:   %s\n", svc.ProviderName())
-	if svc.ProviderName() == ai.ProviderAIManager {
-		fmt.Printf("url:        %s\n", cfg.Backend.AI.ManagerURL)
-		fmt.Printf("upstream:   %q (no_fallback=%v)\n", cfg.Backend.AI.ManagerProvider, cfg.Backend.AI.ManagerNoFallback)
+	fmt.Printf("upstream:   %s\n", svc.Upstream())
+	if database != nil {
+		fmt.Printf("profiles:   db-backed\n")
+	} else {
+		fmt.Printf("profiles:   env-fallback\n")
 	}
 	fmt.Printf("configured: %v\n", svc.Configured())
 	fmt.Printf("health:     %s\n", svc.Health(context.Background()))
@@ -48,7 +104,7 @@ func main() {
 		os.Exit(1)
 	}
 	u := svc.LastUsage()
-	fmt.Printf("answered by %s/%s in %s (in=%d out=%d cost=$%.6f)\n",
-		u.Provider, u.Model, time.Since(start).Round(time.Millisecond), u.InputTokens, u.OutputTokens, u.CostUSD)
+	fmt.Printf("answered by %s/%s in %s (fallback=%v in=%d out=%d cost=$%.6f)\n",
+		u.Provider, u.Model, time.Since(start).Round(time.Millisecond), u.Fallback, u.InputTokens, u.OutputTokens, u.CostUSD)
 	fmt.Println("reply:", strings.TrimSpace(text))
 }
