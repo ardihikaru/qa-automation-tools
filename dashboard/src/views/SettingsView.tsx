@@ -21,6 +21,10 @@ interface SettingsResponse {
     timeout_seconds: number;
     health: string;
     pinned: boolean;
+    profile_id?: string;
+    profile_name?: string;
+    default_tier?: string;
+    chain_steps?: number;
   };
   executor: { host: string; status: string };
   database: string;
@@ -302,13 +306,30 @@ function OverviewTab() {
             <div className="card-body">
               <AiSwitch canEdit={canEditZone} />
               <dl>
+              {data.ai.profile_name && (
+                <Row label="Active profile">
+                  <span className="font-medium">{data.ai.profile_name}</span>
+                  {data.ai.default_tier && (
+                    <span className="text-gray-500"> · tier: {data.ai.default_tier}</span>
+                  )}
+                  {typeof data.ai.chain_steps === 'number' && data.ai.chain_steps > 0 && (
+                    <span className="text-gray-500"> · {data.ai.chain_steps} {data.ai.chain_steps === 1 ? 'step' : 'steps'}</span>
+                  )}
+                </Row>
+              )}
               <Row label="Provider">{data.ai.provider || '—'}</Row>
               <Row label="Gateway">
                 {data.ai.gateway} <span className="text-gray-500">({data.ai.gateway_host || 'unset'})</span>
               </Row>
               <Row label="Upstream">{data.ai.upstream || '—'}</Row>
               <Row label="Model">{data.ai.model}</Row>
-              <Row label="Fallback">{data.ai.no_fallback ? 'Disabled (no_fallback)' : 'Enabled'}</Row>
+              <Row label="Fallback">
+                {data.ai.chain_steps && data.ai.chain_steps > 1
+                  ? `Profile chain (${data.ai.chain_steps} steps, gateway no_fallback)`
+                  : data.ai.no_fallback
+                    ? 'Disabled (no_fallback)'
+                    : 'Enabled'}
+              </Row>
               <Row label="Timeout">{data.ai.timeout_seconds}s</Row>
               <Row label="Health">
                 <span className={statusBadge(data.ai.health)}>{data.ai.health}</span>
@@ -346,14 +367,18 @@ function OverviewTab() {
         </div>
         <div className="card-body grid gap-6 xl:grid-cols-3 items-start">
           <div className="xl:col-span-2 min-w-0">
-            <ArchitectureDiagram />
+            <ArchitectureDiagram
+              gatewayHost={data?.ai.gateway_host}
+              upstreamLabel={data?.ai.profile_name || data?.ai.upstream || 'Active AI Profile'}
+              upstreamSub={data?.ai.chain_steps && data.ai.chain_steps > 1 ? `${data.ai.chain_steps}-step fallback chain` : data?.ai.model || 'active upstream'}
+            />
           </div>
           <ol className="space-y-2 text-sm text-gray-700 list-decimal list-inside">
             <li>The dashboard calls the Go backend on same-origin <code>/api</code> (cookie auth).</li>
             <li>Run QA / Generate docs: the backend submits a run to <b>playwright-executor</b> and polls it.</li>
             <li>The executor drives Chromium against SUT staging (one run at a time, 2.5 GiB / 60% CPU cap).</li>
-            <li>Issues are stored in MySQL; docs are written by the pinned Claude upstream through <b>ai-manager</b>.</li>
-            <li>Every LLM call goes ai-manager → the pinned upstream, with fallback disabled.</li>
+            <li>Issues are stored in MySQL; docs and automation specs are generated through the active <b>AI Profile</b> via <b>ai-manager</b>.</li>
+            <li>Every LLM call routes through the single-gate profile chain (with gateway <code>no_fallback</code> enforced per step).</li>
           </ol>
         </div>
       </section>
@@ -377,7 +402,19 @@ function Arrow({ x1, y1, x2, y2 }: { x1: number; y1: number; x2: number; y2: num
   return <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#6b7280" strokeWidth={1.5} markerEnd="url(#arrow)" />;
 }
 
-function ArchitectureDiagram() {
+function ArchitectureDiagram({
+  gatewayHost,
+  upstreamLabel,
+  upstreamSub,
+}: {
+  gatewayHost?: string;
+  upstreamLabel?: string;
+  upstreamSub?: string;
+}) {
+  const shortUpstream =
+    upstreamLabel && upstreamLabel.length > 22 ? upstreamLabel.slice(0, 21) + '…' : upstreamLabel || 'Active AI Profile';
+  const shortSub =
+    upstreamSub && upstreamSub.length > 26 ? upstreamSub.slice(0, 25) + '…' : upstreamSub || 'active upstream';
   return (
     <div className="overflow-x-auto">
       <svg viewBox="0 0 760 270" className="w-full min-w-[640px] max-h-[420px]" role="img" aria-label="System architecture">
@@ -392,8 +429,8 @@ function ArchitectureDiagram() {
         <Arrow x1={140} y1={44} x2={200} y2={44} />
         <Arrow x1={330} y1={44} x2={400} y2={44} />
 
-        <Box x={200} y={120} label="ai-manager" sub="db-host :8099" />
-        <Box x={400} y={120} label="claude-ardi" sub="ai-claude-cli :8106" tone="green" w={150} />
+        <Box x={200} y={120} label="ai-manager" sub={gatewayHost || 'db-host :8099'} />
+        <Box x={400} y={120} label={shortUpstream} sub={shortSub} tone="green" w={165} />
         <Arrow x1={265} y1={68} x2={265} y2={120} />
         <Arrow x1={330} y1={144} x2={400} y2={144} />
 
@@ -403,7 +440,7 @@ function ArchitectureDiagram() {
         <Arrow x1={180} y1={224} x2={250} y2={224} />
 
         <text x={575} y={50} fontSize={11} fill="#6b7280">Issues, jobs, flows</text>
-        <text x={575} y={150} fontSize={11} fill="#16a34a">All LLM calls (pinned)</text>
+        <text x={575} y={150} fontSize={11} fill="#16a34a">All LLM calls (1 pintu)</text>
       </svg>
     </div>
   );

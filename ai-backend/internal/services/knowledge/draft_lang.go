@@ -99,9 +99,10 @@ func (t *Translator) draftToEnglish(ctx context.Context, pid int, text, declared
 	pushedBack := false
 	ref := fmt.Sprintf("draft-%d-%d", pid, time.Now().UnixNano())
 	var last error
+	model, tier := translateModelAndTier(t.cfg.Model)
 	for attempt := 0; attempt < 2; attempt++ {
 		reply, cerr := t.ai.ChatMessages(ctx, msgs, ai.ChatOpts{
-			Temperature: 0.1, Feature: translateFeature, Model: t.cfg.Model,
+			Temperature: 0.1, Feature: translateFeature, Model: model, Tier: tier,
 			Conversation: &ai.ConvRef{Kind: ai.ConvTranslation, Ref: ref + fmt.Sprintf("-%d", attempt), ProductID: pid, Title: "draft"},
 		})
 		if cerr != nil {

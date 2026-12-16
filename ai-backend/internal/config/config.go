@@ -419,7 +419,7 @@ func LoadConfig() *Config {
 				ManagerModel:      getEnvString("AI_MANAGER_MODEL", ""),
 				ManagerNoFallback: getEnvBool("AI_MANAGER_NO_FALLBACK", true),
 				// Unset = default model; set but empty = translation disabled.
-				TranslationModel:     getEnvStringAllowEmpty("AI_TRANSLATION_MODEL", "claude-haiku-5-5"),
+				TranslationModel:     getEnvStringAllowEmpty("AI_TRANSLATION_MODEL", "standard"),
 				TranslateConcurrency: clampInt(getEnvInt("TRANSLATE_CONCURRENCY", 1), 1, 2),
 				APIKey:               getEnvString("MINIMAX_API_KEY", ""),
 				Model:                getEnvString("AI_MODEL", "MiniMax-M2.5"),

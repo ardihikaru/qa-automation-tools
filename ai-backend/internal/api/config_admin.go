@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/qa-automation/ai-backend/internal/auth"
+	"github.com/qa-automation/ai-backend/internal/services/ai"
 	"github.com/qa-automation/ai-backend/internal/services/configstore"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
 	"github.com/qa-automation/ai-backend/internal/services/repopool"
@@ -584,6 +585,14 @@ func (r *Router) handleConfigTest(w http.ResponseWriter, req *http.Request, grou
 			res.OK, res.Message = true, "git could read a product repository on "+host+" with this token"
 		}
 	case "ai":
+		if r.aiProfiles != nil && cand["AI_MANAGER_URL"] == "" {
+			if p, creds, err := r.aiProfiles.GetWithCredentials(ctx, ""); err == nil && p.BaseURL != "" {
+				pr := ai.ProbeProfile(ctx, p, creds, r.aiProfiles.AllowPrivateURLs())
+				res.OK = pr.OK
+				res.Message = fmt.Sprintf("Active AI profile %q: %s", p.Name, pr.Message)
+				break
+			}
+		}
 		base := strings.TrimRight(pick("AI_MANAGER_URL"), "/")
 		if base == "" {
 			res.Message = "ai-manager URL is not set"

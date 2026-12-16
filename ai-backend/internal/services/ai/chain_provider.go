@@ -9,6 +9,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +71,15 @@ func (c *ChainProvider) Upstream() string {
 	return p.Name + " (" + p.Chain[0].Provider + ")"
 }
 
+// ActiveProfile returns the live default profile metadata (never credentials).
+func (c *ChainProvider) ActiveProfile(ctx context.Context) (Profile, error) {
+	if c == nil || c.store == nil {
+		return Profile{}, ErrProfileNotFound
+	}
+	p, _, err := c.store.GetWithCredentials(ctx, "")
+	return p, err
+}
+
 func (c *ChainProvider) Health(ctx context.Context) string {
 	if c == nil || c.store == nil {
 		return "not_configured"
@@ -101,10 +112,17 @@ func (c *ChainProvider) Chat(ctx context.Context, messages []models.Message, opt
 		caller = opts.Caller
 	}
 
+	tier := strings.TrimSpace(opts.Tier)
+	if tier == "" {
+		tier = p.DefaultTier
+	}
+
+	var failures []string
 	var lastErr error
+	var lastRes ChatResult
 	requestedProvider := p.Chain[0].Provider
 	for i, step := range p.Chain {
-		model := step.ModelForTier(p.DefaultTier)
+		model := step.ModelForTier(tier)
 		if i == 0 && opts.Model != "" {
 			model = opts.Model
 		}
@@ -117,14 +135,118 @@ func (c *ChainProvider) Chat(ctx context.Context, messages []models.Message, opt
 			return res, nil
 		}
 		lastErr = callErr
+		lastRes = ChatResult{
+			Provider:          step.Provider,
+			Model:             model,
+			Fallback:          i > 0,
+			RequestedProvider: requestedProvider,
+		}
+		label := stepLabel(step.Provider, model)
+		if failKind != "" {
+			failures = append(failures, fmt.Sprintf("[%d] %s (%s): %v", i+1, label, failKind, callErr))
+		} else {
+			failures = append(failures, fmt.Sprintf("[%d] %s: %v", i+1, label, callErr))
+		}
 		if i < len(p.Chain)-1 && failKind != "" && step.ShouldFallback(failKind) {
-			log.Printf("ai-profile %q step %d (%s/%s) failed (%s): %v — advancing to step %d (%s)",
-				p.ID, i+1, step.Provider, model, failKind, callErr, i+2, p.Chain[i+1].Provider)
+			log.Printf("ai-profile %q step %d (%s) failed (%s): %v — advancing to step %d (%s)",
+				p.ID, i+1, label, failKind, callErr, i+2, p.Chain[i+1].Provider)
 			continue
 		}
-		return ChatResult{}, callErr
+		if len(failures) == 1 {
+			return lastRes, fmt.Errorf("AI profile %q step 1 (%s): %w", p.Name, label, callErr)
+		}
+		return lastRes, fmt.Errorf("AI profile %q exhausted %d steps: %s", p.Name, len(failures), strings.Join(failures, "; "))
 	}
-	return ChatResult{}, lastErr
+	if len(failures) > 1 {
+		return lastRes, fmt.Errorf("AI profile %q exhausted %d steps: %s", p.Name, len(failures), strings.Join(failures, "; "))
+	}
+	return lastRes, lastErr
+}
+
+func stepLabel(provider, model string) string {
+	if model == "" {
+		return provider
+	}
+	return provider + "/" + model
+}
+
+// adminGet calls a read-only ai-manager admin endpoint on the active default profile's gateway.
+func (c *ChainProvider) adminGet(ctx context.Context, path string, q url.Values) ([]byte, error) {
+	if c == nil || c.store == nil {
+		return nil, fmt.Errorf("ai-manager not configured")
+	}
+	p, creds, err := c.store.GetWithCredentials(ctx, "")
+	if err != nil || p.BaseURL == "" {
+		return nil, fmt.Errorf("ai-manager not configured")
+	}
+	if err := ValidateGatewayURL(p.BaseURL, c.store.AllowPrivateURLs()); err != nil {
+		return nil, fmt.Errorf("ai-manager: %w", err)
+	}
+	u := strings.TrimRight(p.BaseURL, "/") + path
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	applyProfileAuth(req, p.AuthType, creds)
+	cl := newSafeHTTPClient(15*time.Second, c.store.AllowPrivateURLs())
+	resp, err := cl.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("ai-manager: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("ai-manager: read body: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &e)
+		if e.Error == "" {
+			e.Error = strings.TrimSpace(string(raw))
+			if len(e.Error) > 200 {
+				e.Error = e.Error[:200]
+			}
+		}
+		return nil, fmt.Errorf("ai-manager: status %d: %s", resp.StatusCode, e.Error)
+	}
+	return raw, nil
+}
+
+// Usage implements GatewayReader against the active default profile's ai-manager gateway.
+func (c *ChainProvider) Usage(ctx context.Context, month string) (*GatewayUsage, error) {
+	q := url.Values{}
+	if month != "" {
+		q.Set("month", month)
+	}
+	raw, err := c.adminGet(ctx, "/admin/usage", q)
+	if err != nil {
+		return nil, err
+	}
+	var out GatewayUsage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("ai-manager: bad usage payload: %w", err)
+	}
+	if out.Vendors == nil {
+		out.Vendors = []GatewayVendor{}
+	}
+	return &out, nil
+}
+
+// Recent implements GatewayReader against the active default profile's ai-manager gateway.
+func (c *ChainProvider) Recent(ctx context.Context, limit int) ([]GatewayCall, error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	raw, err := c.adminGet(ctx, "/admin/usage/recent", q)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGatewayCalls(raw)
 }
 
 func (c *ChainProvider) callStep(

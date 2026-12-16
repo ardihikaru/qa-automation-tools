@@ -159,6 +159,11 @@ function GroupCard({ group, canEdit, onSaved, onDirty }: { group: ConfigGroup; c
         </span>
       </div>
       <div className="card-body">
+        {group.id === 'ai' && (
+          <p className="text-xs text-gray-500 mb-3 pb-3 border-b border-gray-100">
+            Active AI gateways, credentials, and fallback chains are managed in <strong>AI Profiles</strong> above (no restart required). The <code>AI_MANAGER_*</code> entries below are legacy boot fallbacks used only when no AI Profiles exist; <code>AI_TRANSLATION_MODEL</code> controls knowledge translation (<code>standard</code> follows the active profile's standard tier).
+          </p>
+        )}
         {group.keys.length === 0 ? (
           <p className="text-sm text-gray-500">Nothing to configure here.</p>
         ) : (

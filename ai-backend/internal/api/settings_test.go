@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qa-automation/ai-backend/internal/auth"
+	"github.com/qa-automation/ai-backend/internal/services/ai"
 )
 
 func TestHandleSettings_NoSecrets(t *testing.T) {
@@ -48,6 +49,64 @@ func TestHandleSettings_PinnedFalseWhenFallbackOn(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	if got.AI.Pinned {
 		t.Fatal("must not report pinned when fallback is enabled")
+	}
+}
+
+func TestHandleSettings_LiveProfileOverridesStaticSettings(t *testing.T) {
+	ps := ai.NewProfileStore(nil, nil, true)
+	_, err := ps.Save(context.Background(), ai.ProfileInput{
+		ID:          "p-one",
+		Name:        "Profile One",
+		BaseURL:     "http://10.8.0.4:8099",
+		AuthType:    ai.ProfileAuthNone,
+		DefaultTier: ai.TierHeavy,
+		IsDefault:   true,
+		Chain: []ai.FallbackStep{
+			{Provider: "antigravity", HeavyModel: "m-heavy", StandardModel: "m-std"},
+			{Provider: "backup-claude"},
+		},
+	}, "u1", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ps.Save(context.Background(), ai.ProfileInput{
+		ID:          "p-two",
+		Name:        "Profile Two",
+		BaseURL:     "http://10.8.0.5:8099",
+		AuthType:    ai.ProfileAuthNone,
+		DefaultTier: ai.TierStandard,
+		Chain: []ai.FallbackStep{
+			{Provider: "claude-personal", HeavyModel: "c-heavy", StandardModel: "c-std"},
+		},
+	}, "u1", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Router{}
+	r.SetSettings(SettingsInfo{AIProvider: "ai-manager", ManagerURL: "http://10.8.0.1:1111", ManagerProvider: "legacy-env", ManagerModel: "legacy-model"})
+	r.SetProfileStore(ps)
+
+	get := func() settingsResponse {
+		rec := httptest.NewRecorder()
+		r.handleSettings(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+		var got settingsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	got := get()
+	if got.AI.ProfileID != "p-one" || got.AI.ProfileName != "Profile One" || got.AI.GatewayHost != "10.8.0.4:8099" || got.AI.Model != "m-heavy" || got.AI.ChainSteps != 2 || got.AI.DefaultTier != "heavy" {
+		t.Fatalf("unexpected initial profile settings: %+v", got.AI)
+	}
+	if err := ps.SetDefault(context.Background(), "p-two", "u1", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	got = get()
+	if got.AI.ProfileID != "p-two" || got.AI.GatewayHost != "10.8.0.5:8099" || got.AI.Model != "c-std" || got.AI.ChainSteps != 1 || got.AI.DefaultTier != "standard" {
+		t.Fatalf("unexpected switched profile settings: %+v", got.AI)
 	}
 }
 
