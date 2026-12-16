@@ -79,7 +79,7 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
   const [drafts, setDrafts] = useState<Record<number, BranchDraft>>({});
   const [lastResults, setLastResults] = useState<Record<number, { at?: string; results: BranchResult[] }>>({});
   const [meta, setMeta] = useState({ name: product.name, staging_url: product.staging_url });
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(() => !product.repos.some((r) => r.is_automation));
   const [newRepo, setNewRepo] = useState<NewRepoForm>(() => emptyNewRepo(product.repos.length === 0, product.repos.length === 0));
   const [addError, setAddError] = useState<string | null>(null);
   const [editRepo, setEditRepo] = useState<{ repo: Repo; name: string; repo_url: string; root_dir: string; sub_dir: string } | null>(null);
@@ -95,7 +95,7 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
   const hasAutomation = repos.some((r) => r.is_automation);
   const mainR = mainRepo(product);
   const autoR = automationRepo(product);
-  const showAddForm = adding || repos.length === 0 || !hasMain || !hasAutomation;
+  const showAddForm = adding || !hasMain;
   const metaDirty = meta.name.trim() !== product.name || meta.staging_url.trim() !== product.staging_url;
 
   /** Runs one write at a time for the whole product; shows the error banner on failure. */
@@ -345,29 +345,12 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
               onClick={() => setAdding((a) => !a)}
               aria-expanded={adding}
             >
-              <Plus className="w-4 h-4" /> Add repo
+              <Plus className="w-4 h-4" /> {adding ? 'Batalkan tambah repo' : 'Add repo'}
             </button>
           )}
         </div>
 
         {repos.length === 0 && hasMain === false && <p className="text-sm text-gray-500">This product has no repos yet.</p>}
-
-        {repos.map((r) => (
-          <RepoCard
-            key={r.id}
-            repo={r}
-            allowWork={product.allow_non_automation_work}
-            draft={draftOf(r)}
-            onDraft={(d) => setDrafts((m) => ({ ...m, [r.id]: d }))}
-            results={lastResults[r.id]?.results ?? r.sync_report?.results ?? []}
-            syncedAt={lastResults[r.id]?.at ?? r.sync_report?.synced_at}
-            poolEnabled={poolEnabled}
-            canManage={canManage}
-            canVerify={canVerify}
-            busyKey={busyKey}
-            onAction={onRepoAction}
-          />
-        ))}
 
         {showAddForm && canManage && (
           <form onSubmit={submitNewRepo} className="card p-4 space-y-3" aria-label="Add repo">
@@ -417,6 +400,23 @@ export default function ProductDetail({ product, poolEnabled, canManage, canVeri
             </div>
           </form>
         )}
+
+        {repos.map((r) => (
+          <RepoCard
+            key={r.id}
+            repo={r}
+            allowWork={product.allow_non_automation_work}
+            draft={draftOf(r)}
+            onDraft={(d) => setDrafts((m) => ({ ...m, [r.id]: d }))}
+            results={lastResults[r.id]?.results ?? r.sync_report?.results ?? []}
+            syncedAt={lastResults[r.id]?.at ?? r.sync_report?.synced_at}
+            poolEnabled={poolEnabled}
+            canManage={canManage}
+            canVerify={canVerify}
+            busyKey={busyKey}
+            onAction={onRepoAction}
+          />
+        ))}
       </div>
 
       <KnowledgeCard product={product} canWrite={canVerify} canSetFormat={canToggle} onProductChange={onChange} />
