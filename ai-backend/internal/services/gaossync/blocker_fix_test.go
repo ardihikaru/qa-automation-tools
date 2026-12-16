@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qa-automation/ai-backend/internal/testdb"
 )
@@ -83,5 +84,24 @@ func TestLoadGAOSProduct(t *testing.T) {
 	}
 	if _, err := s.ProductGAOSID(context.Background(), 999); !errors.Is(err, ErrNotIntegrated) {
 		t.Fatalf("ProductGAOSID(999) err = %v, want ErrNotIntegrated", err)
+	}
+}
+
+func TestClipInboxRunesCaps(t *testing.T) {
+	long := strings.Repeat("é", 600)
+	got := clipInboxRunes(long, gaosInboxQuestionMax)
+	if n := utf8.RuneCountInString(got); n != gaosInboxQuestionMax {
+		t.Fatalf("clipInboxRunes rune count = %d, want %d", n, gaosInboxQuestionMax)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("expected ellipsis suffix, got %q", got[len(got)-6:])
+	}
+	longTitle := clipInboxRunes(strings.Repeat("T", 200), gaosInboxTitleMax)
+	if n := utf8.RuneCountInString(longTitle); n != gaosInboxTitleMax {
+		t.Fatalf("title rune count = %d, want %d", n, gaosInboxTitleMax)
+	}
+	longCtx := clipInboxRunes(strings.Repeat("C", 6000), gaosInboxContextMax)
+	if n := utf8.RuneCountInString(longCtx); n != gaosInboxContextMax || n > 4000 {
+		t.Fatalf("context rune count = %d, want %d (<= 4000)", n, gaosInboxContextMax)
 	}
 }
