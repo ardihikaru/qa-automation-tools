@@ -1284,6 +1284,43 @@ CREATE TABLE IF NOT EXISTS ai_profiles (
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   INDEX idx_ai_profiles_default (is_default)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// Playwright Executor Workers: multi-VM worker pool with AES-256-GCM sealed bearer tokens.
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'executor_workers'
+CREATE TABLE IF NOT EXISTS executor_workers (
+  id VARCHAR(64) NOT NULL PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  ssh_host VARCHAR(120) NOT NULL DEFAULT '',
+  url VARCHAR(255) NOT NULL,
+  token_nonce VARBINARY(12) NULL,
+  token_ciphertext MEDIUMBLOB NULL,
+  key_id VARCHAR(16) NOT NULL DEFAULT '',
+  is_local TINYINT(1) NOT NULL DEFAULT 0,
+  max_concurrency INT NOT NULL DEFAULT 1,
+  max_queue INT NOT NULL DEFAULT 10,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  notes VARCHAR(500) NOT NULL DEFAULT '',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_executor_workers_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// Case Run Video Evidences: local .webm recordings (max 3 latest per case, 7-day TTL).
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'case_run_evidences'
+CREATE TABLE IF NOT EXISTS case_run_evidences (
+  id VARCHAR(64) NOT NULL PRIMARY KEY,
+  product_id INT NOT NULL,
+  case_code VARCHAR(64) NOT NULL,
+  job_id VARCHAR(191) NOT NULL,
+  worker_name VARCHAR(120) NOT NULL DEFAULT '',
+  file_path VARCHAR(512) NOT NULL,
+  content_type VARCHAR(64) NOT NULL DEFAULT 'video/webm',
+  size_bytes BIGINT NOT NULL DEFAULT 0,
+  duration_ms BIGINT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  expires_at DATETIME(3) NOT NULL,
+  INDEX idx_case_run_evidences_case (product_id, case_code, created_at),
+  INDEX idx_case_run_evidences_job (job_id),
+  INDEX idx_case_run_evidences_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

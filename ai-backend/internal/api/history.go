@@ -174,9 +174,13 @@ type historyBuild struct {
 	CaseCode    string              `json:"case_code"`
 	EpicCode    string              `json:"epic_code"`
 	BatchID     string              `json:"batch_id"`
-	PRURL       string              `json:"pr_url"`
-	Outcome     string              `json:"outcome"`
-	CreatedAt   time.Time           `json:"created_at"`
+	PRURL           string              `json:"pr_url"`
+	Outcome         string              `json:"outcome"`
+	TriggeredBy     string              `json:"triggered_by,omitempty"`
+	TriggeredByName string              `json:"triggered_by_name,omitempty"`
+	WorkerID        string              `json:"worker_id,omitempty"`
+	WorkerName      string              `json:"worker_name,omitempty"`
+	CreatedAt       time.Time           `json:"created_at"`
 	StartedAt   *time.Time          `json:"started_at"`
 	CompletedAt *time.Time          `json:"completed_at"`
 	QueueMs     *int64              `json:"queue_ms"`
@@ -293,6 +297,10 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 		COALESCE(`+jobPID+`, 0), COALESCE(`+jobCase+`, ''), COALESCE(`+jobBatch+`, ''),
 		COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(j.result, '$.pr_url')), ''), JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.pr_url')), ''),
 		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(j.result, '$.verdict.result')), ''),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.triggered_by')), ''),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.triggered_by_name')), ''),
+		COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(j.result, '$.worker_id')), ''), JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.worker_id')), ''),
+		COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(j.result, '$.worker_name')), ''), JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.worker_name')), ''),
 		COALESCE(p.name, ''), COALESCE(t.epic_code, ''),
 		(SELECT c.id FROM ai_conversations c WHERE c.kind = 'job' AND c.ref = j.id COLLATE utf8mb4_general_ci AND c.archived_at IS NULL)
 		FROM job_runs j
@@ -305,11 +313,12 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 	}
 	items := []*historyBuild{}
 	byID := map[string]*historyBuild{}
+	needUsers := map[string]struct{}{}
 	for rows.Next() {
 		b := &historyBuild{Steps: []runhistory.StepMs{}}
 		var st, ct sql.NullTime
 		if err := rows.Scan(&b.ID, &b.Type, &b.Status, &b.Error, &b.CreatedAt, &st, &ct, &b.ProductID, &b.CaseCode, &b.BatchID,
-			&b.PRURL, &b.Outcome, &b.ProductName, &b.EpicCode, &b.ConversationID); err != nil {
+			&b.PRURL, &b.Outcome, &b.TriggeredBy, &b.TriggeredByName, &b.WorkerID, &b.WorkerName, &b.ProductName, &b.EpicCode, &b.ConversationID); err != nil {
 			rows.Close()
 			historyInternal(w, "builds scan", err)
 			return
@@ -320,6 +329,9 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 		if ct.Valid {
 			b.CompletedAt = &ct.Time
 		}
+		if b.TriggeredByName == "" && b.TriggeredBy != "" {
+			needUsers[b.TriggeredBy] = struct{}{}
+		}
 		items = append(items, b)
 		byID[b.ID] = b
 	}
@@ -327,6 +339,30 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 	if err := rows.Err(); err != nil {
 		historyInternal(w, "builds rows", err)
 		return
+	}
+	// Resolve legacy triggered_by user IDs to display names in one batch query.
+	if len(needUsers) > 0 {
+		uids := make([]interface{}, 0, len(needUsers))
+		for u := range needUsers {
+			uids = append(uids, u)
+		}
+		if urows, uerr := d.Query(ctx, `SELECT id, COALESCE(NULLIF(full_name, ''), username) FROM users WHERE id IN (`+inPlaceholders(len(uids))+`)`, uids...); uerr == nil {
+			names := map[string]string{}
+			for urows.Next() {
+				var id, name string
+				if urows.Scan(&id, &name) == nil {
+					names[id] = name
+				}
+			}
+			urows.Close()
+			for _, b := range items {
+				if b.TriggeredByName == "" && b.TriggeredBy != "" {
+					if n, ok := names[b.TriggeredBy]; ok {
+						b.TriggeredByName = n
+					}
+				}
+			}
+		}
 	}
 	if err := enrichBuilds(ctx, d, items, byID, time.Now().UTC()); err != nil {
 		historyInternal(w, "builds enrich", err)

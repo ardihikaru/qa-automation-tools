@@ -10,6 +10,8 @@ export interface ExecutorConfig {
   tokens: string[];
   runTimeoutMs: number;
   maxQueue: number;
+  /** Maximum runs executed concurrently on this worker (1..4, default 1). */
+  maxConcurrency?: number;
   /** case_run: directory holding the automation repo clones. */
   repoPool: string;
   /** case_run: directory holding automation-*.env files (mode 600). */
@@ -103,6 +105,7 @@ export function loadConfig(env: Env = process.env): ExecutorConfig {
     tokens,
     runTimeoutMs: int(env, 'RUN_TIMEOUT_SECONDS', 900, 30, 7200) * 1000,
     maxQueue: int(env, 'MAX_QUEUE', 10, 0, 100),
+    maxConcurrency: int(env, 'EXECUTOR_MAX_CONCURRENCY', 1, 1, 4),
     repoPool: env.EXECUTOR_REPO_POOL || `${env.HOME ?? '/home/qa'}/devel/projects/qa-automation-tools/repos`,
     envDir: env.EXECUTOR_ENV_DIR || `${env.HOME ?? '/home/qa'}/.config/qa-automation`,
     allowedHosts,

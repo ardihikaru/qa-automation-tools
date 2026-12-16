@@ -20,6 +20,10 @@ export interface Build {
   batch_id: string;
   pr_url: string;
   outcome: string;
+  triggered_by?: string;
+  triggered_by_name?: string;
+  worker_id?: string;
+  worker_name?: string;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;

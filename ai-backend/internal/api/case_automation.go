@@ -186,7 +186,19 @@ func (r *Router) handleCaseAction(w http.ResponseWriter, req *http.Request, pid 
 		writeJSONError(w, http.StatusForbidden, "your role cannot run or create automation")
 		return
 	}
-	res := r.enqueueCaseAction(req.Context(), d, caseEnqueueIn{PID: pid, Code: code, Action: action, TriggeredBy: userID(req)})
+	var recordVideo bool
+	if action == "run" && req.Body != nil {
+		var body struct {
+			RecordVideo bool `json:"record_video"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, req.Body, 4<<10)).Decode(&body)
+		recordVideo = body.RecordVideo
+	}
+	res := r.enqueueCaseAction(req.Context(), d, caseEnqueueIn{
+		PID: pid, Code: code, Action: action,
+		TriggeredBy: userID(req), TriggeredByName: userDisplayName(req),
+		RecordVideo: recordVideo,
+	})
 	if e := res.Err; e != nil {
 		if e.RetryAfter {
 			w.Header().Set("Retry-After", "30")
@@ -229,12 +241,14 @@ func gateErr(err error, repoURL string) *caseErr {
 // caseEnqueueIn is what enqueueCaseAction needs. BatchID is set only by the epic driver
 // (EPIC_AUTOMATION.md); it rides in the job's payload from its first write.
 type caseEnqueueIn struct {
-	PID         int
-	Code        string
-	Action      string // "run" | "create-automation" | "update-automation"
-	TriggeredBy string
-	BatchID     string
-	BatchSeq    int
+	PID             int
+	Code            string
+	Action          string // "run" | "create-automation" | "update-automation"
+	TriggeredBy     string
+	TriggeredByName string
+	RecordVideo     bool
+	BatchID         string
+	BatchSeq        int
 	// GAOS_RELEASE_B.md §3.2: the repository kind GAOS sent, and whether it asked for a pinned
 	// auto-merge of the approved spec (only GAOS's route sets either).
 	Kind      string
@@ -314,6 +328,9 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		}
 	}
 	payload := map[string]interface{}{"product_id": pid, "case_code": code, "triggered_by": in.TriggeredBy}
+	if in.TriggeredByName != "" {
+		payload["triggered_by_name"] = in.TriggeredByName
+	}
 	jobType := "case_run"
 	if action != "create-automation" {
 		for _, p := range c.SpecPaths {
@@ -337,7 +354,15 @@ func (r *Router) enqueueCaseAction(ctx context.Context, d *db.DB, in caseEnqueue
 		}
 		payload["spec_paths"] = c.SpecPaths
 		payload["repo_dir"] = hostDir
+		payload["repo_url"] = repo.RepoURL
+		payload["repo_branch"] = repo.DefaultBranch
+		if repo.SubDir != "" {
+			payload["sub_dir"] = repo.SubDir
+		}
 		payload["env_file"] = executorEnvFile(r.executorEnvPrefix, pid)
+		if in.RecordVideo {
+			payload["record_video"] = true
+		}
 	} else {
 		jobType = "case_create"
 		// CASE_AUTOMATION_AGENT.md decision 2: the machine version is decided now, from the
@@ -460,7 +485,7 @@ func (r *Router) listCaseJobs(w http.ResponseWriter, req *http.Request, d *db.DB
 // ---- case_run ----
 
 // caseRunParamKeys are the payload keys forwarded to the executor for a case_run.
-var caseRunParamKeys = []string{"repo_dir", "case_code", "spec_paths", "env_file", "repair"}
+var caseRunParamKeys = []string{"repo_dir", "case_code", "spec_paths", "env_file", "repair", "record_video"}
 
 func caseRunParams(payload map[string]interface{}) map[string]interface{} {
 	out := map[string]interface{}{}

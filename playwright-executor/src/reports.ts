@@ -31,6 +31,14 @@ export interface ReportHtml {
   reason?: string;
 }
 
+/** What GET /v1/runs/:id says about the run's recorded evidence video (record_video=true). */
+export interface VideoEvidence {
+  available: boolean;
+  bytes?: number;
+  content_type?: string;
+  reason?: string;
+}
+
 /** A run id as the queue makes it (run-<uuid>); the folder name of its report. */
 export const REPORT_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 
@@ -322,4 +330,101 @@ export function resolveReportFile(cfg: ReportConfig, runId: string, rel: string,
     return null;
   }
   return file;
+}
+
+/** Finds the largest .webm file under a list of directories (non-symlink regular files only). */
+function findLargestWebm(dirs: string[]): string | null {
+  let best: { path: string; size: number } | null = null;
+  const walk = (d: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.toLowerCase().endsWith('.webm')) {
+        try {
+          const sz = fs.statSync(p).size;
+          if (sz > 0 && (!best || sz > best.size)) best = { path: p, size: sz };
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+  for (const d of dirs) walk(d);
+  return best ? (best as { path: string; size: number }).path : null;
+}
+
+/** Copies the run's recorded .webm out of test-results/report before publishReport cleans them up. */
+export function stashRunVideo(runDir: string): string | null {
+  const found = findLargestWebm([path.join(runDir, 'test-results'), path.join(runDir, 'report', 'data')]);
+  if (!found) return null;
+  const staged = path.join(runDir, 'evidence.webm');
+  try {
+    fs.copyFileSync(found, staged);
+    return staged;
+  } catch {
+    return null;
+  }
+}
+
+/** Moves the stashed evidence.webm into <cfg.dir>/<runId>/evidence.webm so the backend can pull it. */
+export function publishVideo(cfg: ReportConfig, runDir: string, runId: string, instance: string, emit: Emit): VideoEvidence {
+  const staged = path.join(runDir, 'evidence.webm');
+  const cleanup = () => {
+    try {
+      fs.rmSync(staged, { force: true });
+    } catch {
+      /* best effort */
+    }
+  };
+  try {
+    if (!REPORT_ID_RE.test(runId)) {
+      cleanup();
+      return { available: false, reason: 'error' };
+    }
+    if (!fs.existsSync(staged)) {
+      return { available: false, reason: 'no video written' };
+    }
+    const bytes = fs.statSync(staged).size;
+    if (bytes === 0) {
+      cleanup();
+      return { available: false, reason: 'empty video' };
+    }
+    if (bytes > cfg.maxBytes) {
+      cleanup();
+      emit('warn', 'report', `video evidence not kept: ${Math.round(bytes / 1048576)} MB is over EXECUTOR_REPORT_MAX_MB`);
+      return { available: false, reason: 'too large' };
+    }
+    const destDir = path.join(cfg.dir, runId);
+    fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+    const metaPath = path.join(destDir, 'meta.json');
+    if (!fs.existsSync(metaPath)) {
+      fs.writeFileSync(metaPath, JSON.stringify({ instance, created_at: new Date().toISOString() }));
+    }
+    const dest = path.join(destDir, 'evidence.webm');
+    fs.rmSync(dest, { force: true });
+    try {
+      fs.renameSync(staged, dest);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+      fs.copyFileSync(staged, dest);
+      fs.rmSync(staged, { force: true });
+    }
+    sweepReports(cfg, runId);
+    emit('info', 'report', `video evidence captured (${Math.max(1, Math.round(bytes / 1024))} KB)`);
+    return { available: true, bytes, content_type: 'video/webm' };
+  } catch (e) {
+    cleanup();
+    emit('warn', 'report', `video evidence not kept: ${(e as Error).message}`);
+    return { available: false, reason: 'error' };
+  }
+}
+
+export function resolveVideoFile(cfg: ReportConfig, runId: string, instance: string): string | null {
+  return resolveReportFile(cfg, runId, 'evidence.webm', instance);
 }

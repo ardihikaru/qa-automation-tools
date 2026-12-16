@@ -202,6 +202,18 @@ export default function BuildsTab({
                       </td>
                       <td className="px-3 py-2 text-gray-600">
                         <RelTime at={b.created_at} />
+                        {(b.triggered_by_name || b.triggered_by || b.worker_name) && (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-gray-500">
+                            {(b.triggered_by_name || b.triggered_by) && (
+                              <span>by <span className="text-gray-700 font-medium">{b.triggered_by_name || b.triggered_by}</span></span>
+                            )}
+                            {b.worker_name && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 text-gray-700 font-mono text-[11px]">
+                                {b.worker_name}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-right">{ms(b.queue_ms, false)}</td>
                       <td className="px-3 py-2 text-right font-medium">{ms(b.machine_ms, running)}</td>

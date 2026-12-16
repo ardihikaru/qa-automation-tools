@@ -57,6 +57,7 @@ type BackendConfig struct {
 	AI       AIConfig       `yaml:"ai"`
 	Security SecurityConfig `yaml:"security"`
 	Executor ExecutorConfig `yaml:"-"`
+	Evidence EvidenceConfig `yaml:"-"`
 	Products ProductsConfig `yaml:"-"`
 	GAOS     GAOSConfig     `yaml:"-"`
 	// ObjectStore is the MinIO cache of the module checklist export (MODULE_CHECKLIST_EXPORT.md).
@@ -137,6 +138,15 @@ type GAOSConfig struct {
 	InboundToken string
 	// ResultsToken is the bearer CI presents to POST /api/v1/results/playwright (RESULTS_INGEST_TOKEN); never logged.
 	ResultsToken string
+}
+
+// EvidenceConfig configures local .webm video evidence storage (no MinIO required).
+type EvidenceConfig struct {
+	Dir             string // EVIDENCE_DIR: local directory for stored .webm videos
+	RetentionDays   int    // EVIDENCE_RETENTION_DAYS: auto-delete older than N days (default 7)
+	MaxPerCase      int    // EVIDENCE_MAX_PER_CASE: keep at most N latest videos per test case (default 3)
+	TokenTTLMinutes int    // EVIDENCE_TOKEN_TTL_MINUTES: signed URL token lifetime (default 60)
+	TokenSecret     string // EVIDENCE_TOKEN_SECRET: optional HMAC signing secret (falls back to QATOOL_CONFIG_KEY)
 }
 
 // ExecutorConfig points at playwright-executor (systemd service on app-host).
@@ -461,6 +471,13 @@ func LoadConfig() *Config {
 				Token:          getEnvString("PLAYWRIGHT_EXECUTOR_TOKEN", ""),
 				TimeoutMinutes: getEnvInt("PLAYWRIGHT_EXECUTOR_TIMEOUT_MINUTES", 30),
 				EnvPrefix:      strings.TrimSpace(getEnvString("EXECUTOR_ENV_PREFIX", "")),
+			},
+			Evidence: EvidenceConfig{
+				Dir:             strings.TrimSpace(getEnvString("EVIDENCE_DIR", "/tmp/qa-tool-evidence")),
+				RetentionDays:   getEnvInt("EVIDENCE_RETENTION_DAYS", 7),
+				MaxPerCase:      getEnvInt("EVIDENCE_MAX_PER_CASE", 3),
+				TokenTTLMinutes: getEnvInt("EVIDENCE_TOKEN_TTL_MINUTES", 60),
+				TokenSecret:     strings.TrimSpace(getEnvString("EVIDENCE_TOKEN_SECRET", "")),
 			},
 		},
 		Staging: StagingConfig{

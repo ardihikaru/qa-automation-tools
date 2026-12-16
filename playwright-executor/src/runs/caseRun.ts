@@ -18,7 +18,7 @@ import { ExecutorConfig } from '../config';
 import { EmitEvent } from '../queue';
 import { redact, redactLine, secretValues } from '../redact';
 import { CaseRunParams, RunEventLevel } from '../types';
-import { publishReport, ReportHtml, reportSecretValues } from '../reports';
+import { publishReport, publishVideo, ReportHtml, reportSecretValues, stashRunVideo, VideoEvidence } from '../reports';
 
 export const MAX_REPORT_BYTES = 2 * 1024 * 1024;
 export const MAX_NAV_BYTES = 256 * 1024;
@@ -66,6 +66,8 @@ export interface CaseRunContext {
   instance?: string;
   /** Called once the run's HTML report was published or dropped (also when the run fails). */
   onReport?: (r: ReportHtml) => void;
+  /** Called once the run's evidence video was published or dropped (only when record_video=true). */
+  onVideo?: (v: VideoEvidence) => void;
 }
 
 export interface ProcResult {
@@ -260,6 +262,80 @@ function counts(report: unknown, exit: number | null): { passed: number; failed:
   return { passed: 0, failed: exit === 0 ? 0 : 1, skipped: 0 };
 }
 
+/** Syncs a remote git repo URL at `ref` into `<repoPool>/_remote/<hash>` for remote workers. */
+async function syncRemoteRepo(
+  deps: CaseRunDeps,
+  ctx: CaseRunContext,
+  repoUrl: string,
+  repoRef: string,
+  subDir: string | undefined,
+  gitToken: string | undefined,
+  secrets: string[],
+): Promise<string> {
+  const hash = createHash('sha256').update(repoUrl).digest('hex').slice(0, 16);
+  const remoteBase = path.join(ctx.cfg.repoPool, '_remote');
+  fs.mkdirSync(remoteBase, { recursive: true });
+  const cloneDir = path.join(remoteBase, hash);
+  const gitEnv: Record<string, string> = { ...minimalEnv(deps.baseEnv), GIT_TERMINAL_PROMPT: '0' };
+  const authArgs = gitToken
+    ? ['-c', `http.extraHeader=Authorization: Basic ${Buffer.from(`x-access-token:${gitToken}`).toString('base64')}`]
+    : [];
+  const gitSecrets = gitToken ? [...secrets, gitToken, Buffer.from(`x-access-token:${gitToken}`).toString('base64')] : secrets;
+
+  if (!fs.existsSync(path.join(cloneDir, '.git'))) {
+    ctx.emit('info', 'sync', `cloning remote repo into ${hash}`);
+    const c = await runProc(deps, ctx, 'sync', 'git', [...authArgs, 'clone', '--no-checkout', repoUrl, cloneDir], {
+      cwd: remoteBase,
+      env: gitEnv,
+      secrets: gitSecrets,
+    });
+    if (c.code !== 0) throw new Error(`git clone failed (exit ${c.code})`);
+  } else {
+    ctx.emit('info', 'sync', `fetching remote repo ${hash}`);
+    const f = await runProc(deps, ctx, 'sync', 'git', [...authArgs, 'fetch', '--prune', 'origin'], {
+      cwd: cloneDir,
+      env: gitEnv,
+      secrets: gitSecrets,
+    });
+    if (f.code !== 0) throw new Error(`git fetch failed (exit ${f.code})`);
+  }
+  const co = await runProc(deps, ctx, 'sync', 'git', ['checkout', '--force', repoRef], {
+    cwd: cloneDir,
+    env: gitEnv,
+    secrets: gitSecrets,
+  });
+  if (co.code !== 0) {
+    // Try origin/<ref> in case repoRef is a branch name.
+    const co2 = await runProc(deps, ctx, 'sync', 'git', ['checkout', '--force', `origin/${repoRef}`], {
+      cwd: cloneDir,
+      env: gitEnv,
+      secrets: gitSecrets,
+    });
+    if (co2.code !== 0) throw new Error(`git checkout ${repoRef} failed (exit ${co2.code})`);
+  }
+  const target = subDir ? path.join(cloneDir, subDir) : cloneDir;
+  return resolveRepoDir(target, ctx.cfg.repoPool);
+}
+
+/** Writes a temporary Playwright config next to playwright.config.ts that forces video: 'on'. */
+function writeEvidenceConfig(repo: string, key: string, testResultsDir: string): string {
+  const file = path.join(repo, `.qa-evidence-${key}.config.ts`);
+  const src = [
+    `import base from './playwright.config';`,
+    `const cfg: any = (base as any)?.default ?? base;`,
+    `const outDir = ${JSON.stringify(testResultsDir)};`,
+    `export default {`,
+    `  ...cfg,`,
+    `  outputDir: outDir,`,
+    `  use: { ...(cfg?.use ?? {}), video: 'on' as const },`,
+    `  ...(Array.isArray(cfg?.projects) ? { projects: cfg.projects.map((p: any) => ({ ...p, use: { ...(p?.use ?? {}), video: 'on' as const } })) } : {}),`,
+    `};`,
+    ``,
+  ].join('\n');
+  fs.writeFileSync(file, src, 'utf8');
+  return file;
+}
+
 export async function caseRun(
   ctx: CaseRunContext,
   params: CaseRunParams,
@@ -268,10 +344,9 @@ export async function caseRun(
   const { cfg, emit } = ctx;
   let repo: string;
   let envVars: Record<string, string>;
+  const btCfg = cfg.brainTownFor?.(ctx.instance ?? '');
+  const bt = btCfg && btCfg.reporter ? btCfg : undefined;
   try {
-    // Re-check at run time: the tree may have changed since POST.
-    repo = resolveRepoDir(params.repo_dir, cfg.repoPool);
-    resolveSpecs(repo, params.spec_paths);
     // CONFIGURATION_AND_SECRETS.md 7.2: the env sent with the run replaces the file; the host
     // allow-list applies to it exactly as to a file.
     envVars = params.env ? { ...params.env } : loadEnvFile(cfg.envDir, params.env_file);
@@ -280,11 +355,25 @@ export async function caseRun(
     if (e instanceof CaseError) emit('error', 'validate', e.message);
     throw e;
   }
-  const btCfg = cfg.brainTownFor?.(ctx.instance ?? '');
-  const bt = btCfg && btCfg.reporter ? btCfg : undefined;
-  const secrets = secretValues(params.env ? runEnvSecretSources(envVars) : envVars).concat(bt && bt.token.length >= 4 ? [bt.token] : []);
+  const secrets = secretValues(params.env ? runEnvSecretSources(envVars) : envVars)
+    .concat(bt && bt.token.length >= 4 ? [bt.token] : [])
+    .concat(params.git_token && params.git_token.length >= 4 ? [params.git_token] : []);
+  try {
+    if (params.repo_dir) {
+      // Re-check at run time: the tree may have changed since POST.
+      repo = resolveRepoDir(params.repo_dir, cfg.repoPool);
+    } else if (params.repo_url && params.repo_ref) {
+      repo = await syncRemoteRepo(deps, ctx, params.repo_url, params.repo_ref, params.sub_dir, params.git_token, secrets);
+    } else {
+      throw new CaseError('params.repo_dir or params.repo_url is required');
+    }
+    resolveSpecs(repo, params.spec_paths);
+  } catch (e) {
+    if (e instanceof CaseError) emit('error', 'validate', e.message);
+    throw e;
+  }
   const envSource = params.env ? `the app's runner env (${Object.keys(envVars).length} variables)` : params.env_file;
-  emit('info', 'validate', `case ${params.case_code}${params.repair !== undefined ? ` (repair attempt ${params.repair})` : ''}: ${params.spec_paths.length} spec(s), env ${envSource}`);
+  emit('info', 'validate', `case ${params.case_code}${params.repair !== undefined ? ` (repair attempt ${params.repair})` : ''}${params.record_video ? ' (with video evidence)' : ''}: ${params.spec_paths.length} spec(s), env ${envSource}`);
 
   const want = await ensureDeps(deps, ctx, repo, secrets);
   if (want !== undefined) {
@@ -316,9 +405,15 @@ export async function caseRun(
   // PLAYWRIGHT_HTML_REPORT.md: the HTML report goes to <runDir>/report, then out of the pool.
   const htmlReport = cfg.report?.enabled === true;
   if (htmlReport) fs.rmSync(path.join(runDir, 'report'), { recursive: true, force: true });
+  const recordVideo = params.record_video === true;
+  let evidenceConfigFile: string | undefined;
+  if (recordVideo) {
+    evidenceConfigFile = writeEvidenceConfig(repo, key, path.join(runDir, 'test-results'));
+  }
   const args = [
     'playwright',
     'test',
+    ...(evidenceConfigFile ? [`--config=${path.basename(evidenceConfigFile)}`] : []),
     ...params.spec_paths,
     ...projectsFor(params.spec_paths).map((p) => `--project=${p}`),
     '-g',
@@ -342,22 +437,43 @@ export async function caseRun(
     // Last, like the others: an env file cannot redirect or silence the reporting.
     ...(bt ? { BRAIN_TOWN_URL: bt.url, BRAIN_TOWN_TOKEN: bt.token, BRAIN_TOWN_ORG: bt.org, BRAIN_TOWN_PRODUCT: productFor(bt, params.env_file) } : {}),
   };
-  emit('info', 'run', `npx playwright test ${params.spec_paths.join(' ')} -g ${params.case_code}${params.repeat_each !== undefined ? ` --repeat-each=${params.repeat_each}` : ''}`);
+  emit('info', 'run', `npx playwright test ${params.spec_paths.join(' ')} -g ${params.case_code}${params.repeat_each !== undefined ? ` --repeat-each=${params.repeat_each}` : ''}${recordVideo ? ' [video=on]' : ''}`);
   let reportHtml: ReportHtml = { available: false, reason: htmlReport ? 'no report written' : 'disabled' };
+  let videoEvidence: VideoEvidence | undefined;
   const publish = () => {
+    if (recordVideo) {
+      // Stash the .webm before publishReport cleans up <runDir>/test-results.
+      stashRunVideo(runDir);
+    }
     if (htmlReport && cfg.report) {
       const gate = reportSecretValues(envVars).concat(bt && bt.token.length >= 4 ? [bt.token] : []);
       reportHtml = publishReport(cfg.report, runDir, ctx.runId, ctx.instance ?? '', gate, emit);
     }
     ctx.onReport?.(reportHtml);
+    if (recordVideo) {
+      if (cfg.report) {
+        videoEvidence = publishVideo(cfg.report, runDir, ctx.runId, ctx.instance ?? '', emit);
+      } else {
+        videoEvidence = { available: false, reason: 'report store disabled' };
+      }
+      ctx.onVideo?.(videoEvidence);
+    }
   };
   let r: ProcResult;
   try {
     r = await runProc(deps, ctx, 'run', 'npx', args, { cwd: repo, env, secrets });
   } catch (e) {
-    // Aborted or timed out: whatever report was written is still published (or dropped).
+    // Aborted or timed out: whatever report/video was written is still published (or dropped).
     publish();
     throw e;
+  } finally {
+    if (evidenceConfigFile) {
+      try {
+        fs.rmSync(evidenceConfigFile, { force: true });
+      } catch {
+        /* best effort */
+      }
+    }
   }
 
   const { report, error: reportError } = readReport(repo, key);
@@ -380,6 +496,7 @@ export async function caseRun(
     ...(reportError ? { report_error: reportError } : {}),
     ...(nav !== undefined ? { nav } : {}),
     report_html: reportHtml,
+    ...(videoEvidence !== undefined ? { video: videoEvidence } : {}),
     tail,
   };
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/services/ai"
 	"github.com/qa-automation/ai-backend/internal/services/configstore"
 	"github.com/qa-automation/ai-backend/internal/services/conversations"
+	"github.com/qa-automation/ai-backend/internal/services/evidence"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
 	"github.com/qa-automation/ai-backend/internal/services/knowledge"
@@ -150,8 +151,44 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	router.SetExecutorEnvPrefix(cfg.Backend.Executor.EnvPrefix)
-	if exe := executor.New(executor.Config{URL: cfg.Backend.Executor.URL, Token: cfg.Backend.Executor.Token}); exe != nil {
+	exe := executor.New(executor.Config{URL: cfg.Backend.Executor.URL, Token: cfg.Backend.Executor.Token})
+	if exe != nil {
 		router.SetExecutor(exe, time.Duration(cfg.Backend.Executor.TimeoutMinutes)*time.Minute)
+	}
+	workerStore := executor.NewWorkerStore(sqlDB, configStore.Key)
+	workerPool := executor.NewPool(workerStore, exe, cfg.Backend.Executor.URL)
+	router.SetWorkerPool(workerPool)
+
+	// Local .webm video evidence store (no MinIO required; max 3 latest/case, 7-day auto-delete).
+	var evSecret []byte
+	if cfg.Backend.Evidence.TokenSecret != "" {
+		evSecret = []byte(cfg.Backend.Evidence.TokenSecret)
+	} else if s := strings.TrimSpace(os.Getenv("QATOOL_CONFIG_KEY")); s != "" {
+		evSecret = []byte(s)
+	}
+	if evStore, err := evidence.New(sqlDB, evidence.Config{
+		Dir:           cfg.Backend.Evidence.Dir,
+		RetentionDays: cfg.Backend.Evidence.RetentionDays,
+		MaxPerCase:    cfg.Backend.Evidence.MaxPerCase,
+		TokenTTL:      time.Duration(cfg.Backend.Evidence.TokenTTLMinutes) * time.Minute,
+		SigningSecret: evSecret,
+	}); err != nil {
+		log.Printf("Warning: evidence store disabled: %v", err)
+	} else if evStore != nil {
+		router.SetEvidenceStore(evStore)
+		if n, err := evStore.SweepExpired(context.Background()); err == nil && n > 0 {
+			log.Printf("   Evidence: swept %d expired video(s) on boot", n)
+		}
+		go func() {
+			t := time.NewTicker(time.Hour)
+			defer t.Stop()
+			for range t.C {
+				if n, err := evStore.SweepExpired(context.Background()); err == nil && n > 0 {
+					log.Printf("   Evidence: swept %d expired video(s)", n)
+				}
+			}
+		}()
+		log.Printf("   Evidence: local .webm store at %s (max %d/case, %dd retention)", cfg.Backend.Evidence.Dir, cfg.Backend.Evidence.MaxPerCase, cfg.Backend.Evidence.RetentionDays)
 	}
 	router.SetSettings(api.SettingsInfo{
 		AIProvider:      cfg.Backend.AI.Provider,

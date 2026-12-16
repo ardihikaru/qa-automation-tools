@@ -271,6 +271,9 @@ func (r *Router) handleKnowledge(w http.ResponseWriter, req *http.Request, pid i
 		out, err := s.VerificationHistory(ctx, pid, rest[1], intParam(req, "limit"))
 		respond(w, out, err)
 
+	case seg == "test-cases" && len(rest) == 3 && rest[2] == "evidences":
+		r.handleCaseEvidences(w, req, pid, rest[1])
+
 	case seg == "test-cases" && len(rest) == 3 && (rest[2] == "run" || rest[2] == "create-automation" || rest[2] == "jobs"):
 		r.handleCaseAction(w, req, pid, rest[1], rest[2], canWrite)
 

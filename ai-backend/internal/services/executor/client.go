@@ -67,9 +67,53 @@ type Run struct {
 	// ReportHTML is the run's Playwright HTML report status {available, bytes?, reason?}
 	// (PLAYWRIGHT_HTML_REPORT.md), also set for a failed run; nil from an older executor.
 	ReportHTML map[string]interface{} `json:"report_html,omitempty"`
+	// Video is the run's recorded .webm video status {available, bytes?, content_type?, reason?}.
+	Video map[string]interface{} `json:"video,omitempty"`
 	// Events holds only the events newer than the `since` the request carried (an old executor
 	// sends none).
 	Events []Event `json:"events,omitempty"`
+}
+
+// QueueJobSummary describes one active or queued run on a worker.
+type QueueJobSummary struct {
+	ID        string `json:"id"`
+	JobID     string `json:"job_id"`
+	Type      string `json:"type"`
+	CaseCode  string `json:"case_code,omitempty"`
+	CreatedAt string `json:"created_at"`
+	StartedAt string `json:"started_at,omitempty"`
+	Position  int    `json:"position,omitempty"`
+}
+
+// MemoryStats holds cgroup memory info reported by playwright-executor.
+type MemoryStats struct {
+	CurrentMB *int `json:"current_mb,omitempty"`
+	MaxMB     *int `json:"max_mb,omitempty"`
+	PeakMB    *int `json:"peak_mb,omitempty"`
+}
+
+// QueueSnapshot mirrors GET /v1/queue.
+type QueueSnapshot struct {
+	MaxConcurrency int               `json:"max_concurrency"`
+	MaxQueue       int               `json:"max_queue"`
+	Active         []QueueJobSummary `json:"active"`
+	Queued         []QueueJobSummary `json:"queued"`
+	Memory         MemoryStats       `json:"memory,omitempty"`
+	RSSMB          int               `json:"rss_mb,omitempty"`
+}
+
+// HealthInfo mirrors GET /health.
+type HealthInfo struct {
+	Status         string      `json:"status"`
+	Busy           bool        `json:"busy"`
+	Queued         int         `json:"queued"`
+	Active         string      `json:"active,omitempty"`
+	ActiveCount    int         `json:"active_count"`
+	MaxConcurrency int         `json:"max_concurrency"`
+	MaxQueue       int         `json:"max_queue"`
+	Chromium       string      `json:"chromium"`
+	Memory         MemoryStats `json:"memory,omitempty"`
+	RSSMB          int         `json:"rss_mb,omitempty"`
 }
 
 // Terminal reports whether the run has finished.
@@ -130,6 +174,70 @@ func (c *Client) ReportFile(ctx context.Context, method, runID, path, rangeHeade
 		return nil, fmt.Errorf("playwright-executor report %s: %w", runID, err)
 	}
 	return resp, nil
+}
+
+// VideoFile opens GET (or HEAD) /v1/runs/{runID}/video on the executor. Caller must close Body.
+func (c *Client) VideoFile(ctx context.Context, method, runID, rangeHeader string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.cfg.URL+"/v1/runs/"+url.PathEscape(runID)+"/video", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	resp, err := c.files.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("playwright-executor video %s: %w", runID, err)
+	}
+	return resp, nil
+}
+
+// Queue fetches GET /v1/queue (active and queued jobs on this worker).
+func (c *Client) Queue(ctx context.Context) (*QueueSnapshot, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.URL+"/v1/queue", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("playwright-executor queue: status %d", resp.StatusCode)
+	}
+	var snap QueueSnapshot
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
+// HealthDetail fetches GET /health and decodes the JSON payload.
+func (c *Client) HealthDetail(ctx context.Context) (*HealthInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.URL+"/health", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var info HealthInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&info); err != nil {
+		return nil, fmt.Errorf("playwright-executor health: status %d: %w", resp.StatusCode, err)
+	}
+	if info.Status == "" {
+		if resp.StatusCode == http.StatusOK {
+			info.Status = "ok"
+		} else {
+			info.Status = "degraded"
+		}
+	}
+	return &info, nil
 }
 
 // Submit enqueues a run and returns it (status "queued").
