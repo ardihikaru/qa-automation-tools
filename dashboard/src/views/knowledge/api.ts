@@ -1298,8 +1298,24 @@ export const composeStory = (pid: number, body: ComposeRequest, signal?: AbortSi
 export const submitComposedStory = (pid: number, body: ComposeSubmitBody) => api<StoryDetail>(`${kb(pid)}/stories/compose/submit`, json('POST', body));
 export const putStoryDetails = (pid: number, code: string, body: StoryDetailsBody) => api<StoryDetail>(`${kb(pid)}/stories/${enc(code)}/details`, json('PUT', body));
 
+export type JobGaosFixStatus = 'idle' | 'running' | 'resolved' | 'failed';
+
+export interface JobGaosFixState {
+  status: JobGaosFixStatus;
+  mode?: 'defect' | 'inbox';
+  gaos_product_id?: string;
+  target_id?: string;
+  readonly_url?: string;
+  web_url?: string;
+  triggered_at?: string;
+  resolved_at?: string;
+  answer?: string;
+  error?: string;
+}
+
 export interface JobGaosFixResult {
   ok: boolean;
+  status: JobGaosFixStatus;
   mode: 'defect' | 'inbox';
   gaos_product_id: string;
   target_id: string;
@@ -1307,6 +1323,8 @@ export interface JobGaosFixResult {
   web_url: string;
   applied?: number;
   rejected_reason?: string;
+  error?: string;
+  gaos_fix?: JobGaosFixState;
 }
 
 export interface ProductGaosStatus {
@@ -1319,6 +1337,9 @@ export interface ProductGaosStatus {
 
 export const getProductGaosStatus = (pid: number, signal?: AbortSignal) =>
   api<ProductGaosStatus>(`/api/products/${pid}/gaos/status`, { signal });
+
+export const getJobGaosFix = (jobId: string, signal?: AbortSignal) =>
+  api<JobGaosFixState>(`/api/jobs/${enc(jobId)}/gaos-fix`, { signal });
 
 export const triggerJobGaosFix = (jobId: string, body: { mode: 'defect' | 'inbox'; prompt?: string; job_url?: string }) =>
   api<JobGaosFixResult>(`/api/jobs/${enc(jobId)}/gaos-fix`, json('POST', body));

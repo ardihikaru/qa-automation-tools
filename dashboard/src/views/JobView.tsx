@@ -19,7 +19,9 @@ import {
   errorText,
   getJob,
   getJobEvents,
+  getJobGaosFix,
   getProductGaosStatus,
+  JobGaosFixState,
   listCaseJobHistory,
   triggerJobGaosFix,
   JobInfo,
@@ -288,9 +290,9 @@ export default function JobView() {
   const [gaosLinked, setGaosLinked] = useState(false);
   const [gaosMode, setGaosMode] = useState<'inbox' | 'defect'>('inbox');
   const [gaosBusy, setGaosBusy] = useState(false);
-  const [gaosSentUrl, setGaosSentUrl] = useState<string | null>(null);
+  const [gaosFix, setGaosFix] = useState<JobGaosFixState>({ status: 'idle' });
   const eventGaosUrl = useMemo(() => gaosFixUrlFromEvents(events), [events]);
-  const effectiveGaosUrl = gaosSentUrl ?? eventGaosUrl;
+  const effectiveGaosUrl = safeUrl(gaosFix.readonly_url) ?? safeUrl(gaosFix.web_url) ?? eventGaosUrl;
 
   useEffect(() => {
     if (!jobPid || blocked === null) return;
@@ -301,8 +303,30 @@ export default function JobView() {
     return () => ac.abort();
   }, [jobPid, blocked]);
 
+  // Load persisted GAOS fix status and poll every 10s while running.
+  useEffect(() => {
+    if (!id || blocked === null) return;
+    let cancelled = false;
+    const load = () => {
+      getJobGaosFix(id)
+        .then((st) => {
+          if (cancelled || !st) return;
+          setGaosFix(st);
+          if (st.mode === 'defect' || st.mode === 'inbox') setGaosMode(st.mode);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    if (gaosFix.status !== 'running') return () => { cancelled = true; };
+    const t = window.setInterval(load, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(t);
+    };
+  }, [id, blocked, gaosFix.status]);
+
   const sendToGaos = useCallback(async () => {
-    if (!id || gaosBusy) return;
+    if (!id || gaosBusy || gaosFix.status === 'running' || gaosFix.status === 'resolved') return;
     setGaosBusy(true);
     try {
       const res = await triggerJobGaosFix(id, {
@@ -310,20 +334,31 @@ export default function JobView() {
         prompt: blockedPrompt?.markdown,
         job_url: typeof window !== 'undefined' ? window.location.href : undefined,
       });
-      const link = safeUrl(res.readonly_url) ?? safeUrl(res.web_url);
-      if (link) setGaosSentUrl(link);
+      if (res.gaos_fix) {
+        setGaosFix(res.gaos_fix);
+      } else {
+        setGaosFix({
+          status: res.status ?? (res.ok ? 'running' : 'failed'),
+          mode: res.mode,
+          readonly_url: res.readonly_url,
+          web_url: res.web_url,
+          error: res.error || res.rejected_reason,
+        });
+      }
       setPoll((n) => n + 1);
-      if (res.rejected_reason) {
-        toast.success(`Sent to GAOS (${res.mode}), note: ${res.rejected_reason}`);
+      if (res.rejected_reason || !res.ok) {
+        toast.error(res.error || `GAOS rejected: ${res.rejected_reason}`);
       } else {
         toast.success(`Triggered ${res.mode === 'defect' ? 'Autofix' : 'Inbox handoff'} in GAOS`);
       }
     } catch (e) {
-      toast.error(errorText(e, 'Could not trigger fix in GAOS'));
+      const msg = errorText(e, 'Could not trigger fix in GAOS');
+      setGaosFix((prev) => ({ ...prev, status: 'failed', mode: gaosMode, error: msg }));
+      toast.error(msg);
     } finally {
       setGaosBusy(false);
     }
-  }, [id, gaosBusy, gaosMode, blockedPrompt, toast]);
+  }, [id, gaosBusy, gaosFix.status, gaosMode, blockedPrompt, toast]);
 
   // Bidirectional follow-up job links for the same (product_id, case_code, type).
   const [caseJobs, setCaseJobs] = useState<CaseJobRow[]>([]);
@@ -499,8 +534,9 @@ export default function JobView() {
                   <select
                     aria-label="GAOS handoff mode"
                     value={gaosMode}
+                    disabled={gaosBusy || gaosFix.status === 'running' || gaosFix.status === 'resolved'}
                     onChange={(e) => setGaosMode(e.target.value as 'inbox' | 'defect')}
-                    className="rounded-md border border-indigo-300 bg-white px-2 py-1 text-xs text-indigo-950"
+                    className="rounded-md border border-indigo-300 bg-white px-2 py-1 text-xs text-indigo-950 disabled:opacity-50"
                   >
                     <option value="inbox">GAOS Inbox</option>
                     <option value="defect">GAOS Autofix (Defect)</option>
@@ -508,12 +544,30 @@ export default function JobView() {
                   <button
                     type="button"
                     onClick={sendToGaos}
-                    disabled={gaosBusy}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+                    disabled={gaosBusy || gaosFix.status === 'running' || gaosFix.status === 'resolved'}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-white disabled:opacity-60 transition-colors ${
+                      gaosFix.status === 'resolved'
+                        ? 'bg-green-700'
+                        : gaosFix.status === 'running'
+                          ? 'bg-indigo-500'
+                          : 'bg-indigo-600 hover:bg-indigo-700'
+                    }`}
                     data-testid="trigger-gaos-fix"
                   >
-                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                    {gaosBusy ? 'Sending…' : 'Trigger Fix in GAOS'}
+                    {gaosFix.status === 'resolved' ? (
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {gaosBusy
+                      ? 'Sending…'
+                      : gaosFix.status === 'running'
+                        ? 'Fix running in GAOS…'
+                        : gaosFix.status === 'resolved'
+                          ? 'Resolved in GAOS'
+                          : gaosFix.status === 'failed'
+                            ? 'Re-trigger Fix in GAOS'
+                            : 'Trigger Fix in GAOS'}
                   </button>
                 </div>
               )}
@@ -525,7 +579,7 @@ export default function JobView() {
                   className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-900 hover:bg-indigo-100"
                   data-testid="open-in-gaos-readonly"
                 >
-                  Open in GAOS (Read-only) <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  View in GAOS (Read-only) <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 </a>
               )}
               {blockedPrompt && (
@@ -552,6 +606,17 @@ export default function JobView() {
             </div>
           </div>
           <p className="text-sm text-red-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{blocked || 'A role answered BLOCKED (no reason recorded).'}</p>
+          {gaosFix.status === 'resolved' && (
+            <p className="rounded-md border border-green-200 bg-green-50 px-3 py-1.5 text-xs text-green-900" data-testid="gaos-fix-resolved">
+              <strong>Resolved in GAOS</strong>
+              {gaosFix.answer ? ` — ${gaosFix.answer}` : '.'}
+            </p>
+          )}
+          {gaosFix.status === 'failed' && gaosFix.error && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950" data-testid="gaos-fix-failed">
+              <strong>Last GAOS fix attempt failed:</strong> {gaosFix.error}. You can re-trigger above.
+            </p>
+          )}
           {blockedAdvice && (
             <div className="rounded-md border border-red-200 bg-white/80 px-3 py-2.5 text-xs text-red-950 space-y-1.5" data-testid="job-blocked-recommendations">
               <p className="font-semibold text-red-900">Recommended next steps — {blockedAdvice.headline}</p>

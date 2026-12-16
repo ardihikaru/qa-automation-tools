@@ -86,6 +86,11 @@ func (s *Syncer) MintReadOnlyLink(ctx context.Context, gaosPID, kind, targetID s
 	return strings.TrimSpace(out.URL), nil
 }
 
+// ProductGAOSID resolves a product's linked GAOS product id (e.g. "p-6") from product_settings.
+func (s *Syncer) ProductGAOSID(ctx context.Context, productID int) (string, error) {
+	return s.loadGAOSProduct(ctx, productID)
+}
+
 // loadGAOSProduct resolves a product's GAOS link from product_settings.
 func (s *Syncer) loadGAOSProduct(ctx context.Context, productID int) (string, error) {
 	if s == nil || !s.configured || s.cl == nil {
@@ -97,7 +102,7 @@ func (s *Syncer) loadGAOSProduct(ctx context.Context, productID int) (string, er
 	var integrated bool
 	var gaosPID sql.NullString
 	err := s.db.QueryRow(ctx,
-		`SELECT COALESCE(gaos_integrated, 0), gaos_product_id FROM product_settings WHERE id = ?`,
+		`SELECT COALESCE(gaos_integrated, 0), gaos_product_id FROM product_settings WHERE product_id = ?`,
 		productID,
 	).Scan(&integrated, &gaosPID)
 	if err != nil {
