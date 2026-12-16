@@ -78,6 +78,8 @@ type Router struct {
 	settings SettingsInfo
 	// config is the sealed configuration storage and the restart hook (CONFIGURATION_AND_SECRETS.md).
 	config configState
+	// aiProfiles is the single-gate AI profile store (/api/settings/ai-profiles).
+	aiProfiles *ai.ProfileStore
 
 	// Auth wiring — nil when the database is unavailable. When set, all /api/*
 	// routes outside the allow-list go through requireAuth.
@@ -773,6 +775,15 @@ func (r *Router) dispatchAuthenticated(w http.ResponseWriter, req *http.Request)
 	// AI_CONVERSATIONS.md: /api/conversations[/{id}[/archive|unarchive]|/prune|/prunes].
 	if req.URL.Path == "/api/conversations" || strings.HasPrefix(req.URL.Path, "/api/conversations/") {
 		r.handleConversations(w, req)
+		return
+	}
+
+	if req.URL.Path == "/api/settings/ai-profiles" {
+		r.handleAIProfiles(w, req)
+		return
+	}
+	if strings.HasPrefix(req.URL.Path, "/api/settings/ai-profiles/") {
+		r.handleAIProfileItem(w, req)
 		return
 	}
 

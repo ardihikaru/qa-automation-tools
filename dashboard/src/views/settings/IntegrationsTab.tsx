@@ -6,6 +6,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../components/Toast';
 import { errorText, isAbort } from '../knowledge/api';
 import ConfigRow from './ConfigRow';
+import AiProfilesSection from './AiProfilesSection';
 import RestartDialog from './RestartDialog';
 import { ConfigGroup, ConfigResponse, TESTABLE_GROUPS, getConfig } from './api';
 import { Banner, SkeletonCard, StatusBadge } from './ui';
@@ -132,6 +133,8 @@ export default function IntegrationsTab({ onDirtyChange }: Props) {
           Values saved here are encrypted in the database and override the deploy env file after a restart. Secrets are never shown again after they are saved.
         </p>
       )}
+
+      <AiProfilesSection />
 
       {data.groups.map((g) => (
         <GroupCard key={g.id} group={g} canEdit={canEdit} onSaved={setData} onDirty={onDirty} />
