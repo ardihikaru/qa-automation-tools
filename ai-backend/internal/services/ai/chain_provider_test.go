@@ -281,3 +281,58 @@ func TestChainProviderGatewayReader(t *testing.T) {
 		t.Fatalf("unexpected recent: %+v", recent)
 	}
 }
+
+func TestClassifyGatewayFailure(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		errorCode string
+		msg       string
+		want      string
+	}{
+		{
+			name:   "ai-manager wrapper around E2BIG is unavailable not quota",
+			status: http.StatusBadGateway,
+			msg:    "provider antigravity failed: every antigravity account failed or rate-limited: worker1: start agy: fork/exec /usr/bin/agy: argument list too long",
+			want:   FallbackUnavailable,
+		},
+		{
+			name:   "ai-manager wrapper around quota exhausted is quota",
+			status: http.StatusBadGateway,
+			msg:    "provider claude-ardi failed: every claude-ardi account failed or rate-limited: claude-ardi: quota exhausted, resets in 1m25s",
+			want:   FallbackQuota,
+		},
+		{
+			name:      "explicit quota_exhausted code",
+			status:    http.StatusBadGateway,
+			errorCode: "quota_exhausted",
+			msg:       "limit reached",
+			want:      FallbackQuota,
+		},
+		{
+			name:   "http 429 is quota",
+			status: http.StatusTooManyRequests,
+			msg:    "too many requests",
+			want:   FallbackQuota,
+		},
+		{
+			name:   "502 connection refused is unavailable",
+			status: http.StatusBadGateway,
+			msg:    "provider worker failed: dial tcp 10.8.0.9:8123: connection refused",
+			want:   FallbackUnavailable,
+		},
+		{
+			name:   "400 bad request does not fallback",
+			status: http.StatusBadRequest,
+			msg:    "invalid model",
+			want:   "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyGatewayFailure(tc.status, tc.errorCode, tc.msg); got != tc.want {
+				t.Fatalf("classifyGatewayFailure(%d, %q, %q) = %q, want %q", tc.status, tc.errorCode, tc.msg, got, tc.want)
+			}
+		})
+	}
+}

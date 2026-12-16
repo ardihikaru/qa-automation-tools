@@ -342,12 +342,16 @@ func applyProfileAuth(req *http.Request, authType string, creds ProfileCredentia
 
 func classifyGatewayFailure(status int, errorCode, msg string) string {
 	lower := strings.ToLower(msg)
+	// Strip ai-manager's generic multi-account wrapper ("every <provider> account failed or
+	// rate-limited: <cause>") so non-quota 502 errors (e.g. E2BIG / connection refused) are
+	// classified as unavailable rather than quota.
+	stripped := strings.ReplaceAll(lower, "failed or rate-limited", "")
 	if status == http.StatusTooManyRequests ||
 		strings.EqualFold(errorCode, "quota_exhausted") ||
-		strings.Contains(lower, "quota") ||
-		strings.Contains(lower, "weekly limit") ||
-		strings.Contains(lower, "rate limit") ||
-		strings.Contains(lower, "rate-limit") {
+		strings.Contains(stripped, "quota") ||
+		strings.Contains(stripped, "weekly limit") ||
+		strings.Contains(stripped, "rate limit") ||
+		strings.Contains(stripped, "rate-limit") {
 		return FallbackQuota
 	}
 	if status >= 500 {
