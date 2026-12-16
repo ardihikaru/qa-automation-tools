@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FilePlus2, Play } from 'lucide-react';
+import { ChevronDown, FilePlus2, Film, Play } from 'lucide-react';
 import SubmitButton from '../../components/SubmitButton';
 import { useToast } from '../../components/Toast';
 import { CaseJob, createAutomation, errorText, getJobEvents, isTerminalJob, listCaseJobs, runCase } from './api';
@@ -66,8 +66,21 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
   const aiOn = useAiEnabled();
   const [last, setLast] = useState<CaseJob | null>(null);
   const [busy, setBusy] = useState<'run' | 'create' | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [watchingEvidenceJob, setWatchingEvidenceJob] = useState<string | number | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const hasSpec = !!specPaths?.length;
+  const hasWebSpec = !!specPaths?.some((p) => p.startsWith('tests/web/'));
   const draft = !RUNNABLE_CASE_CODE.test(code);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [menuOpen]);
 
   useEffect(() => {
     setLast(null);
@@ -87,22 +100,40 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
     const ac = new AbortController();
     const h = window.setInterval(() => {
       getJobEvents(activeId, Number.MAX_SAFE_INTEGER, ac.signal)
-        .then((r) => !ac.signal.aborted && r.status && setLast((cur) => (cur && cur.id === activeId ? { ...cur, status: r.status as string, phase: r.phase ?? cur.phase } : cur)))
+        .then((r) => {
+          if (ac.signal.aborted || !r.status) return;
+          setLast((cur) => (cur && cur.id === activeId ? { ...cur, status: r.status as string, phase: r.phase ?? cur.phase } : cur));
+          if (isTerminalJob(r.status) && watchingEvidenceJob !== null && String(watchingEvidenceJob) === String(activeId)) {
+            setWatchingEvidenceJob(null);
+            window.dispatchEvent(new CustomEvent('qa:evidence-updated', { detail: { pid, code } }));
+            toast.success(`Video evidence for ${code} is ready — preview or save it in the Video Evidence panel below.`);
+          }
+        })
         .catch(() => undefined);
     }, 3000);
     return () => {
       ac.abort();
       window.clearInterval(h);
     };
-  }, [activeId]);
+  }, [activeId, watchingEvidenceJob, pid, code, toast]);
 
-  const start = async (kind: 'run' | 'create') => {
+  const start = async (kind: 'run' | 'create', recordVideo = false) => {
     if (busy) return;
+    setMenuOpen(false);
     setBusy(kind);
     try {
-      const r = await (kind === 'run' ? runCase(pid, code) : createAutomation(pid, code));
-      if (r?.job_id !== undefined) setLast({ id: r.job_id, status: 'queued', type: kind === 'run' ? 'case_run' : 'case_create' });
-      toast.success(kind === 'run' ? `Run of ${code} queued.` : `Automation of ${code} queued.`);
+      const r = await (kind === 'run' ? runCase(pid, code, { record_video: recordVideo }) : createAutomation(pid, code));
+      if (r?.job_id !== undefined) {
+        setLast({ id: r.job_id, status: 'queued', type: kind === 'run' ? 'case_run' : 'case_create' });
+        if (kind === 'run' && recordVideo) setWatchingEvidenceJob(r.job_id);
+      }
+      toast.success(
+        kind === 'run'
+          ? recordVideo
+            ? `Run of ${code} queued (recording .webm video evidence).`
+            : `Run of ${code} queued.`
+          : `Automation of ${code} queued.`,
+      );
     } catch (e) {
       toast.error(`${kind === 'run' ? 'Could not run' : 'Could not create automation for'} ${code}: ${errorText(e)}`);
     } finally {
@@ -130,18 +161,68 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
         </span>
       )}
       {canRun && (
-        <SubmitButton
-          loading={busy === 'run'}
-          loadingLabel={compact ? <span className="sr-only">Starting run</span> : 'Starting…'}
-          disabled={jobActive || busy !== null}
-          title={reason ?? `Run ${code} on staging`}
-          aria-label={`Run ${code}`}
-          onClick={() => start('run')}
-          className={`btn btn-secondary gap-1.5 ${size}`}
-        >
-          <Play className="w-3.5 h-3.5" aria-hidden="true" />
-          Run
-        </SubmitButton>
+        <div ref={menuRef} className="relative inline-flex">
+          <SubmitButton
+            loading={busy === 'run'}
+            loadingLabel={compact ? <span className="sr-only">Starting run</span> : 'Starting…'}
+            disabled={jobActive || busy !== null}
+            title={reason ?? `Run ${code} on staging (default: without forced video evidence)`}
+            aria-label={`Run ${code}`}
+            onClick={() => start('run', false)}
+            className={`btn btn-secondary gap-1.5 ${size} ${compact ? '' : 'rounded-r-none border-r-0'}`}
+          >
+            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+            Run
+          </SubmitButton>
+          {!compact && (
+            <>
+              <button
+                type="button"
+                disabled={jobActive || busy !== null}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label="Run options"
+                onClick={() => setMenuOpen((o) => !o)}
+                className="btn btn-secondary h-8 px-1.5 rounded-l-none border-l border-gray-300"
+              >
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full mt-1 z-30 w-64 rounded-lg border border-gray-200 bg-white shadow-lg py-1 text-sm"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => start('run', false)}
+                    className="w-full px-3 py-2 text-left hover:bg-gray-50 flex items-start gap-2"
+                  >
+                    <Play className="w-4 h-4 text-gray-600 mt-0.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      <span className="block font-medium text-gray-900">Run without evidence</span>
+                      <span className="block text-xs text-gray-500">Default · retains video only on failure</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!hasWebSpec}
+                    title={!hasWebSpec ? 'Video evidence is only available for web (tests/web/) specs' : undefined}
+                    onClick={() => start('run', true)}
+                    className="w-full px-3 py-2 text-left hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-start gap-2 border-t border-gray-100"
+                  >
+                    <Film className="w-4 h-4 text-primary-600 mt-0.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      <span className="block font-medium text-gray-900">Run with evidence</span>
+                      <span className="block text-xs text-gray-500">Records .webm video (keeps last 3 · 7d TTL)</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
       )}
       {canCreate && (
         <SubmitButton

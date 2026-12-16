@@ -7,6 +7,7 @@ import CaseAutomation from '../CaseAutomation';
 import { useLoad } from '../hooks';
 import { Scenario } from '../EntityPanel';
 import JobHistory from '../JobHistory';
+import VideoEvidencePanel from '../VideoEvidencePanel';
 import VerificationControl from '../Verification';
 import EntityShell from './EntityShell';
 import { CoverageRow, CoverageSection, Fields, LinkedFeatures, SectionHead, StatusLabel } from './kit';
@@ -94,6 +95,8 @@ export default function TestCasePage({ ctx, e }: { ctx: PageCtx; e: TestCaseDeta
         <SectionHead id="kb-verify" title="Verification" />
         <VerificationControl key={e.code} pid={pid} code={e.code} initial={e.verification} canWrite={ctx.canWrite} removed={!!e.removed_at} />
       </section>
+
+      <VideoEvidencePanel pid={pid} code={e.code} />
 
       <section aria-labelledby="kb-runs" className="space-y-3">
         <SectionHead id="kb-runs" title="Run history" />

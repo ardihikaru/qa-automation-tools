@@ -813,7 +813,28 @@ export interface CaseJob {
 
 const caseUrl = (pid: number, code: string) => `${kb(pid)}/test-cases/${enc(code)}`;
 
-export const runCase = (pid: number, code: string) => api<{ job_id: number | string }>(`${caseUrl(pid, code)}/run`, { method: 'POST' });
+export interface VideoEvidence {
+  id: string;
+  product_id: number;
+  case_code: string;
+  job_id: string;
+  worker_name: string;
+  content_type: string;
+  size_bytes: number;
+  duration_ms?: number | null;
+  created_at: string;
+  expires_at: string;
+  play_url: string;
+  download_url: string;
+}
+
+export const runCase = (pid: number, code: string, opts?: { record_video?: boolean }) =>
+  api<{ job_id: number | string }>(`${caseUrl(pid, code)}/run`, {
+    method: 'POST',
+    ...(opts?.record_video ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record_video: true }) } : {}),
+  });
+export const listCaseEvidences = (pid: number, code: string, signal?: AbortSignal) =>
+  api<{ evidences?: VideoEvidence[]; enabled?: boolean }>(`${caseUrl(pid, code)}/evidences`, { signal }).then((r) => r?.evidences ?? []);
 export const createAutomation = (pid: number, code: string) => api<{ job_id: number | string }>(`${caseUrl(pid, code)}/create-automation`, { method: 'POST' });
 export const listCaseJobs = (pid: number, code: string, signal?: AbortSignal) =>
   api<{ jobs?: CaseJob[] } | CaseJob[]>(`${caseUrl(pid, code)}/jobs`, { signal }).then((r) => (Array.isArray(r) ? r : (r?.jobs ?? [])));

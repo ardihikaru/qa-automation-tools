@@ -6,6 +6,7 @@ import { useAuth } from '../auth/AuthContext';
 import { DEFAULT_TIMEZONE, formatInZone, setSystemTimezone } from '../lib/time';
 import { useUnsavedChangesGuard } from '../lib/useUnsavedChangesGuard';
 import IntegrationsTab from './settings/IntegrationsTab';
+import WorkersTab from './settings/WorkersTab';
 import HistoryTab from './settings/HistoryTab';
 import { canSeeConfig } from './settings/api';
 import { useAi } from '../lib/ai';
@@ -176,10 +177,11 @@ function AiSwitch({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-type TabId = 'overview' | 'integrations' | 'history';
+type TabId = 'overview' | 'integrations' | 'workers' | 'history';
 const ALL_TABS: { id: TabId; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'integrations', label: 'Integrations & secrets' },
+  { id: 'workers', label: 'Workers' },
   { id: 'history', label: 'History' },
 ];
 
@@ -235,7 +237,7 @@ export default function SettingsView() {
         </div>
       )}
       <div role={tabs.length > 1 ? 'tabpanel' : undefined} id={`settings-panel-${tab}`} aria-labelledby={tabs.length > 1 ? `settings-tab-${tab}` : undefined} className="min-w-0">
-        {tab === 'integrations' ? <IntegrationsTab onDirtyChange={setDirty} /> : tab === 'history' ? <HistoryTab /> : <OverviewTab />}
+        {tab === 'integrations' ? <IntegrationsTab onDirtyChange={setDirty} /> : tab === 'workers' ? <WorkersTab /> : tab === 'history' ? <HistoryTab /> : <OverviewTab />}
       </div>
     </div>
   );

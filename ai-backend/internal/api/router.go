@@ -18,6 +18,7 @@ import (
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/models"
 	"github.com/qa-automation/ai-backend/internal/services/ai"
+	"github.com/qa-automation/ai-backend/internal/services/evidence"
 	"github.com/qa-automation/ai-backend/internal/services/executor"
 	"github.com/qa-automation/ai-backend/internal/services/gaossync"
 	"github.com/qa-automation/ai-backend/internal/services/knowledge"
@@ -37,9 +38,12 @@ type Router struct {
 
 	// Playwright execution (nil = case_run jobs fail). See jobs_executor.go.
 	executor        *executor.Client
+	workerPool      *executor.Pool
 	executorTimeout time.Duration
 	// executorEnvPrefix names this instance's env files on the shared executor (see executorEnvFile).
 	executorEnvPrefix string
+	// evidenceStore holds local .webm video recordings (max 3/case, 7d TTL, HMAC-signed URLs).
+	evidenceStore *evidence.Store
 
 	// Product repo pool (nil = clone/verify disabled). See products.go.
 	repoPool *repopool.Pool
@@ -660,6 +664,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.serveResultsIngest(w, req)
 		return
 	}
+	// Signed-token video evidence stream (verified with HMAC-SHA256 + expiry inside handleEvidenceVideo).
+	if strings.HasPrefix(req.URL.Path, "/api/evidence/videos/") {
+		r.handleEvidenceVideo(w, req)
+		return
+	}
 
 	// Everything else goes through the auth middleware (if wired) before
 	// hitting the existing per-path dispatch.
@@ -784,6 +793,10 @@ func (r *Router) dispatchAuthenticated(w http.ResponseWriter, req *http.Request)
 	}
 	if strings.HasPrefix(req.URL.Path, "/api/settings/ai-profiles/") {
 		r.handleAIProfileItem(w, req)
+		return
+	}
+	if req.URL.Path == "/api/workers" || strings.HasPrefix(req.URL.Path, "/api/workers/") {
+		r.handleWorkers(w, req)
 		return
 	}
 

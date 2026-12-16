@@ -27,15 +27,68 @@ export interface CaseEnv {
   envDir: string;
 }
 
-const CASE_KEYS = ['repo_dir', 'case_code', 'spec_paths', 'env_file', 'repair', 'repeat_each', 'env'];
+const CASE_KEYS = ['repo_dir', 'repo_url', 'repo_ref', 'sub_dir', 'git_token', 'case_code', 'spec_paths', 'env_file', 'repair', 'repeat_each', 'record_video', 'env'];
 const CHECK_KEYS = ['repo_dir', 'checks', 'files'];
+const REPO_REF_RE = /^[A-Za-z0-9._/-]{1,120}$/;
+
+function checkRepoUrl(v: unknown): string {
+  if (typeof v !== 'string' || v.length < 10 || v.length > 512) {
+    throw new CaseError('params.repo_url must be an http(s) URL');
+  }
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new CaseError('params.repo_url must be a valid http(s) URL');
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+    throw new CaseError('params.repo_url must use http or https');
+  }
+  if (u.username || u.password) {
+    throw new CaseError('params.repo_url must not contain credentials');
+  }
+  return v;
+}
+
+function checkSubDir(v: unknown): string {
+  if (typeof v !== 'string' || v.length > 200 || v.includes('\\') || v.includes('\0') || v.startsWith('/')) {
+    throw new CaseError('params.sub_dir must be a repo-relative path');
+  }
+  if (v === '') return '';
+  const parts = v.split('/');
+  if (parts.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    throw new CaseError('params.sub_dir must not contain empty, . or .. segments');
+  }
+  return v;
+}
 
 /** Strict case_run validation: unknown keys are rejected, paths are realpath-confined. */
 export function parseCaseParams(p: Record<string, unknown>, env: CaseEnv): { ok: true; value: CaseRunParams } | { ok: false; error: string } {
   const extra = Object.keys(p).filter((k) => !CASE_KEYS.includes(k));
   if (extra.length) return { ok: false, error: `unknown params: ${extra.join(', ')}` };
   try {
-    if (typeof p.repo_dir !== 'string') throw new CaseError('params.repo_dir must be a string');
+    const hasDir = p.repo_dir !== undefined && p.repo_dir !== '';
+    const hasUrl = p.repo_url !== undefined && p.repo_url !== '';
+    if (!hasDir && !hasUrl) throw new CaseError('params.repo_dir or params.repo_url is required');
+    if (hasDir && typeof p.repo_dir !== 'string') throw new CaseError('params.repo_dir must be a string');
+    let repoUrl: string | undefined;
+    let repoRef: string | undefined;
+    let subDir: string | undefined;
+    let gitToken: string | undefined;
+    if (hasUrl) {
+      repoUrl = checkRepoUrl(p.repo_url);
+      if (typeof p.repo_ref !== 'string' || !REPO_REF_RE.test(p.repo_ref) || p.repo_ref.includes('..') || p.repo_ref.startsWith('-')) {
+        throw new CaseError('params.repo_ref must be a valid git ref or commit SHA');
+      }
+      repoRef = p.repo_ref;
+      if (p.sub_dir !== undefined) subDir = checkSubDir(p.sub_dir);
+      if (p.git_token !== undefined) {
+        if (typeof p.git_token !== 'string' || p.git_token.length > 512 || /[\r\n\0]/.test(p.git_token)) {
+          throw new CaseError('params.git_token must be a single-line string <= 512 chars');
+        }
+        if (p.git_token !== '') gitToken = p.git_token;
+      }
+    }
     if (typeof p.case_code !== 'string' || !CASE_CODE_RE.test(p.case_code)) throw new CaseError('params.case_code must match ^TC-[A-Z0-9]+-[0-9]{3,4}$');
     if (!Array.isArray(p.spec_paths) || p.spec_paths.length < 1 || p.spec_paths.length > MAX_SPECS) {
       throw new CaseError(`params.spec_paths must be an array of 1..${MAX_SPECS} paths`);
@@ -61,11 +114,32 @@ export function parseCaseParams(p: Record<string, unknown>, env: CaseEnv): { ok:
       }
       repeatEach = p.repeat_each;
     }
-    const repo = resolveRepoDir(p.repo_dir, env.repoPool);
-    resolveSpecs(repo, specs);
+    let recordVideo: boolean | undefined;
+    if (p.record_video !== undefined) {
+      if (typeof p.record_video !== 'boolean') {
+        throw new CaseError('params.record_video must be a boolean');
+      }
+      if (p.record_video) recordVideo = true;
+    }
+    if (hasDir) {
+      const repo = resolveRepoDir(p.repo_dir as string, env.repoPool);
+      resolveSpecs(repo, specs);
+    }
     return {
       ok: true,
-      value: { repo_dir: p.repo_dir, case_code: p.case_code, spec_paths: specs, env_file: p.env_file, ...(repair !== undefined ? { repair } : {}), ...(repeatEach !== undefined ? { repeat_each: repeatEach } : {}), ...(runEnv ? { env: runEnv } : {}) },
+      value: {
+        ...(hasDir ? { repo_dir: p.repo_dir as string } : {}),
+        ...(repoUrl ? { repo_url: repoUrl, repo_ref: repoRef } : {}),
+        ...(subDir ? { sub_dir: subDir } : {}),
+        ...(gitToken ? { git_token: gitToken } : {}),
+        case_code: p.case_code,
+        spec_paths: specs,
+        env_file: p.env_file,
+        ...(repair !== undefined ? { repair } : {}),
+        ...(repeatEach !== undefined ? { repeat_each: repeatEach } : {}),
+        ...(recordVideo ? { record_video: true } : {}),
+        ...(runEnv ? { env: runEnv } : {}),
+      },
     };
   } catch (e) {
     if (e instanceof CaseError) return { ok: false, error: e.message };

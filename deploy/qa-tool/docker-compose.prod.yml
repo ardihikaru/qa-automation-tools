@@ -24,10 +24,12 @@ services:
     environment:
       PORT: "8080"
       REPO_POOL_DIR: /data/repos
+      EVIDENCE_DIR: /data/evidence
     volumes:
-      # Product repo pool: the ONLY host path mounted into the backend (read-write so it can
-      # clone/switch branches). playwright-executor on the host reads the same directory.
+      # Product repo pool: host path shared with playwright-executor.
       - ${QATOOL_REPOS_DIR:-../../repos}:/data/repos
+      # Local .webm video evidence volume (isolated per compose instance; max 3/case, 7d auto-delete).
+      - evidence-data:/data/evidence
     expose:
       - "8080"
     restart: unless-stopped
@@ -66,3 +68,6 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  evidence-data:

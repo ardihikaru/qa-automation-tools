@@ -91,8 +91,12 @@ func decideOrphan(f orphanFacts) orphanDecision {
 // submitOrReattach is the executor step of a case_run: after a restart (payload.retries > 0) a
 // known executor run of this job is re-attached instead of resubmitted, so a spec never runs twice.
 func (r *Router) submitOrReattach(ctx context.Context, jobID, runType string, params map[string]interface{}) (*executor.Run, error) {
+	return r.submitOrReattachOn(ctx, r.executor, executor.EnvDefaultWorkerID, "local-default", jobID, runType, params)
+}
+
+func (r *Router) submitOrReattachOn(ctx context.Context, client *executor.Client, workerID, workerName, jobID, runType string, params map[string]interface{}) (*executor.Run, error) {
 	if prev := r.priorExecutorRun(jobID); prev != "" {
-		run, err := r.executor.Get(ctx, prev)
+		run, err := client.Get(ctx, prev)
 		switch {
 		case err == nil && (run.JobID == "" || run.JobID == jobID):
 			r.addJobEvent(jobID, "info", caseauto.StepRun, "re-attached to the playwright-executor run started before the restart (its earlier events are repeated below)")
@@ -103,15 +107,19 @@ func (r *Router) submitOrReattach(ctx context.Context, jobID, runType string, pa
 			return nil, fmt.Errorf("cannot re-attach to the playwright-executor run started before the restart: %w", err)
 		}
 	}
-	run, err := r.executor.Submit(ctx, executor.SubmitRequest{JobID: jobID, Type: runType, Params: params})
+	run, err := client.Submit(ctx, executor.SubmitRequest{JobID: jobID, Type: runType, Params: params})
 	if err != nil {
 		return nil, err
 	}
-	// Remember the run id at once (not only when it starts) so a restart can re-attach.
+	// Remember the run id and worker at once (not only when it starts) so a restart can re-attach.
 	r.updateJob(jobID, func(j *jobRecord) {
-		j.Result = map[string]interface{}{"executor_run_id": run.ID}
+		j.Result = map[string]interface{}{
+			"executor_run_id": run.ID,
+			"worker_id":       workerID,
+			"worker_name":     workerName,
+		}
 	})
-	r.addJobEvent(jobID, "info", caseauto.StepRun, "submitted to playwright-executor")
+	r.addJobEvent(jobID, "info", caseauto.StepRun, fmt.Sprintf("submitted to playwright-executor (%s)", workerName))
 	return run, nil
 }
 

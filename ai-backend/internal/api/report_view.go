@@ -103,7 +103,7 @@ func (r *Router) handleJobReport(w http.ResponseWriter, req *http.Request, jobID
 		reportUnavailable(w, http.StatusNotFound, "Not found.")
 		return
 	}
-	if r.executor == nil {
+	if r.executor == nil && r.workerPool == nil {
 		reportUnavailable(w, http.StatusServiceUnavailable, "Reports are not available: playwright-executor is not configured.")
 		return
 	}
@@ -115,6 +115,11 @@ func (r *Router) handleJobReport(w http.ResponseWriter, req *http.Request, jobID
 	}
 	if job == nil {
 		reportUnavailable(w, http.StatusNotFound, "Job not found.")
+		return
+	}
+	execClient := r.executorForJob(req.Context(), job)
+	if execClient == nil {
+		reportUnavailable(w, http.StatusServiceUnavailable, "Reports are not available: playwright-executor worker is not configured.")
 		return
 	}
 	rh := jobReportHTML(job)
@@ -159,7 +164,7 @@ func (r *Router) handleJobReport(w http.ResponseWriter, req *http.Request, jobID
 		}
 	}
 
-	resp, err := r.executor.ReportFile(req.Context(), req.Method, runID, path, req.Header.Get("Range"))
+	resp, err := execClient.ReportFile(req.Context(), req.Method, runID, path, req.Header.Get("Range"))
 	if err != nil {
 		log.Printf("job report %s: %v", jobID, err)
 		reportUnavailable(w, http.StatusBadGateway, "playwright-executor is unreachable.")

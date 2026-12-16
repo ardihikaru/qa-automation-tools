@@ -1,10 +1,11 @@
 import { randomUUID } from 'crypto';
-import { EVENT_RING, RunEventLevel, RunRecord } from './types';
+import { CaseRunParams, EVENT_RING, RunEventLevel, RunRecord } from './types';
 import { RunRequest } from './validate';
 
 /**
- * Runs one job at a time. `signal` aborts when the run exceeds its timeout or
- * the service shuts down; handlers must close their browser when it fires.
+ * Runs up to `maxConcurrency` jobs at a time (default 1). `signal` aborts when
+ * a run exceeds its timeout or the service shuts down; handlers must close their
+ * browser when it fires.
  */
 export type EmitEvent = (level: RunEventLevel, step: string, message: string) => void;
 
@@ -12,25 +13,46 @@ export type RunHandler = (run: RunRecord, signal: AbortSignal, emit: EmitEvent) 
 
 export interface QueueOptions {
   maxQueue: number;
+  maxConcurrency?: number;
   timeoutMs: number;
   ttlMs: number;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
+export interface QueueJobSummary {
+  id: string;
+  job_id: string;
+  type: string;
+  case_code?: string;
+  created_at: string;
+  started_at?: string;
+  position?: number;
+}
+
+export interface QueueSnapshot {
+  max_concurrency: number;
+  max_queue: number;
+  active: QueueJobSummary[];
+  queued: QueueJobSummary[];
+}
+
 export class RunQueue {
   private runs = new Map<string, RunRecord>();
   private pending: string[] = [];
-  private active: { id: string; ctrl: AbortController } | null = null;
+  private active = new Map<string, { id: string; ctrl: AbortController }>();
   private stopped = false;
   private eventSeq = new Map<string, number>();
+  private readonly maxConcurrency: number;
 
-  constructor(private handler: RunHandler, private opts: QueueOptions) {}
+  constructor(private handler: RunHandler, private opts: QueueOptions) {
+    this.maxConcurrency = Math.max(1, opts.maxConcurrency ?? 1);
+  }
 
   /** Returns the queued record, or null when the queue is full or stopped. */
   submit(req: RunRequest, instance = ''): RunRecord | null {
     if (this.stopped) return null;
     const waiting = this.pending.length;
-    if (this.active && waiting >= this.opts.maxQueue) return null;
+    if (this.active.size >= this.maxConcurrency && waiting >= this.opts.maxQueue) return null;
     this.prune();
     const run: RunRecord = {
       id: `run-${randomUUID()}`,
@@ -63,36 +85,71 @@ export class RunQueue {
     if (run.events.length > EVENT_RING) run.events.splice(0, run.events.length - EVENT_RING);
   }
 
-  stats(): { busy: boolean; queued: number; active?: string } {
-    return { busy: this.active !== null, queued: this.pending.length, active: this.active?.id };
+  stats(): { busy: boolean; queued: number; active?: string; active_count: number; max_concurrency: number; max_queue: number } {
+    const firstActive = this.active.keys().next().value as string | undefined;
+    return {
+      busy: this.active.size >= this.maxConcurrency,
+      queued: this.pending.length,
+      active: firstActive,
+      active_count: this.active.size,
+      max_concurrency: this.maxConcurrency,
+      max_queue: this.opts.maxQueue,
+    };
   }
 
-  /** Stop accepting runs and abort the active one. Resolves when it finished. */
+  /** Detailed snapshot of active and queued runs (for worker monitoring UI). */
+  snapshot(): QueueSnapshot {
+    const summarize = (r: RunRecord, position?: number): QueueJobSummary => ({
+      id: r.id,
+      job_id: r.job_id,
+      type: r.type,
+      ...(r.type === 'case_run' ? { case_code: (r.params as CaseRunParams).case_code } : {}),
+      created_at: r.created_at,
+      ...(r.started_at ? { started_at: r.started_at } : {}),
+      ...(position !== undefined ? { position } : {}),
+    });
+    const active: QueueJobSummary[] = [];
+    for (const id of this.active.keys()) {
+      const r = this.runs.get(id);
+      if (r) active.push(summarize(r));
+    }
+    const queued: QueueJobSummary[] = [];
+    this.pending.forEach((id, i) => {
+      const r = this.runs.get(id);
+      if (r) queued.push(summarize(r, i + 1));
+    });
+    return { max_concurrency: this.maxConcurrency, max_queue: this.opts.maxQueue, active, queued };
+  }
+
+  /** Stop accepting runs and abort all active ones. Resolves when they finish. */
   async stop(): Promise<void> {
     this.stopped = true;
     for (const id of this.pending.splice(0)) {
       const r = this.runs.get(id);
       if (r) this.finish(r, 'failed', undefined, 'executor shutting down');
     }
-    const a = this.active;
-    if (a) {
+    for (const a of this.active.values()) {
       a.ctrl.abort(new Error('executor shutting down'));
-      while (this.active) await new Promise((r) => setTimeout(r, 50));
+    }
+    while (this.active.size > 0) await new Promise((r) => setTimeout(r, 50));
+  }
+
+  private pump(): void {
+    while (!this.stopped && this.active.size < this.maxConcurrency && this.pending.length > 0) {
+      const id = this.pending.shift();
+      if (!id) break;
+      const run = this.runs.get(id);
+      if (!run) continue;
+      void this.runOne(run);
     }
   }
 
-  private async pump(): Promise<void> {
-    if (this.active || this.stopped) return;
-    const id = this.pending.shift();
-    if (!id) return;
-    const run = this.runs.get(id);
-    if (!run) return void this.pump();
-
+  private async runOne(run: RunRecord): Promise<void> {
     const ctrl = new AbortController();
-    this.active = { id, ctrl };
+    this.active.set(run.id, { id: run.id, ctrl });
     run.status = 'running';
     run.started_at = new Date().toISOString();
-    this.opts.log?.('run started', { id, type: run.type, job_id: run.job_id });
+    this.opts.log?.('run started', { id: run.id, type: run.type, job_id: run.job_id });
 
     const timer = setTimeout(
       () => ctrl.abort(new Error(`run exceeded ${Math.round(this.opts.timeoutMs / 1000)}s timeout`)),
@@ -107,13 +164,13 @@ export class RunQueue {
       this.finish(run, 'completed', result);
     } catch (err) {
       this.finish(run, 'failed', undefined, err instanceof Error ? err.message : String(err));
-      // Never start the next browser while the aborted one may still be alive:
+      // Never start the next browser in this slot while the aborted one may still be alive:
       // wait for the handler to unwind (it closes its browser on abort), bounded.
       await Promise.race([work.catch(() => undefined), new Promise((r) => setTimeout(r, 30_000))]);
     } finally {
       clearTimeout(timer);
-      this.active = null;
-      void this.pump();
+      this.active.delete(run.id);
+      this.pump();
     }
   }
 

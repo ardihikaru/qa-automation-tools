@@ -20,7 +20,7 @@ import { caseCheck } from './runs/caseCheck';
 import { caseRun } from './runs/caseRun';
 import { CaseCheckParams, CaseRunParams, RunRecord } from './types';
 import { parseRunRequest } from './validate';
-import { contentTypeFor, reportStoreStats, resolveReportFile, sweepReports } from './reports';
+import { contentTypeFor, reportStoreStats, resolveReportFile, resolveVideoFile, sweepReports } from './reports';
 
 const MAX_BODY = 64 * 1024;
 
@@ -50,18 +50,31 @@ function cgroupMemory(): { current_mb?: number; max_mb?: number; peak_mb?: numbe
 
 function makeHandler(cfg: ExecutorConfig) {
   // Both run types drive child processes in the repo pool, not an executor-owned browser.
-  // case_run also keeps its Playwright HTML report (PLAYWRIGHT_HTML_REPORT.md).
+  // case_run also keeps its Playwright HTML report (PLAYWRIGHT_HTML_REPORT.md) and optional video evidence.
   return (run: RunRecord, signal: AbortSignal, emit: EmitEvent) =>
     run.type === 'case_check'
       ? caseCheck({ cfg, signal, runId: run.id, emit }, run.params as CaseCheckParams)
-      : caseRun({ cfg, signal, runId: run.id, emit, instance: run.instance ?? '', onReport: (r) => (run.report_html = r) }, run.params as CaseRunParams);
+      : caseRun(
+          {
+            cfg,
+            signal,
+            runId: run.id,
+            emit,
+            instance: run.instance ?? '',
+            onReport: (r) => (run.report_html = r),
+            onVideo: (v) => (run.video = v),
+          },
+          run.params as CaseRunParams,
+        );
 }
 
-/** The run as GET /v1/runs/:id returns it: never the runner env values (CONFIGURATION_AND_SECRETS.md 7.2). */
+/** The run as GET /v1/runs/:id returns it: never the runner env or git_token values. */
 export function publicRun(run: RunRecord): RunRecord {
-  if (run.type !== 'case_run' || !(run.params as CaseRunParams).env) return run;
-  const { env, ...params } = run.params as CaseRunParams;
-  return { ...run, params: { ...params } as CaseRunParams };
+  if (run.type !== 'case_run') return run;
+  const p = run.params as CaseRunParams;
+  if (!p.env && !p.git_token) return run;
+  const { env: _env, git_token: _tok, ...rest } = p;
+  return { ...run, params: { ...rest } as CaseRunParams };
 }
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -118,6 +131,14 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
       if (matched === undefined) return send(res, 401, { error: 'unauthorized' });
       const instance = cfg.tokenInstances?.[matched] ?? '';
 
+      if (url.pathname === '/v1/queue' && req.method === 'GET') {
+        return send(res, 200, {
+          ...queue.snapshot(),
+          memory: cgroupMemory(),
+          rss_mb: Math.round(process.memoryUsage().rss / 1048576),
+        });
+      }
+
       if (url.pathname === '/v1/runs' && req.method === 'POST') {
         let body: unknown;
         try {
@@ -131,6 +152,13 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
         if (!run) return send(res, 429, { error: 'queue full', ...queue.stats() });
         log('run queued', { id: run.id, type: run.type, job_id: run.job_id, ...(run.type === 'case_run' ? { case_code: (run.params as CaseRunParams).case_code } : { checks: (run.params as CaseCheckParams).checks }), instance });
         return send(res, 202, { id: run.id, status: run.status, job_id: run.job_id });
+      }
+
+      const vid = /^\/v1\/runs\/([A-Za-z0-9-]+)\/video$/.exec(url.pathname);
+      if (vid && (req.method === 'GET' || req.method === 'HEAD')) {
+        const file = cfg.report ? resolveVideoFile(cfg.report, vid[1], instance) : null;
+        if (!file) return send(res, 404, { error: 'video not found' });
+        return serveFile(req, res, file);
       }
 
       const rep = /^\/v1\/runs\/([A-Za-z0-9-]+)\/report\/(.+)$/.exec(url.pathname);
@@ -208,6 +236,7 @@ async function main(): Promise<void> {
   const cfg = loadConfig();
   const queue = new RunQueue(makeHandler(cfg), {
     maxQueue: cfg.maxQueue,
+    maxConcurrency: cfg.maxConcurrency,
     timeoutMs: cfg.runTimeoutMs,
     ttlMs: 24 * 3_600_000,
     log,
