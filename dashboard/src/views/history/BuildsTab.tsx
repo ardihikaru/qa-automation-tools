@@ -1,7 +1,7 @@
 // Builds: case_create / case_run jobs with machine time apart from time waiting for approval.
 import { Fragment, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, ExternalLink } from 'lucide-react';
 import { absoluteTime, entityHref, formatMs } from '../knowledge/api';
 import { JOB_CHIP_CLASS, jobChipStatus, jobHref } from '../knowledge/CaseAutomation';
 import { Empty, ErrorNote, Pagination, RelTime, SkeletonRows } from '../knowledge/ui';
@@ -58,10 +58,35 @@ function StepList({ b }: { b: Build }) {
         </Link>
       )}
       {b.pr_url && /^https?:\/\//i.test(b.pr_url) && (
-        <a href={b.pr_url} target="_blank" rel="noopener noreferrer" className="text-sm text-primary-700 hover:underline">
+        <a href={b.pr_url} target="_blank" rel="noopener noreferrer" className="mr-4 text-sm text-primary-700 hover:underline">
           Pull request<span className="sr-only"> (opens in a new tab)</span>
         </a>
       )}
+      {b.gaos_url && (/^https?:\/\//i.test(b.gaos_url) || b.gaos_url.startsWith('/app/ro/')) && (
+        <a href={b.gaos_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm text-indigo-700 hover:underline">
+          Open in GAOS (Read-only)
+          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+        </a>
+      )}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
+        {b.linked_from && (
+          <span>
+            FROM{' '}
+            <Link to={jobHref(b.linked_from)} state={{ pid: b.product_id, code: b.case_code }} className="font-mono text-primary-700 hover:underline">
+              {b.linked_from}
+            </Link>
+          </span>
+        )}
+        {b.linked_to && (
+          <span>
+            TO{' '}
+            <Link to={jobHref(b.linked_to)} state={{ pid: b.product_id, code: b.case_code }} className="font-mono text-primary-700 hover:underline">
+              {b.linked_to}
+            </Link>
+          </span>
+        )}
+        {!b.linked_from && !b.linked_to && <span className="text-gray-400">No related job IDs</span>}
+      </div>
     </div>
   );
 }
@@ -110,8 +135,21 @@ export default function BuildsTab({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end gap-3">
+        <FilterText label="Job ID" value={filters.job ?? ''} placeholder="job-1797409893223732286" onChange={(v) => setFilter('job', v)} />
         <FilterSelect label="Type" value={filters.type ?? ''} options={[['case_create', 'Build (create automation)'], ['case_run', 'Run case']]} onChange={(v) => setFilter('type', v)} />
         <FilterSelect label="Status" value={filters.status ?? ''} options={['queued', 'running', 'completed', 'failed'].map((x) => [x, x])} onChange={(v) => setFilter('status', v)} />
+        <FilterSelect
+          label="Follow-up"
+          value={filters.followup ?? ''}
+          options={[
+            ['any', 'Any follow-up / issue'],
+            ['blocked', 'Blocked (needs fix)'],
+            ['linked', 'Has linked job (FROM/TO)'],
+            ['unlinked', 'No related jobs'],
+            ['gaos_sent', 'Sent to GAOS'],
+          ]}
+          onChange={(v) => setFilter('followup', v)}
+        />
         <FilterText label="Case" value={filters.case ?? ''} placeholder="TC-AUTH-001" onChange={(v) => setFilter('case', v)} />
         <FilterText label="Epic" value={filters.epic ?? ''} placeholder="AUTH" onChange={(v) => setFilter('epic', v)} />
         <FilterSelect label="Approval" value={filters.approval ?? ''} options={[['open', 'Waiting for approval']]} onChange={(v) => setFilter('approval', v)} />
@@ -175,6 +213,42 @@ export default function BuildsTab({
                           {TYPE_LABEL[b.type] ?? b.type}
                           {b.product_name && <span className="md:hidden"> · {b.product_name}</span>}
                         </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {b.linked_from && (
+                            <Link
+                              to={jobHref(b.linked_from)}
+                              state={{ pid: b.product_id, code: b.case_code }}
+                              className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700 hover:bg-slate-200"
+                              title={`Follows ${b.linked_from}`}
+                            >
+                              FROM {b.linked_from}
+                            </Link>
+                          )}
+                          {b.linked_to && (
+                            <Link
+                              to={jobHref(b.linked_to)}
+                              state={{ pid: b.product_id, code: b.case_code }}
+                              className="inline-flex items-center rounded bg-blue-50 px-1.5 py-0.5 font-mono text-blue-700 hover:bg-blue-100"
+                              title={`Triggered follow-up ${b.linked_to}`}
+                            >
+                              TO {b.linked_to}
+                            </Link>
+                          )}
+                          {!b.linked_from && !b.linked_to && (
+                            <span className="text-gray-400">No related jobs</span>
+                          )}
+                          {b.gaos_url && (/^https?:\/\//i.test(b.gaos_url) || b.gaos_url.startsWith('/app/ro/')) && (
+                            <a
+                              href={b.gaos_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-indigo-700 hover:bg-indigo-100"
+                            >
+                              GAOS
+                              <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2 hidden md:table-cell text-gray-700">{productLabel(b.product_name, b.product_id)}</td>
                       <td className="px-3 py-2 whitespace-nowrap">
@@ -188,7 +262,11 @@ export default function BuildsTab({
                         {b.epic_code && <div className="text-xs text-gray-500">Epic {b.epic_code}</div>}
                       </td>
                       <td className="px-3 py-2">
-                        <span className={`badge whitespace-nowrap ${JOB_CHIP_CLASS[st] ?? 'bg-gray-100 text-gray-700'}`}>{st}</span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className={`badge whitespace-nowrap ${JOB_CHIP_CLASS[st] ?? 'bg-gray-100 text-gray-700'}`}>{st}</span>
+                          {b.is_blocked && <span className="badge whitespace-nowrap bg-red-600 text-white">blocked</span>}
+                          {b.gaos_fix_sent && <span className="badge whitespace-nowrap bg-indigo-100 text-indigo-800">GAOS</span>}
+                        </div>
                         {b.approval?.status === 'open' && answerable?.has(b.id) && onAnswer && (
                           <button
                             type="button"

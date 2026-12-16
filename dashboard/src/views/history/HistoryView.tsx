@@ -17,7 +17,7 @@ import ConversationsTab from './ConversationsTab';
 
 type TabId = 'builds' | 'runs' | 'syncs' | 'conversations';
 const TABS: { id: TabId; label: string; keys: string[] }[] = [
-  { id: 'builds', label: 'Builds', keys: ['type', 'status', 'case', 'epic', 'batch', 'approval'] },
+  { id: 'builds', label: 'Builds', keys: ['type', 'status', 'case', 'epic', 'batch', 'approval', 'job', 'followup'] },
   { id: 'runs', label: 'Playwright runs', keys: ['source', 'outcome', 'case', 'epic', 'job'] },
   { id: 'syncs', label: 'Knowledge syncs', keys: ['status'] },
   { id: 'conversations', label: 'AI conversations', keys: ['kind', 'q'] },

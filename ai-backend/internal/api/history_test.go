@@ -140,6 +140,7 @@ func TestHistoryBuildsDB(t *testing.T) {
 	for q, want := range map[string]int{
 		"product=2": 1, "product=1&type=case_create": 2, "status=queued": 1, "case=TC-AUTH-001": 2, "epic=PAT": 1,
 		"batch=eb-1": 1, "from=2026-11-19&to=2026-11-19": 1, "to=2026-11-19": 1, "page_size=1&page=2": 4,
+		"job=j-done": 1, "followup=unlinked": 4, "followup=linked": 0, "followup=blocked": 0, "followup=gaos_sent": 0,
 	} {
 		m := getJSON(t, r, "/api/history/builds?"+q, 200)
 		if m["total"] != float64(want) {
@@ -149,7 +150,7 @@ func TestHistoryBuildsDB(t *testing.T) {
 			t.Errorf("paging: %d items", len(items(m)))
 		}
 	}
-	for _, q := range []string{"product=x", "product=0", "from=2026-13-01", "from=2026-11-20&to=2026-11-19", "type=x", "status=x", "case=a%20b", "batch=x%20y"} {
+	for _, q := range []string{"product=x", "product=0", "from=2026-13-01", "from=2026-11-20&to=2026-11-19", "type=x", "status=x", "case=a%20b", "batch=x%20y", "job=bad%20id", "followup=nope"} {
 		getJSON(t, r, "/api/history/builds?"+q, 400)
 	}
 	getJSON(t, r, "/api/history/nope", 404)

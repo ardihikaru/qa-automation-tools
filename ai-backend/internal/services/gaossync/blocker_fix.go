@@ -1,0 +1,263 @@
+package gaossync
+
+// On-demand GAOS handoff for BLOCKED automation jobs:
+//   - mode "defect": POST /products/{pid}/qa/defects (triggers GAOS Defect Triage & Autofix)
+//   - mode "inbox":  POST /products/{pid}/inbox (creates an idempotent GAOS Inbox card)
+// Both modes also mint a read-only tokenized GAOS view link via POST /products/{pid}/readonly-links
+// (degrading gracefully to WebURL() if the target GAOS predates readonly-links).
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	BlockerModeDefect = "defect"
+	BlockerModeInbox  = "inbox"
+)
+
+// BlockerFixInput is the job context forwarded to GAOS when an operator clicks "Trigger Fix in GAOS".
+type BlockerFixInput struct {
+	Mode          string
+	JobID         string
+	CaseCode      string
+	Level         string
+	SpecPath      string
+	BlockedReason string
+	Prompt        string
+	Branch        string
+	PRURL         string
+	JobURL        string
+}
+
+// BlockerFixResult is returned to the dashboard after dispatching a blocker to GAOS.
+type BlockerFixResult struct {
+	Mode           string `json:"mode"`
+	GAOSProductID  string `json:"gaos_product_id"`
+	TargetID       string `json:"target_id"`
+	ReadOnlyURL    string `json:"readonly_url"`
+	WebURL         string `json:"web_url"`
+	Applied        int    `json:"applied,omitempty"`
+	RejectedReason string `json:"rejected_reason,omitempty"`
+}
+
+type readOnlyLinkReq struct {
+	Kind     string `json:"kind"`
+	TargetID string `json:"targetId"`
+	TTLHours int    `json:"ttlHours"`
+}
+
+type readOnlyLinkResp struct {
+	URL       string `json:"url"`
+	ExpiresAt int64  `json:"expiresAt"`
+}
+
+// MintReadOnlyLink asks GAOS for an HMAC-signed read-only view URL for one item.
+// If the GAOS server does not support /readonly-links yet (404/405), it returns ("", nil)
+// so callers can fall back cleanly to WebURL().
+func (s *Syncer) MintReadOnlyLink(ctx context.Context, gaosPID, kind, targetID string, ttlHours int) (string, error) {
+	if s == nil || !s.configured || s.cl == nil {
+		return "", ErrNotConfigured
+	}
+	if !ValidProductID(gaosPID) || strings.TrimSpace(targetID) == "" {
+		return "", errors.New("bad GAOS product or target id")
+	}
+	if ttlHours <= 0 {
+		ttlHours = 168
+	}
+	var out readOnlyLinkResp
+	path := fmt.Sprintf("/products/%s/readonly-links", url.PathEscape(gaosPID))
+	if f := s.cl.post(ctx, path, "readonly-link", readOnlyLinkReq{
+		Kind:     kind,
+		TargetID: targetID,
+		TTLHours: ttlHours,
+	}, &out); f != nil {
+		if f.Status == http.StatusNotFound || f.Status == http.StatusMethodNotAllowed {
+			return "", nil
+		}
+		return "", f
+	}
+	return strings.TrimSpace(out.URL), nil
+}
+
+// loadGAOSProduct resolves a product's GAOS link from product_settings.
+func (s *Syncer) loadGAOSProduct(ctx context.Context, productID int) (string, error) {
+	if s == nil || !s.configured || s.cl == nil {
+		return "", ErrNotConfigured
+	}
+	if s.db == nil {
+		return "", errors.New("database unavailable")
+	}
+	var integrated bool
+	var gaosPID sql.NullString
+	err := s.db.QueryRow(ctx,
+		`SELECT COALESCE(gaos_integrated, 0), gaos_product_id FROM product_settings WHERE id = ?`,
+		productID,
+	).Scan(&integrated, &gaosPID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotIntegrated
+		}
+		return "", err
+	}
+	pid := strings.TrimSpace(gaosPID.String)
+	if !integrated || !ValidProductID(pid) {
+		return "", ErrNotIntegrated
+	}
+	return pid, nil
+}
+
+// TriggerBlockerFix dispatches a blocked job to GAOS (defect Autofix or Inbox) and mints a read-only link.
+func (s *Syncer) TriggerBlockerFix(ctx context.Context, productID int, in BlockerFixInput) (*BlockerFixResult, error) {
+	gaosPID, err := s.loadGAOSProduct(ctx, productID)
+	if err != nil {
+		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode != BlockerModeDefect && mode != BlockerModeInbox {
+		return nil, fmt.Errorf("mode must be %q or %q", BlockerModeDefect, BlockerModeInbox)
+	}
+	webURL := s.WebURL()
+
+	if mode == BlockerModeInbox {
+		extID := "qa-blocked-" + strings.TrimSpace(in.JobID)
+		if len(extID) > 80 {
+			extID = extID[:80]
+		}
+		title := "Blocked job " + in.JobID
+		if in.CaseCode != "" {
+			title = fmt.Sprintf("Blocked: %s (%s)", in.CaseCode, in.JobID)
+		}
+		question := strings.TrimSpace(in.BlockedReason)
+		if question == "" {
+			question = "An automation role answered BLOCKED and needs a person or agent to resolve it."
+		}
+		if len(question) > 1800 {
+			question = question[:1800] + "…"
+		}
+		var ctxParts []string
+		if in.JobURL != "" {
+			ctxParts = append(ctxParts, "Job: "+in.JobURL)
+		}
+		if in.PRURL != "" {
+			ctxParts = append(ctxParts, "PR: "+in.PRURL)
+		}
+		if in.Branch != "" {
+			ctxParts = append(ctxParts, "Branch: "+in.Branch)
+		}
+		if p := strings.TrimSpace(in.Prompt); p != "" {
+			if len(p) > 3500 {
+				p = p[:3500] + "\n…"
+			}
+			ctxParts = append(ctxParts, p)
+		}
+		_, err := s.CreateInboxItem(ctx, gaosPID, InboxCreate{
+			ExternalID: extID,
+			Title:      title,
+			Question:   question,
+			Context:    strings.Join(ctxParts, "\n"),
+			Options: []InboxOption{
+				{Label: "Fixed — ready to retry", Description: "The blocker is resolved; start a new automation job."},
+				{Label: "Mark case blocked", Description: "Keep the case marked blocked in the test catalog."},
+				{Label: "Escalate to engineering", Description: "Needs a product or environment fix before automation."},
+			},
+			ExpiresInHours: 168,
+		})
+		if err != nil {
+			return nil, err
+		}
+		roURL, _ := s.MintReadOnlyLink(ctx, gaosPID, "inbox", extID, 168)
+		if roURL == "" {
+			roURL = webURL
+		}
+		return &BlockerFixResult{
+			Mode:          BlockerModeInbox,
+			GAOSProductID: gaosPID,
+			TargetID:      extID,
+			ReadOnlyURL:   roURL,
+			WebURL:        webURL,
+			Applied:       1,
+		}, nil
+	}
+
+	// mode == "defect": push to POST /products/{pid}/qa/defects.
+	caseID := strings.TrimSpace(in.CaseCode)
+	if caseID == "" {
+		return nil, errors.New("case_code is required for defect mode")
+	}
+	level := strings.ToUpper(strings.TrimSpace(in.Level))
+	if level == "" {
+		level = "GQL"
+	}
+	autoType := AutomationType(level)
+	if autoType == "" {
+		autoType = "be"
+	}
+	spec := strings.TrimSpace(in.SpecPath)
+	backend := BackendKind(spec)
+	if backend == "" && level == "GQL" {
+		backend = "graphql"
+	}
+	title := fmt.Sprintf("Blocked: %s", caseID)
+	if r := strings.TrimSpace(in.BlockedReason); r != "" {
+		first := strings.SplitN(r, "\n", 2)[0]
+		if len(first) > 160 {
+			first = first[:160]
+		}
+		title = first
+	}
+	excerpt := strings.TrimSpace(in.BlockedReason)
+	if in.Prompt != "" {
+		excerpt = excerpt + "\n\n" + strings.TrimSpace(in.Prompt)
+	}
+	if len(excerpt) > maxExcerpt {
+		excerpt = excerpt[:maxExcerpt]
+	}
+
+	var resp defectsResponse
+	path := fmt.Sprintf("/products/%s/qa/defects", url.PathEscape(gaosPID))
+	body := defectsBody{
+		Source: "push",
+		Items: []defectItem{{
+			CaseID:         caseID,
+			Kind:           "fail",
+			Level:          level,
+			AutomationType: autoType,
+			Backend:        backend,
+			TargetRepos:    []string{},
+			Operations:     []string{},
+			Spec:           spec,
+			Title:          title,
+			Excerpt:        excerpt,
+			RunRef:         in.JobID,
+			RunAt:          time.Now().UTC().Unix(),
+		}},
+	}
+	if f := s.cl.post(ctx, path, "defects", body, &resp); f != nil {
+		return nil, f
+	}
+	res := &BlockerFixResult{
+		Mode:          BlockerModeDefect,
+		GAOSProductID: gaosPID,
+		TargetID:      caseID,
+		WebURL:        webURL,
+	}
+	if resp.Applied != nil {
+		res.Applied = *resp.Applied
+	}
+	if resp.Rejected != nil && len(*resp.Rejected) > 0 {
+		res.RejectedReason = (*resp.Rejected)[0].Reason
+	}
+	roURL, _ := s.MintReadOnlyLink(ctx, gaosPID, "defect", caseID, 168)
+	if roURL == "" {
+		roURL = webURL
+	}
+	res.ReadOnlyURL = roURL
+	return res, nil
+}
