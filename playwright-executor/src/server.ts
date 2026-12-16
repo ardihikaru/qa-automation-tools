@@ -18,6 +18,7 @@ import { ExecutorConfig, loadConfig } from './config';
 import { EmitEvent, RunQueue } from './queue';
 import { caseCheck } from './runs/caseCheck';
 import { caseRun } from './runs/caseRun';
+import { runSmokeTest } from './runs/smokeTest';
 import { CaseCheckParams, CaseRunParams, RunRecord } from './types';
 import { parseRunRequest } from './validate';
 import { contentTypeFor, reportStoreStats, resolveReportFile, resolveVideoFile, sweepReports } from './reports';
@@ -137,6 +138,12 @@ export function createServer(cfg: ExecutorConfig, queue: RunQueue): http.Server 
           memory: cgroupMemory(),
           rss_mb: Math.round(process.memoryUsage().rss / 1048576),
         });
+      }
+
+      if (url.pathname === '/v1/smoke-test' && req.method === 'POST') {
+        const result = await runSmokeTest();
+        log('smoke-test', { ok: result.ok, duration_ms: result.duration_ms, seed: result.seed });
+        return send(res, 200, result);
       }
 
       if (url.pathname === '/v1/runs' && req.method === 'POST') {

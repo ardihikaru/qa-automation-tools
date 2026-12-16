@@ -116,6 +116,24 @@ type HealthInfo struct {
 	RSSMB          int         `json:"rss_mb,omitempty"`
 }
 
+// SmokeTestStep is one step reported by POST /v1/smoke-test.
+type SmokeTestStep struct {
+	Name       string `json:"name"`
+	OK         bool   `json:"ok"`
+	DurationMs int64  `json:"duration_ms"`
+	Detail     string `json:"detail,omitempty"`
+}
+
+// SmokeTestResult mirrors POST /v1/smoke-test.
+type SmokeTestResult struct {
+	OK             bool            `json:"ok"`
+	DurationMs     int64           `json:"duration_ms"`
+	BrowserVersion string          `json:"browser_version,omitempty"`
+	Seed           string          `json:"seed,omitempty"`
+	Steps          []SmokeTestStep `json:"steps"`
+	Error          string          `json:"error,omitempty"`
+}
+
 // Terminal reports whether the run has finished.
 func (r *Run) Terminal() bool { return r.Status == StatusCompleted || r.Status == StatusFailed }
 
@@ -238,6 +256,34 @@ func (c *Client) HealthDetail(ctx context.Context) (*HealthInfo, error) {
 		}
 	}
 	return &info, nil
+}
+
+// SmokeTest triggers POST /v1/smoke-test to launch headless Chromium and run a randomized
+// self-contained Playwright verification script on this worker.
+func (c *Client) SmokeTest(ctx context.Context) (*SmokeTestResult, error) {
+	sctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(sctx, http.MethodPost, c.cfg.URL+"/v1/smoke-test", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	resp, err := c.files.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("playwright-executor smoke-test: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("playwright-executor smoke-test: HTTP %d", resp.StatusCode)
+	}
+	var out SmokeTestResult
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("playwright-executor smoke-test decode: %w", err)
+	}
+	if out.Steps == nil {
+		out.Steps = []SmokeTestStep{}
+	}
+	return &out, nil
 }
 
 // Submit enqueues a run and returns it (status "queued").

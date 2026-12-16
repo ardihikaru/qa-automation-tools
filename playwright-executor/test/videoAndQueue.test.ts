@@ -3,8 +3,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import test from 'node:test';
+import { chromium } from 'playwright';
 import { RunQueue } from '../src/queue';
 import { publishVideo, ReportConfig, resolveVideoFile, stashRunVideo } from '../src/reports';
+import { runSmokeTest } from '../src/runs/smokeTest';
 import { parseCaseParams } from '../src/validate';
 
 test('RunQueue supports maxConcurrency > 1 and reports snapshot()', async () => {
@@ -100,4 +102,20 @@ test('stashRunVideo + publishVideo + resolveVideoFile isolates instances', () =>
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('runSmokeTest launches headless Chromium and passes randomized assertions', async (t) => {
+  if (!fs.existsSync(chromium.executablePath())) {
+    const res = await runSmokeTest(5_000);
+    assert.equal(res.ok, false);
+    assert.ok(res.steps.length === 1 && !res.steps[0].ok);
+    assert.ok(res.error && res.error.length > 0);
+    t.diagnostic('chromium not installed on this workstation; verified failure-reporting path');
+    return;
+  }
+  const res = await runSmokeTest(20_000);
+  assert.equal(res.ok, true, res.error ?? 'smoke test failed');
+  assert.ok(res.browser_version && res.browser_version.length > 0);
+  assert.equal(res.steps.length, 4);
+  assert.ok(res.steps.every((s) => s.ok));
 });
