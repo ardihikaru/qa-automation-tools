@@ -35,15 +35,17 @@ The result is cached in a package-level singleton. Consumers include
 | `DB_PASSWORD` | `Backend.Database.Password` | empty (secret) |
 | `DB_NAME` | `Backend.Database.Name` | `qa_automation` |
 | `DATABASE_URL` | `Backend.Database.ConnectionString` | unset (secret-bearing) |
-| `AI_PROVIDER` | `Backend.AI.Provider` | `ai-manager` |
+| `AI_PROVIDER` | `Backend.AI.Provider` | `ai-manager` (`ChainProvider` + `ProfileStore` in `cmd/server`) |
 | `AI_TIMEOUT_SECONDS` | `Backend.AI.TimeoutSeconds` | `180` |
-| `AI_MANAGER_URL` | `Backend.AI.ManagerURL` | `http://10.8.0.4:8099` |
-| `AI_MANAGER_LOGIN_ID` | `Backend.AI.ManagerLoginID` | empty (secret) |
-| `AI_MANAGER_SECRET_KEY` | `Backend.AI.ManagerSecretKey` | empty (secret) |
-| `AI_MANAGER_PROVIDER` | `Backend.AI.ManagerProvider` | `claude-ardi` |
-| `AI_MANAGER_NO_FALLBACK` | `Backend.AI.ManagerNoFallback` | `true` |
-| `AI_MANAGER_MODEL` | `Backend.AI.ManagerModel` | empty |
-| `AI_TRANSLATION_MODEL` | `Backend.AI.TranslationModel` | `claude-haiku-5-5`; set but empty disables knowledge translation |
+| `AI_MANAGER_URL` | `Backend.AI.ManagerURL` | `http://10.8.0.4:8099` (boot fallback when `ai_profiles` is empty) |
+| `AI_MANAGER_LOGIN_ID` | `Backend.AI.ManagerLoginID` | empty (secret; boot fallback) |
+| `AI_MANAGER_SECRET_KEY` | `Backend.AI.ManagerSecretKey` | empty (secret; boot fallback) |
+| `AI_MANAGER_PROVIDER` | `Backend.AI.ManagerProvider` | `claude-ardi` (boot fallback) |
+| `AI_MANAGER_NO_FALLBACK` | `Backend.AI.ManagerNoFallback` | `true` (`ChainProvider` always sends `no_fallback=true` per step) |
+| `AI_MANAGER_MODEL` | `Backend.AI.ManagerModel` | empty (boot fallback) |
+| `AI_PROFILES_SEED_FILE` | not in `Config` | empty; optional JSON file to idempotently seed `ai_profiles` on boot when empty (see `ai-profiles.example.json`) |
+| `AI_ALLOW_PRIVATE_URLS` | not in `Config` | `true` (when empty or `true`, permits WireGuard/RFC1918/loopback gateway URLs in `ProfileStore`) |
+| `AI_TRANSLATION_MODEL` | `Backend.AI.TranslationModel` | `standard` (`standard`/`profile` or `heavy` follows the active AI Profile's tier pair across all fallback steps; explicit model name pins step 0; set but empty disables knowledge translation) |
 | `TRANSLATE_CONCURRENCY` | `Backend.AI.TranslateConcurrency` | `1` (clamped to 1..2) |
 | `PLAYWRIGHT_EXECUTOR_URL` | `Backend.Executor.URL` | empty (`case_run` jobs fail). Prod: `http://10.8.0.9:8141` |
 | `PLAYWRIGHT_EXECUTOR_TOKEN` | `Backend.Executor.Token` | empty (secret) |

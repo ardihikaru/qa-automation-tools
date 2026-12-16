@@ -118,20 +118,33 @@ for details.
  │                                 └───────────────────────┘  │                              │
  │  systemd --user                 ┌───────────────────────┐  │                              │
  │                                 │ ai-claude-cli :8106   │◀─┼───────────────┐              │
- │                                 │ ("claude-ardi")       │  │               │              │
+ │                                 │ (upstream worker)     │  │               │              │
  │                                 └───────────────────────┘  │               │              │
  └────────────────────────────────────────────────────────────┼───────────────┼──────────────┘
                                                               │ WireGuard     │
  ┌──────────────── db-host 10.8.0.4 ──────────────────────▼───────────────┼──────┐
  │  MySQL 8 :5306 (schema qa_automation)   ai-manager :8099 POST /v1/chat ─────┘      │
- │                                         provider=claude-ardi, no_fallback=true     │
+ │   • ai_profiles (sealed credentials)    single-gate ChainProvider (no_fallback=true │
+ │   • ai_call_log, ai_conversations       per step; ordered tier-pair fallback chain) │
  └────────────────────────────────────────────────────────────────────────────────────┘
 
   this-qa-automation-system-playwright ──▶ ai-backend + dashboard (self-tests)
 ```
 
-- **ai-backend** is the Go API. It stores flows, issues, skills, learning data, cost data and jobs in MySQL 8.
-  Every LLM call goes through `internal/services/ai` (`ai.Service` → ai-manager → **claude-ardi**, with `no_fallback`).
+### AI Request Data Flow (Single-Gate "1 pintu")
+
+```mermaid
+flowchart LR
+  Callers["Callers (caseauto, knowledge, learnloop, skills, verifyai)"] --> Gate["ai.Service (AI switch gate + timeout)"]
+  Gate --> Chain["ChainProvider (live default from ProfileStore / ai_profiles)"]
+  Chain --> Step["Ordered tier-pair chain (heavy / standard, no_fallback=true per step)"]
+  Step --> GW["ai-manager (/v1/chat, /v1/providers, /admin/usage)"]
+  Gate --> Ledger["SQLRecorder -> ai_call_log"]
+  Gate --> Conv["ConversationStore -> ai_conversations"]
+```
+
+- **ai-backend** is the Go API. It stores flows, issues, skills, learning data, cost data, AI profiles, and jobs in MySQL 8.
+  Every LLM call goes through `internal/services/ai` (`ai.Service` → `ChainProvider` → active default AI Profile → `ai-manager`, sending `no_fallback=true` on every step). Switching the default profile in `/settings?tab=integrations` takes effect immediately without a restart.
   Case automation jobs (`case_run`, `case_create`) are enqueued by the case endpoints; `case_run` is dispatched to playwright-executor (`internal/api/jobs_executor.go`).
 - **playwright-executor** is the only place Playwright runs. It is a small Node/TS service on app-host, run as a
   systemd user unit with Node from mise, and capped by its cgroup at 2.5 GiB RAM and 60 % of all CPUs.
@@ -140,7 +153,7 @@ for details.
 - **dashboard** is the React + Vite UI. Every route except `/login` is gated by a cookie-session login.
 - The old `playwright-qa`, `playwright-docs` prototypes and the dashboard-driven `qa_run` / `docs_generate` jobs were removed (legacy cleanup). Git history keeps them.
 - **this-qa-automation-system-playwright** is the E2E self-verification suite for the backend API and the dashboard.
-- **LLM policy:** ai-manager pinned to `claude-ardi` (the Claude CLI REST on app-host) is the only supported path.
+- **LLM policy:** all server LLM traffic routes through `ai.Service` → `ChainProvider` → `ai-manager`, driven by DB-managed AI Profiles (`ai_profiles`, sealed under `QATOOL_CONFIG_KEY`) with `no_fallback=true` per step so the backend controls fallback order and error reporting.
   The MiniMax provider code is **dormant**: it is never selected by default and must not be switched on without the owner's explicit approval.
 
 ## Subdirectories & System Boundaries
@@ -150,7 +163,7 @@ for details.
   - [internal/auth](./ai-backend/internal/auth/README.md): bcrypt passwords, MySQL `sessions`, `Require` middleware.
   - [internal/config](./ai-backend/internal/config/README.md): `LoadConfig` (env > `.env` > `config.yaml`) and the `GetDatabaseURL` MySQL DSN.
   - [internal/db](./ai-backend/internal/db/README.md): MySQL 8 connection pool and idempotent `RunMigrations`.
-  - [internal/services/ai](./ai-backend/internal/services/ai/README.md): `ChatProvider`. `aiManagerProvider` (claude-ardi) is the only supported provider; `minimaxProvider` is dormant.
+  - [internal/services/ai](./ai-backend/internal/services/ai/README.md): `ChatProvider` / `GatewayReader`. `ChainProvider` (backed by `ProfileStore` / `ai_profiles`) is the single-gate provider; `aiManagerProvider` is legacy env-only; `minimaxProvider` is dormant.
   - `internal/services/executor`: playwright-executor client (`Submit`, `Get`, `Wait`, `Health`).
   - [internal/services/skills](./ai-backend/internal/services/skills/README.md): skill registry (`skills`, `skill_logs`) and built-in skills.
   - [internal/services/learning](./ai-backend/internal/services/learning/README.md): legacy learning cache and navigation edges of the removed crawler (no longer read by the dashboard).
@@ -169,7 +182,7 @@ for details.
 - **Auth depends on the DB.** `ai-backend/cmd/server/main.go` wires cookie-session auth (`router.SetAuth`) only when `db.NewConnection` succeeds.
   If `/health` reports `"database":"disconnected"`, the API is open.
 - **Migrations are explicit.** The server never migrates. Run `go run ./cmd/databasemigration`. It is idempotent: `CREATE TABLE IF NOT EXISTS`, append-only.
-- **One LLM path: ai-manager → claude-ardi.** Backend LLM calls go through `ChatProvider`, which is pinned to `AI_MANAGER_PROVIDER=claude-ardi` with `AI_MANAGER_NO_FALLBACK=true`.
+- **Single-gate LLM path: `ai.Service` → `ChainProvider` → `ai-manager`.** Every backend LLM call resolves the active default AI Profile live from `ai_profiles` (falling back to `AI_MANAGER_*` env only when no DB profiles exist) and executes its ordered tier-pair chain with `no_fallback=true` on every gateway request.
   `AI_PROVIDER=minimax` still exists in code but is dormant and needs explicit owner approval. playwright-executor makes no LLM calls.
 - **Playwright runs only in playwright-executor.** It is bound to the WireGuard IP, runs one browser at a time, and its systemd cgroup caps it at `MemoryMax=2560M` and `CPUQuota = nproc × 60 %`.
   It only runs specs from the configured repo pool against allow-listed hosts. When `PLAYWRIGHT_EXECUTOR_URL` is empty, `case_run` jobs fail with "playwright-executor is not configured".
@@ -180,7 +193,7 @@ for details.
 ## Global Side Effects
 
 - MySQL 8 database (`qa_automation`): see [ai-backend/internal/db](./ai-backend/internal/db/README.md) for tables.
-- Outbound LLM calls to ai-manager (`POST {AI_MANAGER_URL}/v1/chat`, default `http://10.8.0.4:8099` over WireGuard), always answered by `claude-ardi`. ai-manager bills and logs these calls.
+- Outbound LLM and usage calls to the active AI Profile's `ai-manager` gateway (`POST /v1/chat`, `GET /v1/providers`, `GET /admin/usage*`, default `http://10.8.0.4:8099` over WireGuard). ai-manager bills and logs these calls.
 - playwright-executor runs `npx playwright test` inside the product's repo-pool checkout on app-host for `case_run`.
 - Read-only user import from the taskmgr Neo4j at backend startup, when `TASKMGR_NEO4J_URI` is set.
 - The self-test suite mutates backend data: it creates and deletes learning records.
@@ -210,7 +223,7 @@ for details.
 ### Required Access
 
 - A MySQL 8 database (production uses `qa_automation` on db-host over WireGuard)
-- ai-manager credentials (`AI_MANAGER_LOGIN_ID` / `AI_MANAGER_SECRET_KEY`) and WireGuard access to it. No other LLM credentials are needed: claude-ardi via ai-manager is the only supported path.
+- An `ai-manager` gateway reachable over WireGuard (configured via **AI Profiles** in `/settings?tab=integrations` with `QATOOL_CONFIG_KEY`, or via `AI_MANAGER_*` env as a boot fallback). No direct provider SDK credentials are needed.
 - For real Playwright jobs: a reachable playwright-executor (`PLAYWRIGHT_EXECUTOR_URL` and `_TOKEN`). Without it, `case_run` jobs fail.
 
 ---
@@ -339,7 +352,7 @@ go build -o server ./cmd/server
 curl http://localhost:8080/health
 
 # Expected response shape:
-# {"ai":"ok","ai_provider":"ai-manager","ai_upstream":"claude-ardi","database":"connected","executor":"ok","minimax":"not_configured","status":"ok"}
+# {"ai":"ok","ai_provider":"ai-manager","ai_upstream":"<Active Profile> (<primary provider>)","database":"connected","executor":"ok","minimax":"not_configured","status":"ok"}
 ```
 
 ---
@@ -410,12 +423,13 @@ Loaded by `ai-backend/internal/config/config.go:LoadConfig` and `cmd/server/main
 |----------|-------------|---------|
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | MySQL 8 connection parts | `DB_NAME=qa_automation` |
 | `DATABASE_URL` | Full MySQL DSN (overrides `DB_*`) | — |
-| `AI_PROVIDER` | `ai-manager` (only supported value; `minimax` is dormant) | `ai-manager` |
-| `AI_MANAGER_URL` | ai-manager base URL | `http://10.8.0.4:8099` |
-| `AI_MANAGER_LOGIN_ID`, `AI_MANAGER_SECRET_KEY` | ai-manager HTTP Basic credentials | — |
-| `AI_MANAGER_PROVIDER`, `AI_MANAGER_NO_FALLBACK`, `AI_MANAGER_MODEL` | Upstream pinned inside ai-manager (Claude CLI REST on app-host `10.8.0.9:8106`) | `claude-ardi`, `true`, empty (`claude-opus-5`) |
+| `AI_PROVIDER` | `ai-manager` (single-gate `ChainProvider`; `minimax` is dormant) | `ai-manager` |
+| `AI_MANAGER_URL` | Legacy boot-fallback ai-manager base URL (used only when `ai_profiles` is empty) | `http://10.8.0.4:8099` |
+| `AI_MANAGER_LOGIN_ID`, `AI_MANAGER_SECRET_KEY` | Legacy boot-fallback ai-manager HTTP Basic credentials | — |
+| `AI_MANAGER_PROVIDER`, `AI_MANAGER_NO_FALLBACK`, `AI_MANAGER_MODEL` | Legacy boot-fallback upstream/model (active profiles manage provider chains in `ai_profiles` with `no_fallback=true` per step) | `claude-ardi`, `true`, empty |
+| `AI_PROFILES_SEED_FILE`, `AI_ALLOW_PRIVATE_URLS` | Optional JSON file to idempotently seed `ai_profiles` when empty (`ai-profiles.example.json`); allow RFC1918/WireGuard gateway URLs | empty, `true` |
 | `AI_TIMEOUT_SECONDS` | LLM call timeout | `180` |
-| `AI_TRANSLATION_MODEL`, `TRANSLATE_CONCURRENCY` | Model for the EN to ID knowledge translation (sent per call through ai-manager, still pinned to claude-ardi; set but empty disables it) and products translated in parallel | `claude-haiku-5-5`, `1` |
+| `AI_TRANSLATION_MODEL`, `TRANSLATE_CONCURRENCY` | Knowledge translation EN→ID tier/model (`standard` or `heavy` follows the active profile's tier pair across all fallback steps; explicit model name pins step 0; empty disables translation) and products translated in parallel | `standard`, `1` |
 | `MINIMAX_API_KEY`, `AI_MODEL`, `AI_BASE_URL`, `AI_CHAT_ENDPOINT` | **Dormant** MiniMax settings (unused) | `MiniMax-M2.5`, `https://api.minimax.io/v1`, `/chat/completions` |
 | `PLAYWRIGHT_EXECUTOR_URL`, `PLAYWRIGHT_EXECUTOR_TOKEN`, `PLAYWRIGHT_EXECUTOR_TIMEOUT_MINUTES` | playwright-executor endpoint, bearer token, max wait per job | empty (case_run fails), —, `30` |
 | `GAOS_API_URL`, `GAOS_API_TOKEN` | GAOS REST API base URL (https, or http to loopback/`10.8.0.0/24` only) and the QA bearer (`gaos_...`, secret); both empty = the GAOS integration is off ([GAOS_INTEGRATION.md](docs/designs/GAOS_INTEGRATION.md); how the two systems work together, both ways: [GAOS_COLLABORATION.md](docs/GAOS_COLLABORATION.md)) | empty, — |

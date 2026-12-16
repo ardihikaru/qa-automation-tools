@@ -2,6 +2,7 @@
 
 *   **Author:** ardihikaru (drafted by Claude)
 *   **Status:** Rev 2, **implemented**. Approved plan; one zero-context implementation-readiness review round, resolved in section 12. Not deployed; the migration has run only on scratch databases.
+*   **Amended 2026-12-16 (PR #159 & #161):** AI gateway connections and ordered tier-pair fallback chains moved to **AI Profiles** (`ai_profiles` table, sealed under `QATOOL_CONFIG_KEY` with scope `ai_profile`, managed live via `/api/settings/ai-profiles` and `AiProfilesSection.tsx` with **no restart required** when switching defaults). The `AI_MANAGER_*` registry keys remain in `config_values` as legacy boot fallbacks used only when `ai_profiles` is empty; `POST /api/config/test/ai` probes the active AI Profile when no candidate `AI_MANAGER_URL` override is submitted; `AI_TRANSLATION_MODEL` defaults to `"standard"` (active profile's standard tier).
 *   **Depends on:** [IMPERSONATION_AND_SERVICE_ACCOUNT.md](IMPERSONATION_AND_SERVICE_ACCOUNT.md) (real user vs impersonated session), [CASE_AUTOMATION.md](CASE_AUTOMATION.md) (`case_run`, orphan resume), [PLAYWRIGHT_EXECUTOR.md](PLAYWRIGHT_EXECUTOR.md) (the executor's `env_file`), [MONOREPO_AND_GIT_HOSTS.md](MONOREPO_AND_GIT_HOSTS.md) (`QA_GIT_HOSTS`, `QA_GIT_TOKEN__<SLUG>`), [AI_CONVERSATIONS.md](AI_CONVERSATIONS.md) (the audit table pattern, the typed-confirm dialog).
 
 ## 1. Problem

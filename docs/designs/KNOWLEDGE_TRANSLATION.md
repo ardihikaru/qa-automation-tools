@@ -1,6 +1,7 @@
 # Knowledge translation (EN / ID) and draft write-back to the automation repo
 
 Status: Draft. Author: ardihikaru (drafted by Claude). Components: ai-backend, dashboard. Date: 2026-11-27.
+Amended 2026-12-16 (PR #161): `ChatOpts` gained `Tier string` (`heavy`/`standard`), and `AI_TRANSLATION_MODEL` now defaults to `"standard"` (selecting the active AI Profile's `standard_model` across every step of its fallback chain, so translation works on non-Claude profiles such as `antigravity`). Explicit model names remain supported for step 0 pinning, and an empty value still disables translation.
 Depends on [PRODUCT_KNOWLEDGE_SYNC.md](PRODUCT_KNOWLEDGE_SYNC.md), [CASE_AUTOMATION.md](CASE_AUTOMATION.md), [AI_CONVERSATIONS.md](AI_CONVERSATIONS.md). Code references use function names; lines are as of `main` at `4895fc0`.
 
 ## Overview

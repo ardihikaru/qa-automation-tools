@@ -3,17 +3,16 @@
 ## Overview
 
 Package `ai` is ai-backend's single LLM facade. `Service` sends every chat call
-through a `ChatProvider`. The production ai-manager gateway, reached directly
-over WireGuard and pinned to upstream **`claude-ardi`** with `no_fallback`, is
-the **only supported provider**. The MiniMax provider (`AI_PROVIDER=minimax`)
-is **dormant**: it stays in the code, but enabling it requires the owner's
-explicit approval. Callers include `internal/api/jobs_executor.go`
-`summarizeDocsRun`, which turns playwright-executor recordings into Markdown.
-The package also has QA-specific helpers
-(issue classification, fix suggestions, skill generation) and a placeholder
-embedding generator. It is constructed from
-[config](../../config/README.md) `AIConfig` by `cmd/server`, `cmd/verifyai`,
-and `internal/api/router.go`, and is used by `internal/services/skills`.
+through a `ChatProvider`. In production, `cmd/server` and `cmd/verifyai` wire the
+single-gate ("1 pintu") `ChainProvider` backed by `ProfileStore` (`ai_profiles`
+in MySQL, with `AI_MANAGER_*` env as `env-default` boot fallback). Each profile
+targets an `ai-manager` gateway and executes an ordered tier-pair fallback chain
+(`heavy_model` / `standard_model`) with `no_fallback=true` on every step.
+The MiniMax provider (`AI_PROVIDER=minimax`) is **dormant**: it stays in the code,
+but enabling it requires the owner's explicit approval.
+The package also provides `GatewayReader` (`Usage`, `Recent` for `/api/cost/gateway`),
+QA-specific helpers (issue classification, fix suggestions, skill generation),
+and a placeholder embedding generator.
 
 ## Interface
 
@@ -21,7 +20,9 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
   `Chat(ctx, []models.Message, ChatOpts) (ChatResult, error)`, `Health(ctx) string`, `Upstream() string`.
 - `conversation.go` (AI_CONVERSATIONS.md): `ConvRef{Kind job|sync|call|translation, Ref, ProductID, Title}`, `Exchange`, `ConversationStore`; `Service.SetConversationStore`. After the provider returns, `ChatMessages` hands every call (sent messages, reply or error, provider, model) to the store with its own 5 s deadline inside `recover()`; a call without `ChatOpts.Conversation` gets its own `call-<nanos>-<hex>` conversation. The store can never change the call's result. `models.Message.Kind` labels a message for the store and is `json:"-"`: providers never send it (`TestKindIsNotSentToProviders`).
 - `provider.go:ChatOpts` (`Temperature`, `MaxTokens`, `Model`, `Tier`, `Feature`, `Caller`, `Conversation`; zero = provider default). `Tier` (`heavy` or `standard`) selects the model slot across every step of the active `ChainProvider` profile; `Model` overrides step 0 only.
-- `chain_provider.go:ChainProvider` — the single-gate ("1 pintu") `ChatProvider` and `GatewayReader` backed by `ProfileStore`. Resolves the active default profile live (no restart), executes ordered tier-pair fallback steps with `no_fallback=true`, reports all attempted step failures when a chain is exhausted, and implements `Usage`/`Recent` against the active profile's gateway.
+- `profiles.go:ProfileStore` (`List`, `GetWithCredentials`, `Save`, `SetDefault`, `Delete`, `SetBootFallback`, `SeedFromFile`, `StorageEnabled`, `AllowPrivateURLs`), `Profile`, `ProfileInput`, `FallbackStep` (`ModelForTier`, `ShouldFallback`), `ValidateGatewayURL`. Credentials are AES-256-GCM sealed with `configstore.Key` (scope `ai_profile`, AAD = profile ID) and never returned by API list/save responses.
+- `chain_provider.go:ChainProvider` (`NewChainProvider`, `ActiveProfile`, `Chat`, `Health`, `Upstream`, `Usage`, `Recent`) and `ProbeProfile` (read-only `GET /v1/providers` connectivity check).
+- `gateway.go:GatewayReader` (`Usage`, `Recent`), `Service.Gateway()`, `ParseGatewayCalls`. Implemented by both `*ChainProvider` and legacy `*aiManagerProvider`.
   and `provider.go:ChatResult` (`Text`, `Provider`, `Model`, `InputTokens`,
   `OutputTokens`, `CostUSD`).
 - `provider.go:ProviderAIManager` (`"ai-manager"`), `provider.go:ProviderMiniMax` (`"minimax"`).
@@ -41,7 +42,9 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
 - `aiService.go:EmbeddingRequest` / `aiService.go:EmbeddingResponse` types.
 
 ## Invariants
-- **Pinned upstream.** In production `Provider` is `claude-ardi`, the Claude CLI REST on app-host `10.8.0.9:8106`, reached via ai-manager, and `NoFallback` is true. `Chat` sends `no_fallback`, and returns an error if the reply has `fallback: true` or comes from any provider other than `Provider`. `Health` returns `upstream_disabled:<provider>` when ai-manager's `/v1/health` lists the pinned provider as not enabled.
+- **Single-gate profile chain (`ChainProvider`).** Every `Chat` call loads the current default profile live from `ProfileStore` (no restart required when switching defaults), resolves `opts.Tier` (or `profile.DefaultTier`) to `step.ModelForTier(tier)` (with `opts.Model` overriding step 0 only), and calls `POST {base_url}/v1/chat` with `no_fallback: true`. On `quota` (HTTP 429 / quota/weekly-limit/rate-limit) or `unavailable` (HTTP 5xx / transport error), if the step's `fallback_on` permits it, `ChainProvider` advances to the next step and sets `ChatResult.Fallback = true` and `RequestedProvider = chain[0].Provider`. If all steps fail, it returns a combined error naming the profile and every attempted step's failure reason, plus partial `ChatResult` attribution for `ai_call_log`.
+- **Profile security guards (`ProfileStore`).** Changing `base_url` or `auth_type` on an existing profile requires entering fresh credentials (`ErrSecretRequiredOnURL`) to prevent secret exfiltration; the active default profile cannot be deleted (`ErrCannotDeleteDefault`); HTTP clients block redirects and validate resolved IPs at dial time against link-local/metadata/unspecified ranges (and private/loopback unless `allowPrivate` is true).
+- **Legacy pinned upstream (`aiManagerProvider`).** Used by `NewFromConfig` (tests/standalone). Sends `no_fallback` and rejects replies with `fallback: true` or a mismatched provider.
 - `ClassifyIssue` never fails because of the AI: a chat error falls through to the keyword heuristic.
 
 - `aiService.go:NewFromConfig` uses MiniMax only when `Provider == "minimax"`.
@@ -89,8 +92,8 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
 
 ## Side Effects
 
-- `aimanager.go:aiManagerProvider.Chat` / `Health` make outbound HTTP calls to
-  the ai-manager gateway (`/v1/chat`, `/v1/health`).
+- `chain_provider.go:ChainProvider` makes outbound HTTP calls to the active AI Profile's `ai-manager` gateway (`/v1/chat`, `/v1/providers`, `/admin/usage`, `/admin/usage/recent`) and reads `ai_profiles` from MySQL via `ProfileStore`.
+- `aimanager.go:aiManagerProvider.Chat` / `Health` make outbound HTTP calls to the legacy configured `ai-manager` gateway (`/v1/chat`, `/v1/health`).
 - `minimax.go:minimaxProvider.Chat` makes outbound HTTPS calls to the MiniMax API.
 - `aiService.go:Service.ClassifyIssue`, `GenerateSuggestion`, and
   `GenerateSkill` each trigger one chat call through the active provider.
@@ -101,10 +104,7 @@ and `internal/api/router.go`, and is used by `internal/services/skills`.
 ## Verification
 
 - Run: `cd ai-backend && go test -mod=mod ./internal/services/ai/...`
-  (`aimanager_test.go` covers ai-manager success, error statuses, empty text,
-  timeout, not-configured, health caching, `Service` usage recording, claude-ardi
-  pinning / fallback rejection / upstream-disabled health, and the `ClassifyIssue`
-  heuristic fallback)
+  (`chain_provider_test.go` covers tier-pair fallback, multi-step exhausted error reporting, `ChatOpts.Tier` override, `GatewayReader` `Usage`/`Recent`, and `ProfileStore` secret-exfiltration/default-delete guards; `aimanager_test.go` covers legacy `aiManagerProvider`, `Service` usage recording, and the `ClassifyIssue` heuristic fallback; `gate_test.go` covers the AI on/off switch)
 
 ## Cost ledger
 Every `ChatMessages` call (success or failure) is reported to the installed `CallRecorder`

@@ -7,9 +7,8 @@ It builds to a single binary from `cmd/server` (module `github.com/qa-automation
 
 `cmd/server/main.go:main` wires the pieces together in this order:
 
-1. `config.LoadConfig()` loads configuration from env, `.env` and `config.yaml`.
-2. `ai.NewFromConfig(cfg.Backend.AI)` builds the LLM client. It goes through the `ChatProvider` abstraction.
-   The only supported path is ai-manager (`POST {AI_MANAGER_URL}/v1/chat`), pinned to `claude-ardi`. The MiniMax code (`AI_PROVIDER=minimax`) is dormant.
+1. `config.LoadConfig()` loads configuration from env, `.env` and `config.yaml`, then `configstore.Boot` applies any sealed DB overrides before reloading config.
+2. `ai.NewProfileStore` (backed by MySQL `ai_profiles` + `QATOOL_CONFIG_KEY`, with `AI_MANAGER_*` env as `env-default` boot fallback and optional `AI_PROFILES_SEED_FILE`) and `ai.NewChainProvider` build the single-gate ("1 pintu") LLM client wrapped by `*ai.Service`. Every gateway call sends `no_fallback=true` per step along the active profile's tier-pair fallback chain. The MiniMax code (`AI_PROVIDER=minimax`) is dormant.
    Case automation `case_run` jobs are dispatched to playwright-executor (`internal/api/jobs_executor.go`).
 3. `db.NewConnection(cfg)` connects to MySQL 8. Connection failure is non-fatal: the server keeps running without a DB.
 4. When the DB connects, the DB-backed services start (`learning.NewService`, `skills.NewService` + `EnsureBuiltinSkills`).
@@ -28,7 +27,7 @@ It builds to a single binary from `cmd/server` (module `github.com/qa-automation
 | `internal/auth/` | bcrypt passwords, MySQL-backed session tokens, `Require` middleware | [README](./internal/auth/README.md) |
 | `internal/config/` | `Config` loading (env > `.env` > `config.yaml`), `GetDatabaseURL` MySQL DSN | [README](./internal/config/README.md) |
 | `internal/db/` | MySQL 8 connection (`connection.go`) and idempotent migrations (`migrations.go`) | [README](./internal/db/README.md) |
-| `internal/services/ai/` | `ChatProvider` interface; `aiManagerProvider` (claude-ardi, the only supported one) and `minimaxProvider` (dormant); issue classification | [README](./internal/services/ai/README.md) |
+| `internal/services/ai/` | `ChatProvider` / `GatewayReader` interfaces; single-gate `ChainProvider` + `ProfileStore` (`ai_profiles`), legacy `aiManagerProvider`, dormant `minimaxProvider`; issue classification | [README](./internal/services/ai/README.md) |
 | `internal/services/executor/` | playwright-executor HTTP client (`Submit`, `Get`, `Wait`, `Health`) | [playwright-executor](../playwright-executor/README.md) |
 | `internal/services/skills/` | Skill registry and built-in skills | [README](./internal/services/skills/README.md) |
 | `internal/services/gaossync/` | GAOS integration: pushes a flagged product's test cases to the GAOS kanban REST API (create-only, idempotent) after each knowledge sync, on flag-on and on demand; the Inbox client asks for approvals and relays an answer given on the run history (HISTORY_ANSWER.md) | [README](./internal/services/gaossync/README.md) |
@@ -47,8 +46,9 @@ It builds to a single binary from `cmd/server` (module `github.com/qa-automation
 
 The authoritative list, with methods, is in [internal/api/README.md](./internal/api/README.md). Summary:
 
-- `/health` is always public. It returns `status`, `commit` and `built_at` (the build identity, see `internal/buildinfo`), `database`, `ai_provider`, `ai_upstream` (`claude-ardi`), `ai`, `executor`, and also `minimax` for backward compatibility.
+- `/health` is always public. It returns `status`, `commit` and `built_at` (the build identity, see `internal/buildinfo`), `database`, `ai_provider`, `ai_upstream` (`"<active profile> (<primary provider>)"`), `ai`, `executor`, and also `minimax` for backward compatibility.
 - These auth endpoints exist only when the DB is connected: `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/change-password`.
+- `/api/settings`, `/api/settings/ai`, `/api/settings/timezone`, `/api/settings/ai-profiles` (+ `/{id}`, `/default`, `/test`)
 - `/api/skills`, `/api/skills/logs`, `/api/skills/stats`
 - `/api/cost/{overview,trend,efficiency,by-feature,by-model,by-vendor,recent,filters,gateway}`. `by-vendor` nests `{vendors:[{vendor,...totals,share_pct,models:[{model,label,...,features:[...]}]}]}`; the vendor (`Anthropic` for `claude*`, else `Other`) and label (`claude-haiku-5-5` -> `Haiku 5.5`) are derived from the model id in `internal/api/cost_vendor.go`; `by-model` rows also carry `vendor` and `model_label`. All take the same from/to/feature/provider/model/status filters
 - `/api/learning`, `/api/learning/navigation`
