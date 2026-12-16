@@ -61,6 +61,9 @@ deploy/qa-tool/deploys.*.log
 # Per-instance env files (QATOOL_INSTANCE=<name> -> .env.<name>); only the example is tracked.
 deploy/qa-tool/.env.*
 !deploy/qa-tool/.env.prod.example
+# Optional host-local compose overrides (e.g. extra bind IP for edge migration)
+deploy/qa-tool/docker-compose.local.yml
+deploy/qa-tool/docker-compose.*.local.yml
 
 # Product repo pool (cloned by the backend; only the placeholder is tracked)
 repos/*
