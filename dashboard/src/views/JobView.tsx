@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, Ban, Check, ExternalLink, GitBranch, GitPullRequest, Hourglass, MessageSquareWarning, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Ban, Check, Copy, Download, ExternalLink, GitBranch, GitPullRequest, Hourglass, MessageSquareWarning, X } from 'lucide-react';
 import SubmitButton from '../components/SubmitButton';
 import { useToast } from '../components/Toast';
 import { usePageHeader } from '../components/pageHeader';
@@ -30,6 +30,7 @@ import { answerSourceLabel } from './history/api';
 import JobHistory from './knowledge/JobHistory';
 import { formatElapsed, formatInZone, useSystemTimezone } from '../lib/time';
 import { AI_OFF_HINT, useAiEnabled } from '../lib/ai';
+import { analyzeBlocker, buildBlockedPromptMarkdown } from './blockedAdvice';
 
 const POLL_MS = 2000;
 const AFTER_TERMINAL_MS = 30_000;
@@ -220,6 +221,49 @@ export default function JobView() {
   const prUrl = safeUrl(meta.pr_url ?? meta.draft_pr_url);
   const agent: JobAgent | null = meta.agent && meta.agent.version >= 2 ? meta.agent : null;
   const blocked = useMemo(() => (agent || meta.phase === BLOCKED_STEP ? blockedReason(events) : null), [agent, meta.phase, events]);
+  const blockedCtx = useMemo(
+    () =>
+      blocked === null
+        ? null
+        : {
+            jobId: id,
+            jobUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+            caseCode: meta.case_code ?? hint.code,
+            productId: meta.product_id ?? hint.pid,
+            branch: meta.branch,
+            prUrl: prUrl ?? undefined,
+            blockedReason: blocked,
+            events,
+            agent,
+          },
+    [blocked, id, meta.case_code, hint.code, meta.product_id, hint.pid, meta.branch, prUrl, events, agent],
+  );
+  const blockedAdvice = useMemo(() => (blockedCtx ? analyzeBlocker(blockedCtx) : null), [blockedCtx]);
+  const blockedPrompt = useMemo(() => (blockedCtx ? buildBlockedPromptMarkdown(blockedCtx) : null), [blockedCtx]);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const downloadBlockedPrompt = useCallback(() => {
+    if (!blockedPrompt) return;
+    const blob = new Blob([blockedPrompt.markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = blockedPrompt.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [blockedPrompt]);
+  const copyBlockedPrompt = useCallback(async () => {
+    if (!blockedPrompt) return;
+    try {
+      await navigator.clipboard.writeText(blockedPrompt.markdown);
+      setCopiedPrompt(true);
+      toast.success('AI prompt copied to clipboard');
+      window.setTimeout(() => setCopiedPrompt(false), 2000);
+    } catch {
+      toast.error('Could not copy prompt — use Download AI Prompt (.md) instead');
+    }
+  }, [blockedPrompt, toast]);
   const waiting = useMemo(() => (terminal ? null : waitingFor(events)), [terminal, events]);
 
   if (fatal) {
@@ -332,12 +376,47 @@ export default function JobView() {
       )}
 
       {blocked !== null && (
-        <section role="alert" aria-labelledby="job-blocked" className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3" data-testid="job-blocked">
-          <h2 id="job-blocked" className="inline-flex items-center gap-2 font-semibold text-red-800">
-            <Ban className="h-4 w-4" aria-hidden="true" /> Blocked
-          </h2>
-          <p className="mt-1 text-sm text-red-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{blocked || 'A role answered BLOCKED (no reason recorded).'}</p>
-          <p className="mt-1 text-xs text-red-800">A role cannot go on without a person: fix the cause (case, manifest, page objects or prompts), then start a new job.</p>
+        <section role="alert" aria-labelledby="job-blocked" className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3 space-y-2.5" data-testid="job-blocked">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="job-blocked" className="inline-flex items-center gap-2 font-semibold text-red-800">
+              <Ban className="h-4 w-4" aria-hidden="true" /> Blocked
+            </h2>
+            {blockedPrompt && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={downloadBlockedPrompt}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-900 hover:bg-red-100 transition-colors"
+                  data-testid="download-blocked-prompt"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" /> Download AI Prompt (.md)
+                </button>
+                <button
+                  type="button"
+                  onClick={copyBlockedPrompt}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-900 hover:bg-red-100 transition-colors"
+                  data-testid="copy-blocked-prompt"
+                >
+                  {copiedPrompt ? <Check className="h-3.5 w-3.5 text-green-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                  {copiedPrompt ? 'Copied' : 'Copy Prompt'}
+                </button>
+              </div>
+            )}
+          </div>
+          <p className="text-sm text-red-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{blocked || 'A role answered BLOCKED (no reason recorded).'}</p>
+          {blockedAdvice && (
+            <div className="rounded-md border border-red-200 bg-white/80 px-3 py-2.5 text-xs text-red-950 space-y-1.5" data-testid="job-blocked-recommendations">
+              <p className="font-semibold text-red-900">Recommended next steps — {blockedAdvice.headline}</p>
+              <ul className="list-disc pl-4 space-y-1">
+                {blockedAdvice.recommendations.map((rec) => (
+                  <li key={rec.title} className="leading-relaxed">
+                    <span className="font-medium text-red-900">{rec.title}:</span> {rec.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="text-xs text-red-800">A role cannot go on without a person: fix the cause (case, manifest, page objects or prompts), then start a new job.</p>
         </section>
       )}
 
