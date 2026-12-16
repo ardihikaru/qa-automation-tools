@@ -95,6 +95,28 @@ func (r *Router) handleWorkers(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if len(parts) == 2 && parts[1] == "smoke-test" && req.Method == http.MethodPost {
+		if !canManageWorkers(req) {
+			writeJSONError(w, http.StatusForbidden, "Admin or DevOps role required")
+			return
+		}
+		if r.workerPool == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "worker pool unavailable")
+			return
+		}
+		name, res, err := r.workerPool.SmokeTestWorker(req.Context(), id)
+		if errors.Is(err, executor.ErrWorkerNotFound) {
+			writeJSONError(w, http.StatusNotFound, "worker not found")
+			return
+		}
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"worker_id": id, "worker_name": name, "result": res})
+		return
+	}
+
 	if len(parts) != 1 {
 		writeJSONError(w, http.StatusNotFound, "not found")
 		return

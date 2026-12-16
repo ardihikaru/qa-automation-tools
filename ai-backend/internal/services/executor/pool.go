@@ -458,6 +458,25 @@ func (p *Pool) TestWorker(ctx context.Context, id string) (*WorkerStatus, error)
 	return nil, ErrWorkerNotFound
 }
 
+// SmokeTestWorker runs a real randomized headless Chromium script on a specific worker.
+func (p *Pool) SmokeTestWorker(ctx context.Context, id string) (string, *SmokeTestResult, error) {
+	rows, err := p.effectiveRows(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, r := range rows {
+		if r.ID == id {
+			c := p.clientForRow(r)
+			if c == nil {
+				return r.Name, nil, errors.New("worker has missing URL or token")
+			}
+			res, err := c.SmokeTest(ctx)
+			return r.Name, res, err
+		}
+	}
+	return "", nil, ErrWorkerNotFound
+}
+
 // Pick selects the best worker for a job. When requireLocal is true (case_create/case_check),
 // only local workers are eligible. Otherwise picks the least-loaded healthy worker.
 func (p *Pool) Pick(ctx context.Context, requireLocal bool) (*PickedWorker, error) {

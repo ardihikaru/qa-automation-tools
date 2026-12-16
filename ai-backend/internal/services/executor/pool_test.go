@@ -37,6 +37,14 @@ func fakeWorkerServer(t *testing.T, activeCount, queuedCount, maxConc int) *http
 				Active:         active,
 				Queued:         queued,
 			})
+		case "/v1/smoke-test":
+			_ = json.NewEncoder(w).Encode(SmokeTestResult{
+				OK:             true,
+				DurationMs:     420,
+				BrowserVersion: "147.0.0.0",
+				Seed:           "deadbeef (3+4=7)",
+				Steps:          []SmokeTestStep{{Name: "Launch headless Chromium", OK: true, DurationMs: 200}},
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -67,5 +75,13 @@ func TestPoolFallbackStatusesAndPick(t *testing.T) {
 	}
 	if picked.ID != EnvDefaultWorkerID || !picked.IsLocal {
 		t.Fatalf("unexpected picked worker: %+v", picked)
+	}
+
+	name, smoke, err := pool.SmokeTestWorker(context.Background(), EnvDefaultWorkerID)
+	if err != nil {
+		t.Fatalf("SmokeTestWorker: %v", err)
+	}
+	if name != "local-default" || !smoke.OK || len(smoke.Steps) != 1 {
+		t.Fatalf("unexpected smoke result: name=%q %+v", name, smoke)
 	}
 }

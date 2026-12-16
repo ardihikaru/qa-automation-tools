@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { Plus, RefreshCw, Server, Trash2, Edit2, PlayCircle, Clock, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
+import { Plus, RefreshCw, Server, Trash2, Edit2, PlayCircle, Clock, CheckCircle2, AlertTriangle, XCircle, FlaskConical } from 'lucide-react';
 import SubmitButton from '../../components/SubmitButton';
 import { useToast } from '../../components/Toast';
 import { jobHref } from '../knowledge/CaseAutomation';
@@ -13,6 +14,22 @@ export interface QueueJobSummary {
   created_at: string;
   started_at?: string;
   position?: number;
+}
+
+export interface SmokeTestStep {
+  name: string;
+  ok: boolean;
+  duration_ms: number;
+  detail?: string;
+}
+
+export interface SmokeTestResult {
+  ok: boolean;
+  duration_ms: number;
+  browser_version?: string;
+  seed?: string;
+  steps: SmokeTestStep[];
+  error?: string;
 }
 
 export interface WorkerStatus {
@@ -82,6 +99,8 @@ export default function WorkersTab() {
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [smokeRunningId, setSmokeRunningId] = useState<string | null>(null);
+  const [smokeResults, setSmokeResults] = useState<Record<string, SmokeTestResult>>({});
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
@@ -192,6 +211,28 @@ export default function WorkersTab() {
     }
   };
 
+  const runWorkerSmokeTest = async (w: WorkerStatus) => {
+    setSmokeRunningId(w.id);
+    try {
+      const res = await fetch(`/api/workers/${encodeURIComponent(w.id)}/smoke-test`, { method: 'POST', credentials: 'include' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || `Smoke test failed (${res.status})`);
+      const result = data.result as SmokeTestResult;
+      setSmokeResults((cur) => ({ ...cur, [w.id]: result }));
+      if (result.ok) {
+        toast.success(`${w.name}: Playwright test passed in ${(result.duration_ms / 1000).toFixed(1)}s`);
+      } else {
+        toast.error(`${w.name}: Playwright test failed — ${result.error || 'unknown error'}`);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Smoke test failed';
+      setSmokeResults((cur) => ({ ...cur, [w.id]: { ok: false, duration_ms: 0, steps: [], error: msg } }));
+      toast.error(`${w.name}: ${msg}`);
+    } finally {
+      setSmokeRunningId(null);
+    }
+  };
+
   const onlineCount = workers.filter((w) => w.status === 'ok').length;
   const totalActive = workers.reduce((s, w) => s + (w.active_count ?? 0), 0);
   const totalCapacity = workers.filter((w) => w.enabled && w.status === 'ok').reduce((s, w) => s + (w.max_concurrency || 1), 0);
@@ -272,14 +313,25 @@ export default function WorkersTab() {
                   {w.source === 'env' && <span className="badge bg-gray-100 text-gray-600">env-default</span>}
                   {w.ssh_host && <span className="font-mono text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-700">{w.ssh_host}</span>}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={smokeRunningId === w.id || !w.enabled}
+                    onClick={() => void runWorkerSmokeTest(w)}
+                    title="Run a randomized headless Chromium Playwright test script on this worker"
+                    className="btn btn-primary h-7 px-2.5 text-xs gap-1"
+                  >
+                    <FlaskConical className={`w-3.5 h-3.5 ${smokeRunningId === w.id ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                    {smokeRunningId === w.id ? 'Running test…' : 'Run test'}
+                  </button>
                   <button
                     type="button"
                     disabled={testingId === w.id}
                     onClick={() => void testWorker(w)}
+                    title="Ping /health and /v1/queue"
                     className="btn btn-secondary h-7 px-2.5 text-xs"
                   >
-                    {testingId === w.id ? 'Testing…' : 'Test'}
+                    {testingId === w.id ? 'Pinging…' : 'Ping'}
                   </button>
                   {w.source !== 'env' && (
                     <>
@@ -327,6 +379,54 @@ export default function WorkersTab() {
                 )}
 
                 {w.notes && <p className="text-xs text-gray-600">{w.notes}</p>}
+
+                {/* Smoke Test Verification Result */}
+                {smokeResults[w.id] && (() => {
+                  const sr = smokeResults[w.id];
+                  return (
+                    <div
+                      className={`rounded-lg border px-3 py-2.5 text-xs space-y-1.5 ${
+                        sr.ok ? 'border-green-200 bg-green-50/70 text-green-900' : 'border-red-200 bg-red-50/70 text-red-900'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 font-medium">
+                          <span>{sr.ok ? 'Playwright test passed' : 'Playwright test failed'}</span>
+                          <span className="tabular-nums opacity-80">{(sr.duration_ms / 1000).toFixed(2)}s</span>
+                          {sr.browser_version && <span className="font-mono opacity-80">Chromium {sr.browser_version}</span>}
+                          {sr.seed && <span className="font-mono opacity-75">seed: {sr.seed}</span>}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSmokeResults((cur) => {
+                              const next = { ...cur };
+                              delete next[w.id];
+                              return next;
+                            })
+                          }
+                          className="text-xs opacity-60 hover:opacity-100"
+                          aria-label="Dismiss test result"
+                        >
+                          ×
+                        </button>
+                      </div>
+                      {sr.steps.length > 0 && (
+                        <ul className="space-y-0.5">
+                          {sr.steps.map((st, idx) => (
+                            <li key={idx} className="flex flex-wrap items-center gap-1.5">
+                              <span>{st.ok ? '✓' : '✗'}</span>
+                              <span className="font-medium">{st.name}</span>
+                              <span className="tabular-nums opacity-75">({st.duration_ms} ms)</span>
+                              {st.detail && <span className="font-mono opacity-80">— {st.detail}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {sr.error && <p className="font-mono break-words text-red-800">{sr.error}</p>}
+                    </div>
+                  );
+                })()}
 
                 {/* Live Active & Queued Jobs */}
                 {(w.active.length > 0 || w.queued.length > 0) && (
@@ -394,17 +494,18 @@ export default function WorkersTab() {
         </div>
       </details>
 
-      {/* Add / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={editId ? 'Edit worker' : 'Add worker'}>
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-gray-900">{editId ? 'Edit Playwright Worker' : 'Add Playwright Worker'}</h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-gray-400 hover:text-gray-600 text-lg leading-none" aria-label="Close">
-                ×
-              </button>
-            </div>
-            <div className="p-5 space-y-3 text-sm max-h-[75vh] overflow-y-auto">
+      {/* Add / Edit Modal (rendered in document.body portal with flex-col so footer button is never clipped) */}
+      {modalOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={editId ? 'Edit worker' : 'Add worker'}>
+            <div className="flex flex-col max-h-[90vh] w-full max-w-lg bg-white rounded-xl shadow-xl overflow-hidden">
+              <div className="shrink-0 px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
+                <h3 className="text-base font-semibold text-gray-900">{editId ? 'Edit Playwright Worker' : 'Add Playwright Worker'}</h3>
+                <button type="button" onClick={() => setModalOpen(false)} className="text-gray-400 hover:text-gray-600 text-lg leading-none" aria-label="Close">
+                  ×
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-3 text-sm">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-gray-700 mb-1">Worker Name *</label>
@@ -499,17 +600,18 @@ export default function WorkersTab() {
                 </p>
               )}
             </div>
-            <div className="px-5 py-3 bg-gray-50 border-t border-gray-200 flex justify-end gap-2">
-              <button type="button" onClick={() => setModalOpen(false)} className="btn btn-secondary h-8 px-3 text-sm">
-                Cancel
-              </button>
-              <SubmitButton loading={saving} loadingLabel="Saving…" onClick={saveWorker} className="btn btn-primary h-8 px-3 text-sm">
-                {editId ? 'Save changes' : 'Add worker'}
-              </SubmitButton>
+              <div className="shrink-0 px-5 py-3 bg-gray-50 border-t border-gray-200 flex justify-end gap-2">
+                <button type="button" onClick={() => setModalOpen(false)} className="btn btn-secondary h-8 px-3 text-sm">
+                  Cancel
+                </button>
+                <SubmitButton loading={saving} loadingLabel="Saving…" onClick={saveWorker} className="btn btn-primary h-8 px-3 text-sm">
+                  {editId ? 'Save changes' : 'Add worker'}
+                </SubmitButton>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
