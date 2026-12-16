@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, Ban, Check, Copy, Download, ExternalLink, GitBranch, GitPullRequest, Hourglass, MessageSquareWarning, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, Ban, Check, Copy, Download, ExternalLink, GitBranch, GitPullRequest, Hourglass, MessageSquareWarning, Send, X } from 'lucide-react';
 import SubmitButton from '../components/SubmitButton';
 import { useToast } from '../components/Toast';
 import { usePageHeader } from '../components/pageHeader';
 import {
   ApiError,
   ApprovalDecision,
+  CaseJobRow,
   JobApproval,
   JobEvent,
   JobEvents,
@@ -18,12 +19,15 @@ import {
   errorText,
   getJob,
   getJobEvents,
+  getProductGaosStatus,
+  listCaseJobHistory,
+  triggerJobGaosFix,
   JobInfo,
   JobAgent,
   isAbort,
   isTerminalJob,
 } from './knowledge/api';
-import { JOB_CHIP_CLASS, jobChipStatus } from './knowledge/CaseAutomation';
+import { JOB_CHIP_CLASS, jobChipStatus, jobHref } from './knowledge/CaseAutomation';
 import JobConversationCard from './conversations/JobConversationCard';
 import { AgentApprovalDetails, AgentCard } from './CaseAgentPanels';
 import { answerSourceLabel } from './history/api';
@@ -77,7 +81,20 @@ const fmtTime = (at?: string) => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour12: false });
 };
 
-const safeUrl = (u?: string) => (u && /^https?:\/\//i.test(u) ? u : null);
+const safeUrl = (u?: string) => (u && (/^https?:\/\//i.test(u) || u.startsWith('/app/ro/')) ? u : null);
+
+/** Extract the latest GAOS read-only link recorded on a gaos_fix timeline event, if any. */
+function gaosFixUrlFromEvents(events: JobEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].step !== 'gaos_fix') continue;
+    const msg = events[i].message ?? '';
+    for (const part of msg.split(/\s+/)) {
+      const cleaned = part.replace(/[.,;)]+$/, '');
+      if (safeUrl(cleaned)) return cleaned;
+    }
+  }
+  return null;
+}
 
 /** Report counts from the structured field, else from "N passed / N failed / N skipped" in the run events. */
 function reportFrom(r: JobReport | null | undefined, events: JobEvent[]): JobReport | null {
@@ -264,6 +281,73 @@ export default function JobView() {
       toast.error('Could not copy prompt — use Download AI Prompt (.md) instead');
     }
   }, [blockedPrompt, toast]);
+
+  // GAOS fix handoff state (for Blocked jobs on GAOS-linked products).
+  const jobPid = meta.product_id ?? hint.pid;
+  const jobCase = meta.case_code ?? hint.code;
+  const [gaosLinked, setGaosLinked] = useState(false);
+  const [gaosMode, setGaosMode] = useState<'inbox' | 'defect'>('inbox');
+  const [gaosBusy, setGaosBusy] = useState(false);
+  const [gaosSentUrl, setGaosSentUrl] = useState<string | null>(null);
+  const eventGaosUrl = useMemo(() => gaosFixUrlFromEvents(events), [events]);
+  const effectiveGaosUrl = gaosSentUrl ?? eventGaosUrl;
+
+  useEffect(() => {
+    if (!jobPid || blocked === null) return;
+    const ac = new AbortController();
+    getProductGaosStatus(jobPid, ac.signal)
+      .then((s) => setGaosLinked(Boolean(s.configured && s.integrated)))
+      .catch(() => setGaosLinked(false));
+    return () => ac.abort();
+  }, [jobPid, blocked]);
+
+  const sendToGaos = useCallback(async () => {
+    if (!id || gaosBusy) return;
+    setGaosBusy(true);
+    try {
+      const res = await triggerJobGaosFix(id, {
+        mode: gaosMode,
+        prompt: blockedPrompt?.markdown,
+        job_url: typeof window !== 'undefined' ? window.location.href : undefined,
+      });
+      const link = safeUrl(res.readonly_url) ?? safeUrl(res.web_url);
+      if (link) setGaosSentUrl(link);
+      setPoll((n) => n + 1);
+      if (res.rejected_reason) {
+        toast.success(`Sent to GAOS (${res.mode}), note: ${res.rejected_reason}`);
+      } else {
+        toast.success(`Triggered ${res.mode === 'defect' ? 'Autofix' : 'Inbox handoff'} in GAOS`);
+      }
+    } catch (e) {
+      toast.error(errorText(e, 'Could not trigger fix in GAOS'));
+    } finally {
+      setGaosBusy(false);
+    }
+  }, [id, gaosBusy, gaosMode, blockedPrompt, toast]);
+
+  // Bidirectional follow-up job links for the same (product_id, case_code, type).
+  const [caseJobs, setCaseJobs] = useState<CaseJobRow[]>([]);
+  useEffect(() => {
+    if (!jobPid || !jobCase) return;
+    const ac = new AbortController();
+    listCaseJobHistory(jobPid, jobCase, 25, ac.signal)
+      .then((r) => setCaseJobs(r.jobs ?? []))
+      .catch(() => undefined);
+    return () => ac.abort();
+  }, [jobPid, jobCase, meta.status]);
+
+  const { newerJob, prevJob } = useMemo(() => {
+    const jobType = meta.job_type ?? meta.type;
+    const sameType = caseJobs.filter((j) => !jobType || !j.type || j.type === jobType);
+    const idx = sameType.findIndex((j) => String(j.id) === String(id));
+    if (idx < 0) return { newerJob: null as CaseJobRow | null, prevJob: null as CaseJobRow | null };
+    return {
+      // listCaseJobHistory returns newest first: idx-1 is the immediately newer follow-up, idx+1 is previous.
+      newerJob: idx > 0 ? sameType[idx - 1] : null,
+      prevJob: idx + 1 < sameType.length ? sameType[idx + 1] : null,
+    };
+  }, [caseJobs, id, meta.job_type, meta.type]);
+
   const waiting = useMemo(() => (terminal ? null : waitingFor(events)), [terminal, events]);
 
   if (fatal) {
@@ -375,33 +459,97 @@ export default function JobView() {
         </p>
       )}
 
+      {(newerJob || prevJob) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-4 py-2 text-xs text-blue-950" data-testid="job-chain-links">
+          {prevJob && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-blue-700 font-medium">FROM previous attempt:</span>
+              <Link to={jobHref(prevJob.id)} state={{ pid: jobPid, code: jobCase }} className="font-mono text-primary-700 hover:underline">
+                {prevJob.id}
+              </Link>
+              <span className={`badge ${JOB_CHIP_CLASS[jobChipStatus(prevJob.status, prevJob.outcome ?? undefined)] ?? 'bg-gray-100 text-gray-700'}`}>
+                {jobChipStatus(prevJob.status, prevJob.outcome ?? undefined)}
+              </span>
+            </span>
+          )}
+          {prevJob && newerJob && <span className="text-blue-300" aria-hidden="true">·</span>}
+          {newerJob && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-blue-800 font-semibold">TO follow-up job triggered:</span>
+              <Link to={jobHref(newerJob.id)} state={{ pid: jobPid, code: jobCase }} className="inline-flex items-center gap-1 font-mono font-medium text-primary-700 hover:underline">
+                {newerJob.id} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+              <span className={`badge ${JOB_CHIP_CLASS[jobChipStatus(newerJob.status, newerJob.outcome ?? undefined)] ?? 'bg-gray-100 text-gray-700'}`}>
+                {jobChipStatus(newerJob.status, newerJob.outcome ?? undefined)}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
+
       {blocked !== null && (
         <section role="alert" aria-labelledby="job-blocked" className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3 space-y-2.5" data-testid="job-blocked">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="job-blocked" className="inline-flex items-center gap-2 font-semibold text-red-800">
               <Ban className="h-4 w-4" aria-hidden="true" /> Blocked
             </h2>
-            {blockedPrompt && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={downloadBlockedPrompt}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-900 hover:bg-red-100 transition-colors"
-                  data-testid="download-blocked-prompt"
+            <div className="flex flex-wrap items-center gap-2">
+              {gaosLinked && (
+                <div className="inline-flex items-center gap-1.5">
+                  <select
+                    aria-label="GAOS handoff mode"
+                    value={gaosMode}
+                    onChange={(e) => setGaosMode(e.target.value as 'inbox' | 'defect')}
+                    className="rounded-md border border-indigo-300 bg-white px-2 py-1 text-xs text-indigo-950"
+                  >
+                    <option value="inbox">GAOS Inbox</option>
+                    <option value="defect">GAOS Autofix (Defect)</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={sendToGaos}
+                    disabled={gaosBusy}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+                    data-testid="trigger-gaos-fix"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    {gaosBusy ? 'Sending…' : 'Trigger Fix in GAOS'}
+                  </button>
+                </div>
+              )}
+              {effectiveGaosUrl && (
+                <a
+                  href={effectiveGaosUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-900 hover:bg-indigo-100"
+                  data-testid="open-in-gaos-readonly"
                 >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" /> Download AI Prompt (.md)
-                </button>
-                <button
-                  type="button"
-                  onClick={copyBlockedPrompt}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-900 hover:bg-red-100 transition-colors"
-                  data-testid="copy-blocked-prompt"
-                >
-                  {copiedPrompt ? <Check className="h-3.5 w-3.5 text-green-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-                  {copiedPrompt ? 'Copied' : 'Copy Prompt'}
-                </button>
-              </div>
-            )}
+                  Open in GAOS (Read-only) <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              )}
+              {blockedPrompt && (
+                <>
+                  <button
+                    type="button"
+                    onClick={downloadBlockedPrompt}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-900 hover:bg-red-100 transition-colors"
+                    data-testid="download-blocked-prompt"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" /> Download AI Prompt (.md)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={copyBlockedPrompt}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-900 hover:bg-red-100 transition-colors"
+                    data-testid="copy-blocked-prompt"
+                  >
+                    {copiedPrompt ? <Check className="h-3.5 w-3.5 text-green-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {copiedPrompt ? 'Copied' : 'Copy Prompt'}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
           <p className="text-sm text-red-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{blocked || 'A role answered BLOCKED (no reason recorded).'}</p>
           {blockedAdvice && (

@@ -193,9 +193,16 @@ type historyBuild struct {
 	// ConversationID is the job's non-archived AI conversation (AI_CONVERSATIONS.md), else null.
 	ConversationID *int64 `json:"conversation_id"`
 	// Approval is the job's latest approval round (HISTORY_ANSWER.md), else null.
-	Approval *buildApproval       `json:"approval"`
-	sums     []runhistory.StepSum // from job_events
-	lastAt   *time.Time           // the job's last event
+	Approval *buildApproval `json:"approval"`
+	// LinkedFrom / LinkedTo name the immediately preceding / following job of the same
+	// (product_id, case_code, type) so /history shows job chains and unlinked runs.
+	LinkedFrom  *string              `json:"linked_from"`
+	LinkedTo    *string              `json:"linked_to"`
+	IsBlocked   bool                 `json:"is_blocked"`
+	GAOSFixSent bool                 `json:"gaos_fix_sent"`
+	GAOSURL     string               `json:"gaos_url,omitempty"`
+	sums        []runhistory.StepSum // from job_events
+	lastAt      *time.Time           // the job's last event
 }
 
 // buildApproval is a build's latest approval round and where its answer came from.
@@ -261,6 +268,34 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 			return
 		}
 		q.add(jobBatch+" = ?", b)
+	}
+	if jid := strings.TrimSpace(v.Get("job")); jid != "" {
+		if !historyJobIDRe.MatchString(jid) {
+			writeJSONError(w, http.StatusBadRequest, "job is not a valid job id")
+			return
+		}
+		q.add("j.id = ?", jid)
+	}
+	const (
+		blockedSQL  = `EXISTS (SELECT 1 FROM job_events e WHERE e.job_id COLLATE utf8mb4_general_ci = j.id COLLATE utf8mb4_general_ci AND e.step = 'blocked' AND e.level = 'error')`
+		gaosSentSQL = `EXISTS (SELECT 1 FROM job_events e WHERE e.job_id COLLATE utf8mb4_general_ci = j.id COLLATE utf8mb4_general_ci AND e.step = 'gaos_fix')`
+		linkedSQL   = `(` + jobCase + ` IS NOT NULL AND ` + jobCase + ` <> '' AND EXISTS (SELECT 1 FROM job_runs j2 WHERE j2.id <> j.id AND j2.type = j.type AND CAST(JSON_EXTRACT(j2.payload, '$.product_id') AS UNSIGNED) = ` + jobPID + ` AND JSON_UNQUOTE(JSON_EXTRACT(j2.payload, '$.case_code')) = ` + jobCase + `))`
+	)
+	switch v.Get("followup") {
+	case "":
+	case "any":
+		q.add("(" + blockedSQL + " OR " + gaosSentSQL + " OR " + linkedSQL + ")")
+	case "blocked":
+		q.add(blockedSQL)
+	case "linked":
+		q.add(linkedSQL)
+	case "unlinked":
+		q.add("NOT " + linkedSQL)
+	case "gaos_sent":
+		q.add(gaosSentSQL)
+	default:
+		writeJSONError(w, http.StatusBadRequest, "followup must be any, blocked, linked, unlinked or gaos_sent")
+		return
 	}
 	ctx := req.Context()
 	where := q.sql()
@@ -508,6 +543,133 @@ func enrichBuilds(ctx context.Context, d *db.DB, items []*historyBuild, byID map
 			b.WaitingMs += runhistory.Clip(to.Sub(from).Milliseconds())
 		}
 		b.MachineMs = msPtr(runhistory.Clip(active - b.WaitingMs))
+	}
+	if err := enrichBuildFollowups(ctx, d, items, byID); err != nil {
+		return err
+	}
+	return nil
+}
+
+var historyJobIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`)
+
+func extractGAOSURLFromEvent(msg string) string {
+	for _, field := range strings.Fields(msg) {
+		if strings.HasPrefix(field, "https://") || strings.HasPrefix(field, "http://") || strings.HasPrefix(field, "/app/ro/") {
+			return strings.TrimRight(field, ".,;)")
+		}
+	}
+	return ""
+}
+
+// enrichBuildFollowups populates IsBlocked, GAOSFixSent, GAOSURL, LinkedFrom and LinkedTo
+// for one page of builds in two batch queries (no N+1).
+func enrichBuildFollowups(ctx context.Context, d *db.DB, items []*historyBuild, byID map[string]*historyBuild) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]interface{}, len(items))
+	for i, b := range items {
+		ids[i] = b.ID
+	}
+	in := inPlaceholders(len(ids))
+
+	// 1. Blocked + GAOS fix events.
+	evRows, err := d.Query(ctx,
+		`SELECT job_id, step, level, message FROM job_events
+		 WHERE job_id IN (`+in+`) AND step IN ('blocked', 'gaos_fix')
+		 ORDER BY seq ASC`, ids...)
+	if err != nil {
+		return err
+	}
+	for evRows.Next() {
+		var id, step, level, msg string
+		if err := evRows.Scan(&id, &step, &level, &msg); err != nil {
+			evRows.Close()
+			return err
+		}
+		b := byID[id]
+		if b == nil {
+			continue
+		}
+		if step == "blocked" && strings.EqualFold(level, "error") {
+			b.IsBlocked = true
+		}
+		if step == "gaos_fix" {
+			b.GAOSFixSent = true
+			if u := extractGAOSURLFromEvent(msg); u != "" {
+				b.GAOSURL = u
+			}
+		}
+	}
+	evRows.Close()
+	if err := evRows.Err(); err != nil {
+		return err
+	}
+
+	// 2. Previous / next job of the same (product_id, case_code, type).
+	type chainKey struct {
+		pid  int
+		code string
+		typ  string
+	}
+	seenKeys := map[chainKey]struct{}{}
+	var keyConds []string
+	var keyArgs []interface{}
+	for _, b := range items {
+		if b.ProductID <= 0 || b.CaseCode == "" {
+			continue
+		}
+		k := chainKey{pid: b.ProductID, code: b.CaseCode, typ: b.Type}
+		if _, ok := seenKeys[k]; ok {
+			continue
+		}
+		seenKeys[k] = struct{}{}
+		keyConds = append(keyConds, `(`+jobPID+` = ? AND `+jobCase+` = ? AND j.type = ?)`)
+		keyArgs = append(keyArgs, b.ProductID, b.CaseCode, b.Type)
+	}
+	if len(keyConds) == 0 {
+		return nil
+	}
+	chRows, err := d.Query(ctx,
+		`SELECT j.id, `+jobPID+`, `+jobCase+`, j.type
+		 FROM job_runs j
+		 WHERE `+strings.Join(keyConds, " OR ")+`
+		 ORDER BY j.created_at ASC, j.id ASC`, keyArgs...)
+	if err != nil {
+		return err
+	}
+	chains := map[chainKey][]string{}
+	for chRows.Next() {
+		var id, code, typ string
+		var pid int
+		if err := chRows.Scan(&id, &pid, &code, &typ); err != nil {
+			chRows.Close()
+			return err
+		}
+		k := chainKey{pid: pid, code: code, typ: typ}
+		chains[k] = append(chains[k], id)
+	}
+	chRows.Close()
+	if err := chRows.Err(); err != nil {
+		return err
+	}
+	for _, b := range items {
+		k := chainKey{pid: b.ProductID, code: b.CaseCode, typ: b.Type}
+		seq := chains[k]
+		for i, id := range seq {
+			if id != b.ID {
+				continue
+			}
+			if i > 0 {
+				prev := seq[i-1]
+				b.LinkedFrom = &prev
+			}
+			if i+1 < len(seq) {
+				next := seq[i+1]
+				b.LinkedTo = &next
+			}
+			break
+		}
 	}
 	return nil
 }

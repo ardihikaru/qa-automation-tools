@@ -38,6 +38,14 @@ export interface Build {
   conversation_id: number | null;
   /** The latest approval round (HISTORY_ANSWER.md), null when the job never asked. */
   approval: BuildApproval | null;
+  /** Immediately preceding job of the same (product_id, case_code, type), else null. */
+  linked_from?: string | null;
+  /** Immediately following job of the same (product_id, case_code, type), else null. */
+  linked_to?: string | null;
+  is_blocked?: boolean;
+  gaos_fix_sent?: boolean;
+  /** Read-only tokenized GAOS URL recorded when sent to GAOS. */
+  gaos_url?: string;
 }
 
 export interface BuildApproval {

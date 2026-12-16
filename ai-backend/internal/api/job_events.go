@@ -111,6 +111,8 @@ func (r *Router) handleJobSub(w http.ResponseWriter, req *http.Request, jobID, s
 		r.handleJobApproval(w, req, jobID)
 	case "conversation":
 		r.handleJobConversation(w, req, jobID) // AI_CONVERSATIONS.md
+	case "gaos-fix":
+		r.handleJobGAOSFix(w, req, jobID)
 	default:
 		writeJSONError(w, http.StatusNotFound, "not found")
 	}

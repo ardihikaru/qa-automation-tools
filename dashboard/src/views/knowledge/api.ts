@@ -1297,3 +1297,28 @@ export const composeStory = (pid: number, body: ComposeRequest, signal?: AbortSi
 /** Creates the story draft (code `L-S…`), its new case drafts and the links; 201 with the story. */
 export const submitComposedStory = (pid: number, body: ComposeSubmitBody) => api<StoryDetail>(`${kb(pid)}/stories/compose/submit`, json('POST', body));
 export const putStoryDetails = (pid: number, code: string, body: StoryDetailsBody) => api<StoryDetail>(`${kb(pid)}/stories/${enc(code)}/details`, json('PUT', body));
+
+export interface JobGaosFixResult {
+  ok: boolean;
+  mode: 'defect' | 'inbox';
+  gaos_product_id: string;
+  target_id: string;
+  readonly_url: string;
+  web_url: string;
+  applied?: number;
+  rejected_reason?: string;
+}
+
+export interface ProductGaosStatus {
+  configured: boolean;
+  integrated: boolean;
+  product_id?: string;
+  state: string;
+  web_url?: string;
+}
+
+export const getProductGaosStatus = (pid: number, signal?: AbortSignal) =>
+  api<ProductGaosStatus>(`/api/products/${pid}/gaos/status`, { signal });
+
+export const triggerJobGaosFix = (jobId: string, body: { mode: 'defect' | 'inbox'; prompt?: string; job_url?: string }) =>
+  api<JobGaosFixResult>(`/api/jobs/${enc(jobId)}/gaos-fix`, json('POST', body));
