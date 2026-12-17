@@ -24,3 +24,6 @@ func (p *Pool) WritePrivate(context.Context, string, string, []byte) (PrivateFil
 
 // DeletePrivate is Linux-only.
 func (p *Pool) DeletePrivate(context.Context, string, string) error { return errPrivateUnsupported }
+
+// LinkPrivateFilesSub is Linux-only; elsewhere a worktree gets no private files.
+func (p *Pool) LinkPrivateFilesSub(string, string, string) (int, error) { return 0, nil }

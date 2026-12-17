@@ -939,6 +939,11 @@ func (p *poolRepo) Prepare(ctx context.Context, job caseauto.Job) (caseauto.Work
 	if _, err := pool.LinkNodeModulesSub(p.repo.RootDir, p.repo.SubDir, wt); err != nil {
 		return caseauto.Workspace{}, err
 	}
+	// The worktree is a fresh checkout: link the clone's git-ignored private files (credentials.json)
+	// so the role guards of the generated spec see the accounts the Admin configured.
+	if _, err := pool.LinkPrivateFilesSub(p.repo.RootDir, p.repo.SubDir, wt); err != nil {
+		return caseauto.Workspace{}, err
+	}
 	return caseauto.Workspace{Dir: wt, Branch: job.Branch, Base: job.DefaultBranch}, nil
 }
 
