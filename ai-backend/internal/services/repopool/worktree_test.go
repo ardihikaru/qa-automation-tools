@@ -692,3 +692,77 @@ func TestCommitDeletedPathTwice(t *testing.T) {
 		t.Fatalf("want nothing to commit, got %v", err)
 	}
 }
+
+// Regression (job qa-auto/tc-audlog-010): a checkpoint whose files equal HEAD, in a worktree that
+// carries the node_modules link, must report "nothing to commit" (not git's "nothing added to
+// commit but untracked files present"); the link must never show as untracked; the job branch must
+// not track origin/main; and a push after someone else pushed to the pull request's branch must
+// fetch that branch and fast-forward onto it instead of being rejected.
+func TestCheckpointSyncsWithPRBranch(t *testing.T) {
+	p, root := automationPool(t)
+	ctx := context.Background()
+	// The clone has node_modules; the worktree gets a symlink to it.
+	if err := os.MkdirAll(filepath.Join(root, "auto", "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.FetchOrigin(ctx, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	branch := AutoJobBranch("TC-AUDLOG-010", time.Unix(1_800_000_000, 0))
+	wt, err := p.AddWorktree(ctx, "auto", branch, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.LinkNodeModules("auto", wt); !ok || err != nil {
+		t.Fatalf("link: %v %v", ok, err)
+	}
+	// The node_modules link is excluded: the worktree is clean.
+	if st := wtGit(t, wt, "status", "--porcelain"); st != "" {
+		t.Fatalf("worktree not clean: %q", st)
+	}
+	// A new job branch has no upstream yet (never origin/main).
+	if out, err := exec.Command("git", "-C", wt, "rev-parse", "--abbrev-ref", "@{u}").CombinedOutput(); err == nil {
+		t.Fatalf("new branch tracks %q", out)
+	}
+	spec := "TC-AUDLOG-010.spec.ts"
+	if err := os.WriteFile(filepath.Join(wt, spec), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(ctx, wt, "checkpoint 1", []string{spec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Push(ctx, wt, branch); err != nil {
+		t.Fatal(err)
+	}
+	// After the push the branch tracks its own branch on origin.
+	if out := wtGit(t, wt, "rev-parse", "--abbrev-ref", "@{u}"); out != "origin/"+branch {
+		t.Fatalf("upstream %q", out)
+	}
+	// Same bytes again: nothing to commit, recognisable by the checkpoint.
+	if err := p.Commit(ctx, wt, "checkpoint 2", []string{spec}); !errors.Is(err, ErrNothingToCommit) {
+		t.Fatalf("want ErrNothingToCommit, got %v", err)
+	}
+	// Someone pushes to the pull request's branch from another clone.
+	other := filepath.Join(filepath.Dir(root), "other")
+	wtGit(t, filepath.Dir(root), "clone", "-b", branch, filepath.Join(filepath.Dir(root), "origin.git"), other)
+	if err := os.WriteFile(filepath.Join(other, "fix.ts"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, other, "add", "fix.ts")
+	wtGit(t, other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "manual fix")
+	wtGit(t, other, "push", "origin", branch)
+	// The job writes another checkpoint and pushes: it must land on top of the manual fix.
+	if err := os.WriteFile(filepath.Join(wt, spec), []byte("b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(ctx, wt, "checkpoint 3", []string{spec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Push(ctx, wt, branch); err != nil {
+		t.Fatalf("push after the PR branch moved: %v", err)
+	}
+	log := wtGit(t, filepath.Join(filepath.Dir(root), "origin.git"), "log", "--format=%s", branch)
+	if !strings.HasPrefix(log, "checkpoint 3\nmanual fix\ncheckpoint 1") {
+		t.Fatalf("origin history %q", log)
+	}
+}

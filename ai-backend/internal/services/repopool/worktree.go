@@ -28,6 +28,10 @@ var (
 	repoPathRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 )
 
+// ErrNothingToCommit is returned by Commit when none of the paths differ from HEAD. Its text holds
+// "nothing to commit", the marker the case automation checkpoint treats as "already committed".
+var ErrNothingToCommit = errors.New("nothing to commit: the files equal HEAD")
+
 // AutoBranch returns the branch name for a case code (lower case).
 func AutoBranch(code string) string { return AutoBranchPrefix + strings.ToLower(code) }
 
@@ -147,7 +151,14 @@ func (p *Pool) addWorktree(ctx context.Context, rootDir, branch, base string, co
 			return "", err
 		}
 	}
-	if _, err := run(ctx, abs, sd, 60*time.Second, "git", "worktree", "add", "-b", branch, wt, start); err != nil {
+	// A new job branch must not track origin/<base>: its upstream is its own branch on origin (set
+	// by the first push), so git never compares it against the default branch ("diverged").
+	add := []string{"worktree", "add"}
+	if !cont {
+		add = append(add, "--no-track")
+	}
+	add = append(add, "-b", branch, wt, start)
+	if _, err := run(ctx, abs, sd, 60*time.Second, "git", add...); err != nil {
 		return "", err
 	}
 	p.FixOwner(filepath.Dir(wt))
@@ -245,8 +256,15 @@ func (p *Pool) LinkNodeModulesSub(rootDir, subDir, wt string) (bool, error) {
 		return false, nil // the project directory is not in this branch
 	}
 	dst := filepath.Join(proj, "node_modules")
+	// The link is a symlink, and a "node_modules/" ignore rule matches directories only: exclude the
+	// link through the clone's info/exclude so it never shows up as an untracked file.
+	pattern := "/node_modules"
+	if subDir != "" {
+		pattern = "/" + strings.Trim(filepath.ToSlash(subDir), "/") + "/node_modules"
+	}
 	if _, err := os.Lstat(dst); err == nil {
-		return false, nil
+		// An existing link (a reused worktree) still gets the exclusion.
+		return false, excludeFromGit(wt, pattern)
 	}
 	rel, err := filepath.Rel(proj, src)
 	if err != nil {
@@ -255,7 +273,47 @@ func (p *Pool) LinkNodeModulesSub(rootDir, subDir, wt string) (bool, error) {
 	if err := os.Symlink(rel, dst); err != nil {
 		return false, err
 	}
-	return true, nil
+	return true, excludeFromGit(wt, pattern)
+}
+
+// excludeFromGit adds pattern (one line, anchored at the worktree root) to the info/exclude file of
+// the worktree's common git directory, once. info/exclude is never committed or pushed.
+func excludeFromGit(wt, pattern string) error {
+	// Locate the common git directory shared by the clone and all its worktrees.
+	_, common, err := gitDirs(wt)
+	if err != nil {
+		return err
+	}
+	// info/exclude may not exist yet in a fresh clone.
+	info := filepath.Join(common, "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(info, "exclude")
+	// Skip the write when the pattern is already listed.
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(l) == pattern {
+			return nil
+		}
+	}
+	// Append the pattern, starting on a new line when the file does not end with one.
+	line := pattern + "\n"
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		line = "\n" + line
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // checkWorktree makes sure wt is a real directory inside the pool, under a ".branches" area.
@@ -396,10 +454,41 @@ func (p *Pool) Commit(ctx context.Context, wt, message string, paths []string) e
 			}
 		}
 	}
+	// Nothing staged (the files equal HEAD): report it plainly instead of git's "nothing added to
+	// commit but untracked files present", which callers would not recognise.
+	if _, err := run(ctx, wt, sd, 20*time.Second, "git", "diff", "--cached", "--quiet"); err == nil {
+		return ErrNothingToCommit
+	}
 	_, err = run(ctx, wt, sd, 30*time.Second, "git",
 		"-c", "core.hooksPath=/dev/null", "-c", "user.name=qa-automation", "-c", "user.email=qa-automation@mfardiansyah.id",
 		"commit", "--no-verify", "-m", message)
 	return err
+}
+
+// syncWithOrigin fetches origin/<branch> (the pull request's branch) and, when it holds commits the
+// worktree does not, rebases the worktree's commits onto it, so the push is a fast-forward. A branch
+// not on origin yet (the first push) or a failed fetch leaves the worktree as it is; a rebase
+// conflict is aborted and returned.
+func syncWithOrigin(ctx context.Context, wt, branch string) error {
+	sd := []string{wt}
+	// Refresh only this branch's remote-tracking ref.
+	if _, err := run(ctx, wt, sd, 90*time.Second, "git", "fetch", "origin",
+		"+refs/heads/"+branch+":refs/remotes/origin/"+branch); err != nil {
+		return nil // not on origin yet, or no read access: the push reports any real problem
+	}
+	remote := "refs/remotes/origin/" + branch
+	// The worktree already contains everything on origin: a plain fast-forward push.
+	if _, err := run(ctx, wt, sd, 10*time.Second, "git", "merge-base", "--is-ancestor", remote, "HEAD"); err == nil {
+		return nil
+	}
+	// Someone pushed to the pull request: replay the job's commits on top of it (hooks off).
+	if _, err := run(ctx, wt, sd, 60*time.Second, "git",
+		"-c", "core.hooksPath=/dev/null", "-c", "user.name=qa-automation", "-c", "user.email=qa-automation@mfardiansyah.id",
+		"rebase", remote); err != nil {
+		_, _ = run(ctx, wt, sd, 30*time.Second, "git", "rebase", "--abort")
+		return fmt.Errorf("origin/%s has commits that conflict with the job's commits: %w", branch, err)
+	}
+	return nil
 }
 
 // Push pushes branch (qa-auto/...) to origin. WRITE-CLASS: the caller must have passed
@@ -423,9 +512,14 @@ func (p *Pool) PushRepo(ctx context.Context, wt, branch, repoURL string) error {
 	if err != nil {
 		return wrapHost(err, host, branch, 0)
 	}
-	switch kind {
-	case originRefused:
+	if kind == originRefused {
 		return ErrNotGitHub
+	}
+	// Bring in what the pull request's branch got on origin since the last push.
+	if err := syncWithOrigin(ctx, wt, branch); err != nil {
+		return err
+	}
+	switch kind {
 	case originGitLab:
 		if err := gitlabTargetMatches(wt, repoURL); err != nil {
 			return wrapHost(err, host, branch, 0)
@@ -446,8 +540,13 @@ func (p *Pool) PushRepo(ctx context.Context, wt, branch, repoURL string) error {
 		}
 		return nil
 	}
-	_, err = run(ctx, wt, []string{wt}, 120*time.Second, "git", "push", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
-	return err
+	if _, err = run(ctx, wt, []string{wt}, 120*time.Second, "git", "push", "origin", "refs/heads/"+branch+":refs/heads/"+branch); err != nil {
+		return err
+	}
+	// Track the pushed branch (best effort): git status then compares with the pull request's
+	// branch, not the default branch.
+	_, _ = run(ctx, wt, []string{wt}, 10*time.Second, "git", "branch", "--set-upstream-to=origin/"+branch, branch)
+	return nil
 }
 
 // pushWrite is runWrite; tests replace it to see the push target without a network.
