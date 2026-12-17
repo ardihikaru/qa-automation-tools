@@ -12,7 +12,7 @@ An automation repo keeps its test accounts in git-ignored files under `test-data
 
 **Goal.** On the product page an Admin lists, opens, creates, edits and deletes the files of `test-data/private/` in the product's automation repo clone in the pool. The next run uses them.
 
-**Non-goals.** Masking or sealing the content (the content is shown in full, by decision of the product owner; see section 5). Editing tracked files. Any other directory. Syncing the files to other clones or worktrees (`case_run` uses only the clone).
+**Non-goals.** Masking or sealing the content (the content is shown in full, by decision of the product owner; see section 5). Editing tracked files. Any other directory. Syncing the files to other clones (`case_run` uses only the clone). Case-automation worktrees are the exception: `Prepare` links each git-ignored private file of the clone into the worktree (`LinkPrivateFilesSub`, relative symlink, never a copy), so a generated spec sees the same accounts.
 
 ## 3. Decisions
 
