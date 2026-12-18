@@ -1089,6 +1089,10 @@ func (v *v2) turn(ctx context.Context, rc *roleConv, step string) (*RoleReply, s
 		if perr != nil {
 			return nil, perr.Error(), nil
 		}
+		// Log every normalisation or salvage the reply resolver applied, so drifting roles show up.
+		for _, n := range rr.Notes {
+			v.ev(ctx, "warn", step, "reply resolved: "+n)
+		}
 		return rr, "", nil
 	}
 }

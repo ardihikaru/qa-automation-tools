@@ -42,7 +42,6 @@ func TestParseRoleReplySlice(t *testing.T) {
 		"blocked with files": fileBlock("src/web/app/a.ts", "x") + jsonBlock("HANDOFF", `{"status":"BLOCKED","blocked_reason":"x","changed":["src/web/app/a.ts"]}`),
 		"not json":           jsonBlock("HANDOFF", `status: READY`),
 		"trailing json":      jsonBlock("HANDOFF", `{"status":"BLOCKED","blocked_reason":"x"} {}`),
-		"stray block":        "```ts\nx\n```\n" + jsonBlock("HANDOFF", `{"status":"BLOCKED","blocked_reason":"x"}`),
 		"file without block": "FILE: src/web/app/a.ts\n" + jsonBlock("HANDOFF", `{"status":"BLOCKED","blocked_reason":"x"}`),
 		"unclosed block":     "FILE: src/web/app/a.ts\n```ts\nx\n",
 		"duplicate file":     fileBlock("src/web/app/a.ts", "x") + fileBlock("src/web/app/a.ts", "y") + jsonBlock("HANDOFF", `{"status":"READY_FOR_REVIEW","app":"a","route":"/","changed":["src/web/app/a.ts"]}`),

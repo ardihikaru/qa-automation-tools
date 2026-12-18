@@ -106,7 +106,6 @@ func TestClassifyReply(t *testing.T) {
 	for _, bad := range []string{
 		"NEED: automation:a.ts\nFILE: src/web/app/a.ts\n```ts\nx\n```\n",
 		"NEED: automation:a.ts\nHANDOFF:\n```json\n{}\n```\n",
-		"NEED: automation:a.ts\n```\nx\n```\n",
 		"NEED: no-repo-path",
 		"GREP: frontend:src",
 	} {

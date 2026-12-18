@@ -127,6 +127,12 @@ Conversation messages are visible to every `canVerify` user regardless of produc
 * `reviewer`: exactly one `REVIEW:` fenced JSON block `{"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"…","line":0,"rule":"…","fix":"…"}],"blocked_reason":"…"}`; no files. `CHANGES_REQUIRED` needs ≥ 1 finding.
 * `spec`: one or more `FILE:` pairs, exactly one of them the case's spec at `PathRe(code)` (unchanged rule, including `Kind`), **or** exactly one `HANDOFF:` block with `{"status":"NEEDS_PAGE_OBJECT","reason":"…"}` or `{"status":"BLOCKED","blocked_reason":"…"}` (e.g. an application defect: the SOP's `test.fail()` path is not automated here; a person decides).
 * A reply that does not parse into exactly one of these shapes is a refused reply.
+* **Reply resolver** (deterministic, before the shapes are checked):
+  * **Normalise**: outside fenced blocks, Markdown variants of a marker line are read as the marker: `### REVIEW:`, `**REVIEW:**`, `` `REVIEW:` ``, `> REVIEW:`, `**FILE:** `<path>``, and a fence opened on the marker line itself (`REVIEW: ```json`). A marker with other prose on its line (`REVIEW: looks fine`) stays prose. Lines inside a fenced block are never markers.
+  * **Ignore**: a fenced block without a marker before it is prose (e.g. code quoted in an explanation), not a refusal.
+  * **Salvage**: when the role's `REVIEW:`/`HANDOFF:` is missing, exactly one unmarked block that decodes strictly into that role's JSON shape with a valid status is taken as it (spec role: only when the reply has no `FILE:` blocks). Two candidates, or none, are never guessed. `FILE:` paths are never salvaged.
+  * Each normalisation or salvage is logged as a `warn` event `reply resolved: …`; a refusal names the unmarked blocks it ignored.
+  * Read requests: `NEED:`/`LIST:`/`GREP:` lines are read inside fences and with a list bullet, bold or inline code around them; a fenced block next to them no longer refuses the reply, a (decorated) `FILE:`/`HANDOFF:`/`REVIEW:` marker still does.
 
 ### 6.2 Write rules
 

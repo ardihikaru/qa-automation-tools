@@ -80,9 +80,9 @@ func (r ReadRequest) String() string {
 }
 
 var (
-	readLineRe    = regexp.MustCompile(`^[ \t]*(NEED|LIST|GREP):[ \t]*(.*?)[ \t]*$`)
-	resultMarkRe  = regexp.MustCompile(`(?m)^[ \t]*(?:FILE|HANDOFF|REVIEW):`)
-	anyFenceRe    = regexp.MustCompile("(?m)^[ \t]*```")
+	// readLineRe matches a request line, tolerating a list bullet and Markdown emphasis or inline
+	// code around it ("- **NEED:** `repo:path`"); group 1 is the op, group 2 the argument.
+	readLineRe    = regexp.MustCompile("^[ \t]*(?:[-*+][ \t]+|[0-9]+[.)][ \t]+)?[*_`]*(NEED|LIST|GREP)[*_`]*:[*_`]*[ \t]*`?(.*?)[ \t]*(?:`|[*][*])?[ \t]*$")
 	readStubDropR = regexp.MustCompile(`(?m)^=== (?:NEED|LIST|GREP) (\S+)`)
 	lineRangeRe   = regexp.MustCompile(`#L([0-9]+)(?:-L?([0-9]+))?$`)
 )
@@ -98,8 +98,10 @@ const (
 )
 
 // ClassifyReply tells a read request reply from a result. A reply holding request lines and
-// any result marker (FILE:, HANDOFF:, REVIEW: or a fenced block) is an error (a refused reply).
-// A malformed request line is an error too. Prose around request lines is ignored.
+// any result marker (FILE:, HANDOFF: or REVIEW:, decorated or not) is an error (a refused
+// reply). Fenced blocks alone do not make a result: request lines written inside a fence are
+// read like any other. A malformed request line is an error too. Prose around request lines is
+// ignored.
 func ClassifyReply(reply string) (ReplyKind, []ReadRequest, error) {
 	var reqs []ReadRequest
 	for _, l := range strings.Split(strings.ReplaceAll(reply, "\r\n", "\n"), "\n") {
@@ -116,8 +118,11 @@ func ClassifyReply(reply string) (ReplyKind, []ReadRequest, error) {
 	if len(reqs) == 0 {
 		return ReplyResult, nil, nil
 	}
-	if resultMarkRe.MatchString(reply) || anyFenceRe.MatchString(reply) {
-		return ReplyRequests, nil, errors.New("a reply is either read requests or a result, not both")
+	// Any result marker next to request lines makes the reply ambiguous.
+	for _, l := range strings.Split(strings.ReplaceAll(reply, "\r\n", "\n"), "\n") {
+		if _, ok := resolveMarker(l); ok {
+			return ReplyRequests, nil, errors.New("a reply is either read requests or a result, not both")
+		}
 	}
 	return ReplyRequests, reqs, nil
 }
