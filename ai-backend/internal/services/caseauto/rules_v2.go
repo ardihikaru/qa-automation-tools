@@ -420,6 +420,8 @@ type RoleReply struct {
 	Handoff     *SliceHandoff   // slice
 	SpecHandoff *SpecHandoff    // spec, when it answers without files
 	Review      *Review         // reviewer
+	// Notes lists every normalisation or salvage the resolver applied, for the event log.
+	Notes []string
 }
 
 // SpecFile returns the case spec of a spec reply ("" path when there is none).
@@ -433,46 +435,111 @@ func (r *RoleReply) SpecFile(code string) GeneratedFile {
 }
 
 var (
+	// markerLineRe matches a bare HANDOFF:/REVIEW: marker line (the canonical form).
 	markerLineRe = regexp.MustCompile(`^[ \t]*(HANDOFF|REVIEW):[ \t]*$`)
-	fileMarkRe   = regexp.MustCompile(`^[ \t]*FILE:[ \t]*(\S+)[ \t]*$`)
-	fenceOpenRe  = regexp.MustCompile("^[ \t]*```[A-Za-z]*[ \t]*$")
+	// fileMarkRe matches a bare "FILE: <path>" marker line (the canonical form).
+	fileMarkRe = regexp.MustCompile(`^[ \t]*FILE:[ \t]*(\S+)[ \t]*$`)
+	// fenceOpenRe matches the opening line of a fenced block, with an optional language tag.
+	fenceOpenRe = regexp.MustCompile("^[ \t]*```[A-Za-z]*[ \t]*$")
+	// fenceCloseRe matches the closing line of a fenced block.
 	fenceCloseRe = regexp.MustCompile("^[ \t]*```[ \t]*$")
+	// decoratedMarkRe matches a marker wrapped in Markdown decoration ("### REVIEW:", "**FILE:** `a.ts`",
+	// "REVIEW: ```json"); group 1 is the marker, group 2 the rest of the line.
+	decoratedMarkRe = regexp.MustCompile("^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*)?[*_`]*(FILE|HANDOFF|REVIEW)[*_`]*:[*_`]*[ \t]*(.*?)[ \t]*$")
+	// inlineFenceRe splits "<rest>```lang" so a marker line may carry its own fence opening.
+	inlineFenceRe = regexp.MustCompile("^(.*?)[ \t]*```([A-Za-z]*)$")
 )
 
+// replyBlock is one "MARKER line + fenced block" pair, or an unmarked (orphan) fenced block.
 type replyBlock struct {
-	marker string // FILE | HANDOFF | REVIEW
+	marker string // FILE | HANDOFF | REVIEW, or "" for an orphan block
 	path   string // FILE only
 	body   string
 }
 
-// splitBlocks reads "MARKER line + fenced block" pairs. Prose outside them is ignored; a fenced
-// block without a marker before it, a marker without a block, or an unclosed block is an error.
-func splitBlocks(reply string) ([]replyBlock, error) {
+// markerLine is the result of resolving one line outside a fenced block into a marker.
+type markerLine struct {
+	marker string // FILE | HANDOFF | REVIEW
+	path   string // FILE only
+	fence  bool   // true when the fence opening sits on the marker line itself
+	loose  bool   // true when the canonical form did not match and normalisation was needed
+}
+
+// resolveMarker reads one line outside a fenced block as a marker. It accepts the canonical
+// form and the usual Markdown variants (heading, bold, inline code, a fence on the same line).
+// A marker line carrying other prose ("REVIEW: looks fine") is not a marker.
+func resolveMarker(l string) (markerLine, bool) {
+	// The canonical FILE: form needs no normalisation.
+	if m := fileMarkRe.FindStringSubmatch(l); m != nil {
+		return markerLine{marker: "FILE", path: m[1]}, true
+	}
+	// The canonical HANDOFF:/REVIEW: form needs no normalisation.
+	if m := markerLineRe.FindStringSubmatch(l); m != nil {
+		return markerLine{marker: m[1]}, true
+	}
+	// Try the decorated forms; anything else is prose.
+	m := decoratedMarkRe.FindStringSubmatch(l)
+	if m == nil {
+		return markerLine{}, false
+	}
+	// Start from the decorated marker and the remainder of its line.
+	out := markerLine{marker: m[1], loose: true}
+	rest := m[2]
+	// Split off a fence opening written on the marker line itself.
+	if f := inlineFenceRe.FindStringSubmatch(rest); f != nil {
+		rest, out.fence = f[1], true
+	}
+	// Drop Markdown emphasis and inline-code wrapping around the remainder.
+	rest = strings.Trim(strings.TrimSpace(rest), "*_`")
+	if out.marker == "FILE" {
+		// A FILE marker needs exactly one path token.
+		if rest == "" || strings.ContainsAny(rest, " \t") {
+			return markerLine{}, false
+		}
+		out.path = rest
+		return out, true
+	}
+	// HANDOFF:/REVIEW: carry nothing else on their line.
+	if rest != "" {
+		return markerLine{}, false
+	}
+	return out, true
+}
+
+// splitBlocks reads "MARKER line + fenced block" pairs. Prose outside them is ignored. A fenced
+// block without a marker before it is returned as an orphan block (marker "") for the caller to
+// ignore or salvage. A marker without a block, or an unclosed block, is an error. notes records
+// every normalisation that was needed, for the caller to log.
+func splitBlocks(reply string) (blocks []replyBlock, notes []string, err error) {
+	// Normalise line endings, then walk the reply line by line.
 	lines := strings.Split(strings.ReplaceAll(reply, "\r\n", "\n"), "\n")
-	var out []replyBlock
 	var pending *replyBlock
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
-		if m := fileMarkRe.FindStringSubmatch(l); m != nil {
+		// A marker line opens a pending block that the next fence must fill.
+		if mk, ok := resolveMarker(l); ok {
 			if pending != nil {
-				return nil, fmt.Errorf("%s has no fenced block", pending.label())
+				return nil, notes, fmt.Errorf("%s has no fenced block", pending.label())
 			}
-			pending = &replyBlock{marker: "FILE", path: m[1]}
-			continue
-		}
-		if m := markerLineRe.FindStringSubmatch(l); m != nil {
-			if pending != nil {
-				return nil, fmt.Errorf("%s has no fenced block", pending.label())
+			pending = &replyBlock{marker: mk.marker, path: mk.path}
+			// Record that a decorated marker had to be normalised.
+			if mk.loose {
+				notes = append(notes, fmt.Sprintf("normalised marker line %q", Clip(strings.TrimSpace(l), 80)))
 			}
-			pending = &replyBlock{marker: m[1]}
+			// When the fence opens on the marker line, the body starts on the next line.
+			if !mk.fence {
+				continue
+			}
+		} else if !fenceOpenRe.MatchString(l) {
+			// Plain prose outside any block.
 			continue
 		}
-		if !fenceOpenRe.MatchString(l) {
-			continue
+		// An unmarked fence becomes an orphan block instead of refusing the whole reply.
+		block := pending
+		if block == nil {
+			block = &replyBlock{}
 		}
-		if pending == nil {
-			return nil, errors.New("a fenced block must follow a FILE:, HANDOFF: or REVIEW: line")
-		}
+		// Collect the body up to the closing fence.
 		var body []string
 		closed := false
 		for i++; i < len(lines); i++ {
@@ -483,38 +550,73 @@ func splitBlocks(reply string) ([]replyBlock, error) {
 			body = append(body, lines[i])
 		}
 		if !closed {
-			return nil, fmt.Errorf("the fenced block of %s is not closed", pending.label())
+			return nil, notes, fmt.Errorf("the fenced block of %s is not closed", block.label())
 		}
-		pending.body = strings.Join(body, "\n")
-		out = append(out, *pending)
+		block.body = strings.Join(body, "\n")
+		blocks = append(blocks, *block)
 		pending = nil
 	}
+	// A trailing marker with no block after it is an error.
 	if pending != nil {
-		return nil, fmt.Errorf("%s has no fenced block", pending.label())
+		return nil, notes, fmt.Errorf("%s has no fenced block", pending.label())
 	}
-	return out, nil
+	return blocks, notes, nil
 }
 
+// label names a block in error messages.
 func (b *replyBlock) label() string {
-	if b.marker == "FILE" {
+	switch b.marker {
+	case "FILE":
 		return "FILE: " + Clip(b.path, 120)
+	case "":
+		return "an unmarked block"
 	}
 	return b.marker + ":"
+}
+
+// salvageJSON returns the single orphan block whose body decodes strictly into a value that ok
+// accepts. It returns "" when there is none or more than one, so an ambiguous reply is never
+// guessed.
+func salvageJSON(orphans []string, ok func(body string) bool) string {
+	found := ""
+	n := 0
+	for _, o := range orphans {
+		if ok(o) {
+			found = o
+			n++
+		}
+	}
+	if n != 1 {
+		return ""
+	}
+	return found
+}
+
+// orphanHint explains a missing marker when the reply held unmarked fenced blocks.
+func orphanHint(orphans []string, marker string) string {
+	if len(orphans) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d fenced block(s) had no %s line before them and were ignored", len(orphans), marker)
 }
 
 // ParseRoleReply parses a result reply of role into exactly one of the §6.1 shapes; anything
 // else is an error (a refused reply). code and kind are the case code and GAOS kind (for the
 // spec role's "exactly one case spec at PathRe(code)" rule).
 func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
-	blocks, err := splitBlocks(reply)
+	// Split the reply into marked blocks and orphan (unmarked) fenced blocks.
+	blocks, notes, err := splitBlocks(reply)
 	if err != nil {
 		return nil, err
 	}
-	r := &RoleReply{Role: role}
-	var handoffs, reviews []string
+	r := &RoleReply{Role: role, Notes: notes}
+	var handoffs, reviews, orphans []string
 	seen := map[string]bool{}
 	for _, b := range blocks {
 		switch b.marker {
+		case "":
+			// Unmarked blocks are prose (code quoted in an explanation) unless salvaged below.
+			orphans = append(orphans, b.body)
 		case "FILE":
 			if seen[b.path] {
 				return nil, fmt.Errorf("FILE: %s appears twice", Clip(b.path, 120))
@@ -532,8 +634,18 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 		if len(reviews) > 0 {
 			return nil, errors.New("the slice role answers with a HANDOFF block, not a REVIEW")
 		}
+		// Salvage a HANDOFF whose marker line was missing: exactly one unmarked block must decode.
+		if len(handoffs) == 0 {
+			if body := salvageJSON(orphans, func(b string) bool {
+				var h SliceHandoff
+				return decodeStrict([]byte(b), &h) == nil && (h.Status == StatusReadyForReview || h.Status == StatusBlocked)
+			}); body != "" {
+				handoffs = append(handoffs, body)
+				r.Notes = append(r.Notes, "salvaged an unmarked block as the HANDOFF")
+			}
+		}
 		if len(handoffs) != 1 {
-			return nil, fmt.Errorf("the reply must contain exactly one HANDOFF: block (found %d)", len(handoffs))
+			return nil, fmt.Errorf("the reply must contain exactly one HANDOFF: block (found %d%s)", len(handoffs), orphanHint(orphans, "HANDOFF:"))
 		}
 		var h SliceHandoff
 		if err := decodeStrict([]byte(handoffs[0]), &h); err != nil {
@@ -575,8 +687,18 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 		if len(r.Files) > 0 || len(handoffs) > 0 {
 			return nil, errors.New("the reviewer answers with exactly one REVIEW: block and no files")
 		}
+		// Salvage a REVIEW whose marker line was missing: exactly one unmarked block must decode.
+		if len(reviews) == 0 {
+			if body := salvageJSON(orphans, func(b string) bool {
+				var rv Review
+				return decodeStrict([]byte(b), &rv) == nil && (rv.Status == StatusApproved || rv.Status == StatusChangesRequired || rv.Status == StatusBlocked)
+			}); body != "" {
+				reviews = append(reviews, body)
+				r.Notes = append(r.Notes, "salvaged an unmarked block as the REVIEW")
+			}
+		}
 		if len(reviews) != 1 {
-			return nil, fmt.Errorf("the reply must contain exactly one REVIEW: block (found %d)", len(reviews))
+			return nil, fmt.Errorf("the reply must contain exactly one REVIEW: block (found %d%s)", len(reviews), orphanHint(orphans, "REVIEW:"))
 		}
 		var rv Review
 		if err := decodeStrict([]byte(reviews[0]), &rv); err != nil {
@@ -599,6 +721,16 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 	case RoleSpec:
 		if len(reviews) > 0 {
 			return nil, errors.New("the spec role does not answer with a REVIEW block")
+		}
+		// Salvage a spec HANDOFF whose marker line was missing, only when no files were sent.
+		if len(handoffs) == 0 && len(r.Files) == 0 {
+			if body := salvageJSON(orphans, func(b string) bool {
+				var h SpecHandoff
+				return decodeStrict([]byte(b), &h) == nil && (h.Status == StatusNeedsPageObject || h.Status == StatusNeedsContract || h.Status == StatusBlocked)
+			}); body != "" {
+				handoffs = append(handoffs, body)
+				r.Notes = append(r.Notes, "salvaged an unmarked block as the HANDOFF")
+			}
 		}
 		switch {
 		case len(handoffs) == 1 && len(r.Files) == 0:
@@ -624,7 +756,7 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 				return nil, fmt.Errorf("exactly one file must be the case's spec tests/%s/%s.spec.ts (found %d)", kindFolder(kind), code, n)
 			}
 		default:
-			return nil, errors.New("the spec role answers with FILE: blocks (one of them the case's spec) or with exactly one HANDOFF: block, not both")
+			return nil, errors.New("the spec role answers with FILE: blocks (one of them the case's spec) or with exactly one HANDOFF: block, not both" + orphanHint(orphans, "FILE: or HANDOFF:"))
 		}
 	default:
 		return nil, fmt.Errorf("unknown role %q", role)
