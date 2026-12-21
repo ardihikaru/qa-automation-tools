@@ -80,7 +80,7 @@ backend:
   ai:
     provider: "ai-manager"            # ai-manager | minimax
     manager_url: "http://10.8.0.4:8099"
-    manager_provider: "claude-v3"     # pinned: Claude CLI REST on app-host (10.8.0.9:8105) via ai-manager
+    manager_provider: "claude-ardi"   # boot-fallback upstream: Claude CLI REST on app-host (10.8.0.9:8106) via ai-manager; claude-lucky follows via AI_MANAGER_FALLBACK_PROVIDERS
     # MiniMax direct (only when provider: minimax; key via MINIMAX_API_KEY)
     api_key: ""
     model: "MiniMax-M2.5"

@@ -211,6 +211,9 @@ type AIConfig struct {
 	ManagerSecretKey string `yaml:"-"`
 	ManagerProvider  string `yaml:"manager_provider,omitempty"`
 	ManagerModel     string `yaml:"manager_model,omitempty"`
+	// ManagerFallbackProviders (AI_MANAGER_FALLBACK_PROVIDERS, comma separated) are appended after
+	// ManagerProvider in the env-default boot chain. Default "claude-lucky".
+	ManagerFallbackProviders string `yaml:"-"`
 	// ManagerNoFallback pins every call to ManagerProvider (no cross-provider fallback).
 	ManagerNoFallback bool `yaml:"-"`
 
@@ -427,6 +430,8 @@ func LoadConfig() *Config {
 				ManagerSecretKey:  getEnvString("AI_MANAGER_SECRET_KEY", ""),
 				ManagerProvider:   getEnvString("AI_MANAGER_PROVIDER", "claude-ardi"),
 				ManagerModel:      getEnvString("AI_MANAGER_MODEL", ""),
+				// Set but empty = no fallback providers.
+				ManagerFallbackProviders: getEnvStringAllowEmpty("AI_MANAGER_FALLBACK_PROVIDERS", "claude-lucky"),
 				ManagerNoFallback: getEnvBool("AI_MANAGER_NO_FALLBACK", true),
 				// Unset = default model; set but empty = translation disabled.
 				TranslationModel:     getEnvStringAllowEmpty("AI_TRANSLATION_MODEL", "standard"),

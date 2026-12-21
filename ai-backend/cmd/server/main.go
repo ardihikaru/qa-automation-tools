@@ -97,11 +97,7 @@ func main() {
 			BaseURL:     strings.TrimRight(cfg.Backend.AI.ManagerURL, "/"),
 			AuthType:    ai.ProfileAuthBasic,
 			DefaultTier: ai.TierHeavy,
-			Chain: []ai.FallbackStep{{
-				Provider:   legacyProv,
-				HeavyModel: cfg.Backend.AI.ManagerModel,
-				FallbackOn: []string{ai.FallbackQuota, ai.FallbackUnavailable},
-			}},
+			Chain: ai.EnvDefaultChain(legacyProv, cfg.Backend.AI.ManagerModel, cfg.Backend.AI.ManagerFallbackProviders),
 		}, legacyCreds)
 	}
 	if seedPath := strings.TrimSpace(os.Getenv("AI_PROFILES_SEED_FILE")); seedPath != "" {

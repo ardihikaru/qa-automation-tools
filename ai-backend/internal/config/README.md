@@ -41,6 +41,7 @@ The result is cached in a package-level singleton. Consumers include
 | `AI_MANAGER_LOGIN_ID` | `Backend.AI.ManagerLoginID` | empty (secret; boot fallback) |
 | `AI_MANAGER_SECRET_KEY` | `Backend.AI.ManagerSecretKey` | empty (secret; boot fallback) |
 | `AI_MANAGER_PROVIDER` | `Backend.AI.ManagerProvider` | `claude-ardi` (boot fallback) |
+| `AI_MANAGER_FALLBACK_PROVIDERS` | `Backend.AI.ManagerFallbackProviders` | `claude-lucky` (comma list appended after the boot provider; set but empty = none) |
 | `AI_MANAGER_NO_FALLBACK` | `Backend.AI.ManagerNoFallback` | `true` (`ChainProvider` always sends `no_fallback=true` per step) |
 | `AI_MANAGER_MODEL` | `Backend.AI.ManagerModel` | empty (boot fallback) |
 | `AI_PROFILES_SEED_FILE` | not in `Config` | empty; optional JSON file to idempotently seed `ai_profiles` on boot when empty (see `ai-profiles.example.json`) |
