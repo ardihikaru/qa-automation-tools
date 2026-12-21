@@ -426,7 +426,7 @@ Loaded by `ai-backend/internal/config/config.go:LoadConfig` and `cmd/server/main
 | `AI_PROVIDER` | `ai-manager` (single-gate `ChainProvider`; `minimax` is dormant) | `ai-manager` |
 | `AI_MANAGER_URL` | Legacy boot-fallback ai-manager base URL (used only when `ai_profiles` is empty) | `http://10.8.0.4:8099` |
 | `AI_MANAGER_LOGIN_ID`, `AI_MANAGER_SECRET_KEY` | Legacy boot-fallback ai-manager HTTP Basic credentials | — |
-| `AI_MANAGER_PROVIDER`, `AI_MANAGER_NO_FALLBACK`, `AI_MANAGER_MODEL` | Legacy boot-fallback upstream/model (active profiles manage provider chains in `ai_profiles` with `no_fallback=true` per step) | `claude-ardi`, `true`, empty |
+| `AI_MANAGER_PROVIDER`, `AI_MANAGER_FALLBACK_PROVIDERS`, `AI_MANAGER_NO_FALLBACK`, `AI_MANAGER_MODEL` | Legacy boot-fallback upstream, its trailing fallback providers (comma list, appended after the upstream in the `env-default` chain) and model (active profiles manage provider chains in `ai_profiles` with `no_fallback=true` per step) | `claude-ardi`, `claude-lucky`, `true`, empty |
 | `AI_PROFILES_SEED_FILE`, `AI_ALLOW_PRIVATE_URLS` | Optional JSON file to idempotently seed `ai_profiles` when empty (`ai-profiles.example.json`); allow RFC1918/WireGuard gateway URLs | empty, `true` |
 | `AI_TIMEOUT_SECONDS` | LLM call timeout | `180` |
 | `AI_TRANSLATION_MODEL`, `TRANSLATE_CONCURRENCY` | Knowledge translation EN→ID tier/model (`standard` or `heavy` follows the active profile's tier pair across all fallback steps; explicit model name pins step 0; empty disables translation) and products translated in parallel | `standard`, `1` |

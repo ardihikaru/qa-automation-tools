@@ -18,7 +18,7 @@ ai-manager is the Go gateway in the personal-workspace repo (`apps/ai-manager`).
 - `GET /v1/health` needs no auth and lists the providers and the default. `GET /v1/providers` needs auth.
 - Async mode: send an `X-Request-ID` header to get a 202, then poll `/v1/requests/{id}/result`. This repo doesn't use it yet.
 - No streaming. The request body limit is 256 KB.
-- Upstream providers: `antigravity` (the gateway default), `claude`, **`claude-ardi`**, `minimax-cli`, `minimax`.
+- Upstream providers: `antigravity` (the gateway default), `claude`, `claude-personal`, **`claude-ardi`**, **`claude-lucky`**, `minimax-cli`, `minimax`. `claude-lucky` (ai-claude-cli on app-host `:8108`, same shape as `claude-ardi`) is the last step of every AI profile chain and of the `env-default` boot chain (`AI_MANAGER_FALLBACK_PROVIDERS`, default `claude-lucky`). Profile chains live in the `ai_profiles` table; add a step in `/settings?tab=integrations` (real Admin), or by `UPDATE ai_profiles SET chain_json = ...` on the instance schema (impersonation cannot write profiles).
 - **This repo always uses `claude-ardi`.** That is the third `ai-claude-cli` instance (ardi-bayu account; `claude-v3` on :8105 is retired and redirected to it), on app-host at `10.8.0.9:8106` (default model `claude-opus-5`; public name `claude-api.ai.mfardiansyah.id`). In ai-manager it is *explicit-only*: it is only reached with `"provider":"claude-ardi"`, it is never a fallback target, and it has no sessions or workspaces. ai-manager enables it through `CLAUDE_V3_CHAT_URL` (in `apps/ai-manager/README.md`, "claude-ardi").
 
 ## In this repo

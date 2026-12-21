@@ -11,7 +11,7 @@ This document outlines the objectives of the AI-Powered QA and System Documentat
 Based on the project references, the main objectives are:
 
 1. **Read all available roles** in the SUT system (e.g., https://stag-app.mfardiansyah.id/)
-2. **Automatically generate full documentation** with AI narration. As of 2026-11-13, every LLM call goes through ai-manager pinned to **claude-v3**; MiniMax is dormant.
+2. **Automatically generate full documentation** with AI narration. As of 2026-11-13, every LLM call goes through ai-manager pinned to **claude-ardi** (fallback chain ends in claude-lucky); MiniMax is dormant.
 3. **Documentation runs** (`docs_generate`, previously playwright-docs): self-exploration of system menus, screenshots and narratives
 4. **QA runs** (`qa_run`, previously playwright-qa): periodic QA automation that tests and submits results to the backend.
    Both now run in **playwright-executor**, a systemd/mise service on app-host capped at 2.5 GiB / 60 % CPU ([spec](docs/designs/PLAYWRIGHT_EXECUTOR.md)).
@@ -154,7 +154,7 @@ Sections 6 and 7 below describe the deprecated packages. Their run paths now liv
 | Run service (HTTP API, bearer auth, concurrency 1, timeouts) | `playwright-executor/src/server.ts`, `queue.ts` | ✅ Deployed on app-host :8141 |
 | QA run: login, random exploration, built-in skills, JS errors, HTTP 5xx | `src/runs/qaRun.ts`, `src/skills/builtin.ts` | ✅ |
 | Docs run: per-role flows + screenshots | `src/runs/docsGenerate.ts`, `src/flows/flows.ts` | ✅ |
-| Backend dispatch (`/api/jobs/qa/run`, `/api/jobs/docs/generate`) | `ai-backend/internal/api/jobs_executor.go` | ✅ Issues → `raw_issues`, docs → Markdown via claude-v3 |
+| Backend dispatch (`/api/jobs/qa/run`, `/api/jobs/docs/generate`) | `ai-backend/internal/api/jobs_executor.go` | ✅ Issues → `raw_issues`, docs → Markdown via claude-ardi |
 | Resource cap (2.5 GiB, 60 % CPU) via systemd + mise | `deploy/playwright-executor/` | ✅ |
 | Guided / planning exploration, learned skills, video, screenshot serving | — | ⬜ TODO |
 
@@ -169,14 +169,14 @@ Sections 6 and 7 below describe the deprecated packages. Their run paths now liv
 | Screenshot capture | `recorder/recordFlow.ts` | ✅ Complete |
 | Video recording | `index.ts` | ✅ Complete |
 | Role-based flow mapping | `index.ts` | ✅ Complete |
-| Summarizer (ai-manager/claude-v3; MiniMax dormant) | `summarizer/summarizeFlow.ts` | ⛔ Superseded by backend `summarizeDocsRun` |
+| Summarizer (ai-manager/claude-ardi; MiniMax dormant) | `summarizer/summarizeFlow.ts` | ⛔ Superseded by backend `summarizeDocsRun` |
 
 ### 6.2 Playwright-Docs TODOs
 
 | Feature | Description | Priority |
 |---------|------------|----------|
 | Auto-discovery of menus | Dynamically discover available menus | High |
-| AI-generated narration | Narration through ai-manager/claude-v3 | High |
+| AI-generated narration | Narration through ai-manager/claude-ardi | High |
 | Documentation generation | ✅ Done in executor + backend (`documentation_markdown`) | — |
 | Submit to backend | ✅ Done (backend polls the executor) | — |
 | Comprehensive route coverage | Test all possible routes per role | High |

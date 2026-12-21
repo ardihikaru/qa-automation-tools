@@ -828,3 +828,20 @@ func (s *ProfileStore) SeedFromFile(ctx context.Context, path string, defaultBas
 	}
 	return added, nil
 }
+
+// EnvDefaultChain builds the env-default boot chain: the primary upstream (with model as its heavy
+// model) followed by each comma-separated fallback provider, skipping blanks and duplicates.
+func EnvDefaultChain(primary, model, fallbacks string) []FallbackStep {
+	on := []string{FallbackQuota, FallbackUnavailable}
+	chain := []FallbackStep{{Provider: primary, HeavyModel: model, FallbackOn: on}}
+	seen := map[string]bool{primary: true}
+	for _, p := range strings.Split(fallbacks, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		chain = append(chain, FallbackStep{Provider: p, FallbackOn: on})
+	}
+	return chain
+}
