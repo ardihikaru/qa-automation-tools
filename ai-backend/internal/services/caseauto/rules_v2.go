@@ -126,6 +126,18 @@ func compileGlob(p string) (*regexp.Regexp, error) {
 	return regexp.Compile(b.String())
 }
 
+// InsertOnlyFiles are files on the protected floor that the spec role may still extend: it may
+// add lines (e.g. wire a new contract client into a host fixture) but never change or remove an
+// existing one (OnlyInserted). A manifest.protected pattern that matches the file wins.
+var InsertOnlyFiles = map[string]bool{
+	"src/fixtures/api.fixtures.ts": true,
+}
+
+// insertOnly reports whether role may extend rel under the insert-only rule (InsertOnlyFiles).
+func insertOnly(role, rel string, extra []string) bool {
+	return role == RoleSpec && InsertOnlyFiles[rel] && !isProtectedExtra(rel, extra)
+}
+
 // IsProtected reports whether rel matches the protected floor or one of the extra patterns
 // (manifest.protected). Invalid extra patterns are ignored here (Manifest.Check refuses them).
 func IsProtected(rel string, extra []string) bool {
@@ -134,6 +146,11 @@ func IsProtected(rel string, extra []string) bool {
 			return true
 		}
 	}
+	return isProtectedExtra(rel, extra)
+}
+
+// isProtectedExtra reports whether rel matches one of the extra patterns (manifest.protected).
+func isProtectedExtra(rel string, extra []string) bool {
 	for _, p := range extra {
 		if re, err := compileGlob(p); err == nil && re.MatchString(rel) {
 			return true
@@ -181,7 +198,10 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 	if err := CleanRel(rel, false); err != nil {
 		return fmt.Errorf("%s: %v", Clip(rel, 120), err)
 	}
-	if IsProtected(rel, g.Protected) {
+	// An insert-only file (InsertOnlyFiles) skips the floor for the spec role; OnlyInserted in
+	// CheckReply then makes sure the role only added lines.
+	ins := insertOnly(role, rel, g.Protected)
+	if !ins && IsProtected(rel, g.Protected) {
 		return fmt.Errorf("protected: %s: answer BLOCKED with \"protected: %s: <why>\" if you need it changed", rel, rel)
 	}
 	if !strings.HasSuffix(rel, ".ts") {
@@ -209,7 +229,7 @@ func WriteGuard(role, rel string, size int, g GuardScope) error {
 		}
 		return nil
 	case RoleSpec:
-		if isCaseSpec(rel, g) {
+		if ins || isCaseSpec(rel, g) {
 			return nil
 		}
 		if CaseCodeRe.MatchString(g.Code) && PathRe(g.Code).MatchString(rel) {
@@ -852,9 +872,13 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 	if wc.Original != nil {
 		old, existed = wc.Original(f.Path)
 	}
+	ins := insertOnly(wc.Role, f.Path, wc.Guard.Protected)
+	if ins && !existed {
+		return fmt.Errorf("%s does not exist: an insert-only file may only be extended", f.Path)
+	}
 	if existed {
 		switch {
-		case wc.Role == RoleSpec && !wc.Created[f.Path]:
+		case wc.Role == RoleSpec && !wc.Created[f.Path] && !ins:
 			return fmt.Errorf("%s exists: the spec role may only modify files this job created", f.Path)
 		case len(old) > MaxWriteFileBytes:
 			return fmt.Errorf("%s is larger than %d KiB and read-only", f.Path, MaxWriteFileBytes>>10)
@@ -873,6 +897,14 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 	var existing map[string]bool
 	if existed {
 		existing = importSet(string(old))
+	}
+	if ins {
+		// Insert-only: no existing line may change or go, and an added import may name only a
+		// contract file (@api/rest/..., @api/graphql/..., @data/...); the deny floor still applies.
+		if err := OnlyInserted(string(old), c); err != nil {
+			return fmt.Errorf("%s: insert-only: %v", f.Path, err)
+		}
+		allowed = withContractImports(allowed, c)
 	}
 	if err := CheckImports(f.Path, c, kind, allowed, existing); err != nil {
 		return err
@@ -910,6 +942,39 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 		return err
 	}
 	return nil
+}
+
+// OnlyInserted reports an error unless next is old with lines added: every line of old must
+// appear in next, in the same order (compared without trailing whitespace).
+func OnlyInserted(old, next string) error {
+	norm := func(l string) string { return strings.TrimRight(l, " \t\r") }
+	oldLines := strings.Split(strings.TrimRight(old, "\n"), "\n")
+	nextLines := strings.Split(strings.TrimRight(next, "\n"), "\n")
+	j := 0
+	for _, l := range nextLines {
+		if j < len(oldLines) && norm(l) == norm(oldLines[j]) {
+			j++
+		}
+	}
+	if j < len(oldLines) {
+		return fmt.Errorf("line %d of the original (%q) was changed or removed; only adding lines is allowed", j+1, Clip(strings.TrimSpace(oldLines[j]), 80))
+	}
+	return nil
+}
+
+// withContractImports returns allowed plus the contract-file imports (@api/rest/...,
+// @api/graphql/..., @data/...) of content; allowed is not modified.
+func withContractImports(allowed map[string]bool, content string) map[string]bool {
+	out := make(map[string]bool, len(allowed))
+	for k := range allowed {
+		out[k] = true
+	}
+	for _, s := range ImportSpecs(content) {
+		if strings.HasPrefix(s, "@api/rest/") || strings.HasPrefix(s, "@api/graphql/") || strings.HasPrefix(s, "@data/") {
+			out[s] = true
+		}
+	}
+	return out
 }
 
 // nodeBuiltins are Node's built-in modules (the deny floor refuses them with or without node:).
