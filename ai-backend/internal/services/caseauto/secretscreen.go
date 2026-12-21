@@ -27,7 +27,11 @@ var deniedNames = map[string]bool{
 }
 
 var deniedSuffixes = []string{".pem", ".key", ".crt", ".p12", ".pfx", ".jks"}
-var deniedPrefixes = []string{"credentials", "id_rsa", "id_ed25519"}
+
+// deniedPrefixes are base-name prefixes that are never served, at any depth. `credentials*` is
+// deliberately not listed: the case agent must see the credentials files and role names of the
+// automation repo (decision 2026-12-21).
+var deniedPrefixes = []string{"id_rsa", "id_ed25519"}
 
 // secretPatterns are the §5.2 screen, exactly as specified.
 var secretPatterns = []*regexp.Regexp{

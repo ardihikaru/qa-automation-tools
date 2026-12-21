@@ -127,7 +127,7 @@ func TestReadConfinementDenyAndSecrets(t *testing.T) {
 		need("automation:node_modules/lib/index.js"),
 		need("automation:src/utils/credentials.ts"),
 	})
-	want := []string{ReadStatusFull, ReadStatusRefused, ReadStatusRefused, ReadStatusFull, ReadStatusRefused, ReadStatusFull, ReadStatusRefused, ReadStatusRefused}
+	want := []string{ReadStatusFull, ReadStatusRefused, ReadStatusRefused, ReadStatusFull, ReadStatusRefused, ReadStatusFull, ReadStatusRefused, ReadStatusFull}
 	for i, it := range ans.Items {
 		if it.Status != want[i] {
 			t.Errorf("%s: status %s, want %s (%s)", it.Request, it.Status, want[i], it.Text)
@@ -259,10 +259,10 @@ func TestReadListAndGrep(t *testing.T) {
 		t.Error("LIST on the standards repo (no root) served")
 	}
 	grep := ans.Items[3].Text
-	if !strings.Contains(grep, "src/web/app/login.page.ts:1: export class LoginPage {}") {
+	if !strings.Contains(grep, "src/web/app/login.page.ts:1: export class LoginPage {}") || !strings.Contains(grep, "src/utils/credentials.ts:1:") {
 		t.Errorf("GREP misses a hit:\n%s", grep)
 	}
-	for _, bad := range []string{"holds-pw", "holds-key", "outside", "credentials", "node_modules"} {
+	for _, bad := range []string{"holds-pw", "holds-key", "outside", "node_modules"} {
 		if strings.Contains(grep, bad) {
 			t.Errorf("GREP leaked %q:\n%s", bad, grep)
 		}
@@ -368,14 +368,14 @@ func TestReadBudgets(t *testing.T) {
 func TestDeniedPath(t *testing.T) {
 	denied := []string{".git/config", "a/node_modules/x.js", ".env", ".env.local", "env/prod.env", "a/.auth/state.json",
 		".runs/x", ".private/name-map.md", "_credentials/x.md", ".npmrc", ".mcp.json", ".claude/settings.local.json",
-		"CLAUDE.local.md", "credentials.json", "src/utils/credentials.ts", "my-secret.ts", "Secrets/x.ts", "id_rsa", "id_ed25519.pub",
+		"CLAUDE.local.md", "my-secret.ts", "Secrets/x.ts", "id_rsa", "id_ed25519.pub",
 		"certs/a.pem", "a.key", "a.crt", "a.p12", "a.pfx", "a.jks"}
 	for _, p := range denied {
 		if _, d := DeniedPath(p); !d {
 			t.Errorf("%s not denied", p)
 		}
 	}
-	allowed := []string{"AGENTS.md", ".env.example", "env/staging.env.example", "src/environment.ts", "src/web/app/login.page.ts", "keyboard.ts", ".claude/agents/a.md", "."}
+	allowed := []string{"AGENTS.md", ".env.example", "env/staging.env.example", "src/environment.ts", "credentials.json", "test-data/private/credentials.staging.example.json", "src/utils/credentials.ts", "src/web/app/login.page.ts", "keyboard.ts", ".claude/agents/a.md", "."}
 	for _, p := range allowed {
 		if why, d := DeniedPath(p); d {
 			t.Errorf("%s denied: %s", p, why)
