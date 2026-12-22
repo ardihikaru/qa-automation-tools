@@ -102,7 +102,7 @@ Cookie auth; errors `{"error", "code"}`; lists `{items, total, page, page_size}`
 
 ## 6. Dashboard
 
-*   `components/ConversationThread.tsx`: one message per block in `seq` order with role/kind label and time. `prompt` collapsed ("Prompt sent to claude-v3, 42 KB, show"), `reply` and `feedback` as markdown (`Markdown`), `refusal`/`run_result` as compact preformatted notes, `rebuilt`/`error` notes in grey/red.
+*   `components/ConversationThread.tsx`: one accordion per LLM call (messages of one exchange share `created_at`; grouped by `views/conversations/calls.ts`) with **Attachments** (files recognised by the headers the backend writes into the prompt, and `read_result` stubs), **Prompt** (only what the call added) and **Answer**. Inside it, one message per block in `seq` order with role/kind label and time. `prompt` collapsed ("Prompt sent to claude-v3, 42 KB, show"), `reply` and `feedback` as markdown (`Markdown`), `refusal`/`run_result` as compact preformatted notes, `rebuilt`/`error` notes in grey/red.
 *   **Job page** (`JobView`): an "AI conversation" card for `case_create` jobs (polls with the existing 2 s loop while the job runs) with an **Archive** button (confirm dialog); archived → the notice and a link.
 *   **Conversation page** `/conversations/:id`: header (title, kind, product, job or sync link, counts), the thread, Archive/Unarchive.
 *   **Run history**: a fourth tab **AI conversations** (non-archived list: title, kind, product, messages, size, updated, link, Archive); Builds and Syncs rows get a "Conversation" link when `conversation_id` is set.
