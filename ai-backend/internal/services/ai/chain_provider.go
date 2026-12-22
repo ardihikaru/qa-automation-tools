@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -270,21 +269,15 @@ func (c *ChainProvider) callStep(
 	if err != nil {
 		return ChatResult{}, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.BaseURL, "/")+"/v1/chat", bytes.NewReader(body))
-	if err != nil {
-		return ChatResult{}, "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	applyProfileAuth(req, p.AuthType, creds)
-
-	resp, err := c.client.Do(req)
+	// Request-reply mode: submit with X-Request-ID, then poll the result (no long-held connection).
+	setAuth := func(req *http.Request) { applyProfileAuth(req, p.AuthType, creds) }
+	status, raw, err := aiManagerAsyncCall(ctx, c.client, p.BaseURL, setAuth, body, 4<<20)
 	if err != nil {
 		return ChatResult{}, FallbackUnavailable, fmt.Errorf("gateway %s unreachable: %w", step.Provider, err)
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 
-	if resp.StatusCode != http.StatusOK {
+	// The final status/body match a synchronous /v1/chat reply, so classification is unchanged.
+	if status != http.StatusOK {
 		var errBody struct {
 			Error     string `json:"error"`
 			ErrorCode string `json:"error_code"`
@@ -292,10 +285,10 @@ func (c *ChainProvider) callStep(
 		_ = json.Unmarshal(raw, &errBody)
 		msg := strings.TrimSpace(errBody.Error)
 		if msg == "" {
-			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+			msg = fmt.Sprintf("HTTP %d", status)
 		}
-		kind := classifyGatewayFailure(resp.StatusCode, errBody.ErrorCode, msg)
-		return ChatResult{}, kind, fmt.Errorf("provider %s failed (%d): %s", step.Provider, resp.StatusCode, msg)
+		kind := classifyGatewayFailure(status, errBody.ErrorCode, msg)
+		return ChatResult{}, kind, fmt.Errorf("provider %s failed (%d): %s", step.Provider, status, msg)
 	}
 
 	var parsed aiManagerChatResponse
