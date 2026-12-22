@@ -114,7 +114,7 @@ func (p *aiManagerProvider) Chat(ctx context.Context, messages []models.Message,
 	}
 	// Request-reply mode: submit, then poll the result instead of holding one long connection.
 	setAuth := func(req *http.Request) { req.SetBasicAuth(p.cfg.LoginID, p.cfg.SecretKey) }
-	status, raw, err := aiManagerAsyncCall(ctx, p.httpClient, p.cfg.URL, setAuth, body, 4<<20)
+	status, raw, err := aiManagerAsyncCall(ctx, p.httpClient, p.cfg.URL, setAuth, body, 4<<20, opts.reportFor(p.cfg.Provider))
 	if err != nil {
 		return ChatResult{}, fmt.Errorf("ai-manager: %w", err)
 	}

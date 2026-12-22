@@ -116,3 +116,41 @@ func TestReplyKindAndStoredReachTheStore(t *testing.T) {
 		t.Fatalf("%+v", ex)
 	}
 }
+
+// reqStore is a conversation store that also keeps request-reply status updates.
+type reqStore struct {
+	memStore
+	updates []RequestUpdate
+}
+
+func (r *reqStore) SaveRequest(_ context.Context, u RequestUpdate) error {
+	r.updates = append(r.updates, u)
+	return nil
+}
+
+func TestRequestStatusesShareTheCallIDWithTheExchange(t *testing.T) {
+	fastPoll(t)
+	// ai-manager in request-reply mode answering after one "processing" poll.
+	srv := &asyncServer{t: t, pending: 1, finalStatus: 200, finalBody: `{"text":"reply","provider":"antigravity"}`}
+	p := newTestManager(t, srv.handler, 5*time.Second)
+	s := NewServiceWithProvider(p, 5*time.Second)
+	st := &reqStore{}
+	s.SetConversationStore(st)
+
+	// No conversation given: the status rows and the exchange still land in the same new one.
+	if _, err := s.ChatMessages(context.Background(), []models.Message{{Role: "user", Content: "hi"}}, ChatOpts{Feature: "f"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.got) != 1 || len(st.updates) != 3 {
+		t.Fatalf("exchanges %d, updates %d", len(st.got), len(st.updates))
+	}
+	ex := st.got[0]
+	for _, u := range st.updates {
+		if u.CallID == "" || u.CallID != ex.CallID || u.Ref != ex.Ref || u.RequestID != srv.id || u.Provider != "antigravity" {
+			t.Errorf("update %+v does not match exchange %s/%s", u, ex.CallID, ex.Ref.Ref)
+		}
+	}
+	if got := st.updates[2].Status; got != RequestCompleted {
+		t.Errorf("last status %q", got)
+	}
+}

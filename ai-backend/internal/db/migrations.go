@@ -1321,6 +1321,29 @@ CREATE TABLE IF NOT EXISTS case_run_evidences (
   INDEX idx_case_run_evidences_job (job_id),
   INDEX idx_case_run_evidences_expires (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// AI_CONVERSATIONS.md (request-reply status): one row per ai-manager request-reply request.
+	// call_id ties it to the LLM call (the exchange stored in ai_messages); status follows
+	// ai-manager (pending, processing, completed, failed) plus "abandoned" when this backend stopped
+	// waiting. Deleted with its conversation.
+	`CREATE TABLE IF NOT EXISTS ai_llm_requests (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  request_id VARCHAR(128) NOT NULL,
+  call_id CHAR(36) NOT NULL,
+  conversation_id BIGINT NOT NULL,
+  provider VARCHAR(64) NOT NULL DEFAULT '',
+  status VARCHAR(12) NOT NULL,
+  http_status INT NULL,
+  error VARCHAR(1000) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_ai_llm_requests_request (request_id),
+  INDEX idx_ai_llm_requests_conversation (conversation_id, id),
+  CONSTRAINT fk_ai_llm_requests_conversation FOREIGN KEY (conversation_id) REFERENCES ai_conversations(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// AI_CONVERSATIONS.md (request-reply status): the LLM call a stored message belongs to, so the
+	// dashboard can join it with ai_llm_requests. NULL on messages stored before this column.
+	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'ai_messages' AND column_name = 'call_id'
+ALTER TABLE ai_messages ADD COLUMN call_id CHAR(36) NULL;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

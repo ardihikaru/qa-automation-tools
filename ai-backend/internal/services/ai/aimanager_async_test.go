@@ -13,18 +13,20 @@ import (
 )
 
 // asyncServer fakes ai-manager's request-reply mode: POST /v1/chat answers 202,
-// then the result endpoint answers 202 for `pending` polls and finally
-// finalStatus/finalBody.
+// GET /v1/requests/{id} answers "pending" once, then "processing" for `pending`
+// more polls, then "completed" (finalStatus 200) or "failed"; the result endpoint
+// answers finalStatus/finalBody.
 type asyncServer struct {
 	t           *testing.T
 	pending     int
 	finalStatus int
 	finalBody   string
 
-	mu     sync.Mutex
-	id     string // X-Request-ID seen on the submit
-	polls  int    // result polls received
-	posted int    // submits received
+	mu      sync.Mutex
+	id      string // X-Request-ID seen on the submit
+	polls   int    // status polls received
+	posted  int    // submits received
+	results int    // result fetches received
 }
 
 func (s *asyncServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -44,13 +46,20 @@ func (s *asyncServer) handler(w http.ResponseWriter, r *http.Request) {
 		s.id, s.posted = id, s.posted+1
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"request_id":"` + id + `","status":"pending"}`))
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/requests/"+s.id+"/result":
-		// Poll: 202 while pending, then the final reply.
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/requests/"+s.id:
+		// Status: processing while pending, then completed or failed.
 		s.polls++
-		if s.polls <= s.pending {
-			w.WriteHeader(http.StatusAccepted)
-			return
+		switch {
+		case s.polls <= s.pending:
+			_, _ = w.Write([]byte(`{"status":"processing"}`))
+		case s.finalStatus == http.StatusOK:
+			_, _ = w.Write([]byte(`{"status":"completed"}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"failed","http_status":502,"error":"provider failed"}`))
 		}
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/requests/"+s.id+"/result":
+		// Result: the final reply, same shape as a synchronous call.
+		s.results++
 		w.WriteHeader(s.finalStatus)
 		_, _ = w.Write([]byte(s.finalBody))
 	default:
@@ -80,9 +89,9 @@ func TestAIManagerAsyncSuccess(t *testing.T) {
 	if res.Text != "Jakarta." || res.InputTokens != 6 {
 		t.Errorf("unexpected result: %+v", res)
 	}
-	// One submit, then polls until the third answered 200.
-	if s.posted != 1 || s.polls != 3 {
-		t.Errorf("posted=%d polls=%d, want 1 and 3", s.posted, s.polls)
+	// One submit, status polls until the third said completed, one result fetch.
+	if s.posted != 1 || s.polls != 3 || s.results != 1 {
+		t.Errorf("posted=%d polls=%d results=%d, want 1, 3 and 1", s.posted, s.polls, s.results)
 	}
 }
 
@@ -143,5 +152,82 @@ func TestRetryAfter(t *testing.T) {
 		if got := retryAfter(h); got != want {
 			t.Errorf("retryAfter(%q) = %v, want %v", h, got, want)
 		}
+	}
+}
+
+// statusLog collects reported statuses; the poll loop calls it from one goroutine.
+type statusLog struct{ got []RequestStatus }
+
+func (l *statusLog) add(st RequestStatus) { l.got = append(l.got, st) }
+
+func (l *statusLog) names() string {
+	out := make([]string, len(l.got))
+	for i, st := range l.got {
+		out[i] = st.Status
+	}
+	return strings.Join(out, ",")
+}
+
+func TestAIManagerAsyncReportsStatuses(t *testing.T) {
+	fastPoll(t)
+	for _, tc := range []struct {
+		name        string
+		finalStatus int
+		want        string
+	}{
+		{"completed", 200, "pending,processing,completed"},
+		{"failed", 502, "pending,processing,failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &asyncServer{t: t, pending: 2, finalStatus: tc.finalStatus, finalBody: `{"text":"ok","error":"provider failed"}`}
+			srv := httptest.NewServer(http.HandlerFunc(s.handler))
+			t.Cleanup(srv.Close)
+			var log statusLog
+			auth := func(r *http.Request) { r.SetBasicAuth("qa", "x") }
+			status, _, err := aiManagerAsyncCall(context.Background(), srv.Client(), srv.URL, auth, []byte(`{}`), 1<<20, log.add)
+			if err != nil || status != tc.finalStatus {
+				t.Fatalf("status=%d err=%v", status, err)
+			}
+			// Repeated "processing" polls are reported once.
+			if got := log.names(); got != tc.want {
+				t.Errorf("statuses %q, want %q", got, tc.want)
+			}
+			last := log.got[len(log.got)-1]
+			if last.RequestID != s.id || last.HTTPStatus != tc.finalStatus {
+				t.Errorf("last update %+v, want id %s and http %d", last, s.id, tc.finalStatus)
+			}
+		})
+	}
+}
+
+func TestAIManagerAsyncReportsAbandoned(t *testing.T) {
+	fastPoll(t)
+	s := &asyncServer{t: t, pending: 1 << 30, finalStatus: 200}
+	srv := httptest.NewServer(http.HandlerFunc(s.handler))
+	t.Cleanup(srv.Close)
+	var log statusLog
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	auth := func(r *http.Request) { r.SetBasicAuth("qa", "x") }
+	if _, _, err := aiManagerAsyncCall(ctx, srv.Client(), srv.URL, auth, []byte(`{}`), 1<<20, log.add); err == nil {
+		t.Fatal("want an error at the deadline")
+	}
+	if got := log.names(); got != "pending,processing,abandoned" {
+		t.Errorf("statuses %q, want pending,processing,abandoned", got)
+	}
+}
+
+func TestAIManagerSyncReplyReportsCompleted(t *testing.T) {
+	// An ai-manager without request-reply answers 200 at once: reported as completed.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"text":"ok"}`))
+	}))
+	t.Cleanup(srv.Close)
+	var log statusLog
+	if _, _, err := aiManagerAsyncCall(context.Background(), srv.Client(), srv.URL, func(*http.Request) {}, []byte(`{}`), 1<<20, log.add); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.names(); got != "completed" {
+		t.Errorf("statuses %q, want completed", got)
 	}
 }

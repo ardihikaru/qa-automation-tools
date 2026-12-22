@@ -37,6 +37,42 @@ type Message struct {
 	Kind      string    `json:"kind"`
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"created_at"`
+	// CallID ties the message to its LLM call and request-reply rows; "" on older messages.
+	CallID string `json:"call_id,omitempty"`
+}
+
+// Request is one ai-manager request-reply request of a conversation (ai_llm_requests).
+type Request struct {
+	RequestID  string    `json:"request_id"`
+	CallID     string    `json:"call_id"`
+	Provider   string    `json:"provider"`
+	Status     string    `json:"status"`
+	HTTPStatus *int      `json:"http_status"`
+	Error      *string   `json:"error"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// maxRequests bounds how many request rows one conversation response carries (newest kept).
+const maxRequests = 500
+
+// Requests returns the newest request-reply rows of the conversation, oldest first.
+func Requests(ctx context.Context, d *db.DB, id int64) ([]Request, error) {
+	rows, err := d.Query(ctx, `SELECT request_id, call_id, provider, status, http_status, error, created_at, updated_at FROM (
+		SELECT * FROM ai_llm_requests WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) r ORDER BY id`, id, maxRequests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Request{}
+	for rows.Next() {
+		var r Request
+		if err := rows.Scan(&r.RequestID, &r.CallID, &r.Provider, &r.Status, &r.HTTPStatus, &r.Error, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // Filter selects a list.
@@ -161,7 +197,7 @@ func RoleConversations(ctx context.Context, d *db.DB, jobID string) ([]Item, err
 
 // Messages returns the messages with seq > since, in order.
 func Messages(ctx context.Context, d *db.DB, id int64, since int) ([]Message, error) {
-	rows, err := d.Query(ctx, `SELECT seq, role, kind, content, created_at FROM ai_messages WHERE conversation_id = ? AND seq > ? ORDER BY seq`, id, since)
+	rows, err := d.Query(ctx, `SELECT seq, role, kind, content, created_at, COALESCE(call_id, '') FROM ai_messages WHERE conversation_id = ? AND seq > ? ORDER BY seq`, id, since)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +205,7 @@ func Messages(ctx context.Context, d *db.DB, id int64, since int) ([]Message, er
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.Seq, &m.Role, &m.Kind, &m.Content, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.Seq, &m.Role, &m.Kind, &m.Content, &m.CreatedAt, &m.CallID); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

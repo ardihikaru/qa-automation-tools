@@ -271,7 +271,7 @@ func (c *ChainProvider) callStep(
 	}
 	// Request-reply mode: submit with X-Request-ID, then poll the result (no long-held connection).
 	setAuth := func(req *http.Request) { applyProfileAuth(req, p.AuthType, creds) }
-	status, raw, err := aiManagerAsyncCall(ctx, c.client, p.BaseURL, setAuth, body, 4<<20)
+	status, raw, err := aiManagerAsyncCall(ctx, c.client, p.BaseURL, setAuth, body, 4<<20, opts.reportFor(step.Provider))
 	if err != nil {
 		return ChatResult{}, FallbackUnavailable, fmt.Errorf("gateway %s unreachable: %w", step.Provider, err)
 	}

@@ -5,15 +5,17 @@
 // v2 role conversations (CASE_AUTOMATION_AGENT.md section 9) add read_request / read_result (the
 // read protocol: one compact, muted line each, open on demand) and handoff / review (the reply's
 // HANDOFF: / REVIEW: JSON block, shown as a summary and pretty-printed JSON).
+// Each call also shows its ai-manager request-reply status (pending, processing, completed,
+// failed, abandoned); a call that is still running is listed before its answer is stored.
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-// Bot is the icon of the "LLM call" badge.
-import { Bot, ChevronRight } from 'lucide-react';
+// Bot is the icon of the "LLM call" badge; Loader2 spins on a running request.
+import { Bot, ChevronRight, Loader2 } from 'lucide-react';
 import Markdown from '../views/assistants/Markdown';
-import type { ConvMessage } from '../views/conversations/api';
-import { formatBytes } from '../views/conversations/api';
+import type { ConvMessage, LLMRequest } from '../views/conversations/api';
+import { formatBytes, isRunning } from '../views/conversations/api';
 import type { Attachment, LLMCall } from '../views/conversations/calls';
-import { groupCalls, wasSent } from '../views/conversations/calls';
+import { callStatus, groupCalls, wasSent } from '../views/conversations/calls';
 
 const LONG = 600;
 
@@ -233,10 +235,61 @@ function AttachmentList({ items }: { items: Attachment[] }) {
   );
 }
 
+/** Badge colour of a request-reply status; unknown statuses are grey. */
+const REQUEST_TONE: Record<string, string> = {
+  pending: 'bg-gray-100 text-gray-700',
+  processing: 'bg-blue-100 text-blue-800',
+  completed: 'badge-success',
+  failed: 'badge-error',
+  abandoned: 'bg-amber-100 text-amber-800',
+};
+
+/** What each status means, for the badge tooltip and screen readers. */
+const REQUEST_HINT: Record<string, string> = {
+  pending: 'Queued in ai-manager, waiting for a free slot',
+  processing: 'ai-manager is running the AI call',
+  completed: 'ai-manager finished the AI call',
+  failed: 'ai-manager finished the AI call with an error',
+  abandoned: 'This backend stopped waiting; ai-manager may still finish it',
+};
+
+/** One request-reply status as a badge: text plus a spinner while running, never colour alone. */
+function RequestBadge({ status }: { status: string }) {
+  const running = status === 'pending' || status === 'processing';
+  return (
+    <span className={`badge shrink-0 gap-1 ${REQUEST_TONE[status] ?? 'bg-gray-100 text-gray-700'}`} title={REQUEST_HINT[status]}>
+      {running && <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+      {status}
+    </span>
+  );
+}
+
+/** The ai-manager requests of a call: one line per fallback step, newest last. */
+function RequestList({ items }: { items: LLMRequest[] }) {
+  return (
+    <ul className="divide-y divide-gray-100 rounded border border-gray-200 bg-white" aria-label="Request-reply requests">
+      {items.map((r) => (
+        <li key={r.request_id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-gray-600">
+          <RequestBadge status={r.status} />
+          <span className="font-medium text-gray-700">{r.provider || 'provider not recorded'}</span>
+          {/* The ID is what ai-manager knows the request by: selectable for a manual lookup. */}
+          <span className="min-w-0 break-all font-mono text-gray-900 select-all">{r.request_id}</span>
+          {r.http_status !== null && <span className="tabular-nums">HTTP {r.http_status}</span>}
+          <time dateTime={r.updated_at} className="ml-auto">{fmtTime(r.updated_at)}</time>
+          {r.error && <p className="w-full break-words text-red-800">{r.error}</p>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Heading of one part of an opened call. */
 function PartTitle({ children }: { children: ReactNode }) {
   return <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-500">{children}</h4>;
 }
+
+/** Stable empty default, so the memo above does not regroup on every render. */
+const NO_REQUESTS: LLMRequest[] = [];
 
 /** One LLM call as an accordion: the header names the outcome, the body holds files, prompt and answer. */
 function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; conversationId: number; startOpen: boolean }) {
@@ -245,12 +298,15 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
   // Refused and unreadable files are listed, but not counted as sent.
   const files = attachments.filter(wasSent).length;
   const failed = outcome?.kind === 'error';
+  // Request-reply status of the call ("" when ai-manager was not called in that mode).
+  const status = callStatus(call);
+  const running = call.requests.some(isRunning);
   // Ties the header button to the panel it opens.
   const panelId = `c${conversationId}-call-${call.n}`;
-  // A new call has at least one message, so one of the two is always set.
-  const at = (outcome ?? sent[0]).created_at;
+  // A stored call has a message; a running one only has its first request.
+  const at = (outcome ?? sent[0])?.created_at ?? call.requests[0]?.created_at ?? '';
   return (
-    <li className={`min-w-0 rounded-lg border border-l-4 bg-white ${failed ? 'border-red-200 border-l-red-500' : 'border-gray-200 border-l-indigo-500'}`} data-call={call.n}>
+    <li className={`min-w-0 rounded-lg border border-l-4 bg-white ${failed ? 'border-red-200 border-l-red-500' : 'border-gray-200 border-l-indigo-500'}`} data-call={call.n} data-request-status={status || undefined}>
       <button
         type="button"
         aria-expanded={open}
@@ -265,16 +321,30 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
           LLM call #{call.n}
         </span>
         {/* What came back: AI reply, Read request, Handoff, Review or Call failed. */}
-        <span className={`font-semibold ${failed ? 'text-red-800' : 'text-gray-800'}`}>{outcome ? (LABEL[outcome.kind] ?? outcome.kind) : 'No answer stored'}</span>
-        <span className="tabular-nums">{files} file(s)</span>
+        <span className={`font-semibold ${failed ? 'text-red-800' : 'text-gray-800'}`}>
+          {outcome ? (LABEL[outcome.kind] ?? outcome.kind) : running ? 'Waiting for the answer' : 'No answer stored'}
+        </span>
+        {status && <RequestBadge status={status} />}
+        {sent.length > 0 && <span className="tabular-nums">{files} file(s)</span>}
         <time dateTime={at} className="ml-auto">{fmtTime(at)}</time>
       </button>
       {open && (
         <div id={panelId} className="min-w-0 space-y-4 border-t border-gray-100 px-3 py-3">
+          {call.requests.length > 0 && (
+            <section className="space-y-2">
+              <PartTitle>Request-reply ({call.requests.length})</PartTitle>
+              <RequestList items={call.requests} />
+            </section>
+          )}
+          {/* The prompt is stored together with the answer, so a running call has none yet. */}
+          {sent.length === 0 && !outcome && <p className="text-sm text-gray-500">The prompt and the answer are stored when the call finishes.</p>}
+          {sent.length > 0 && (
           <section className="space-y-2">
             <PartTitle>Attachments ({files})</PartTitle>
             <AttachmentList items={attachments} />
           </section>
+          )}
+          {sent.length > 0 && (
           <section className="space-y-2">
             <PartTitle>Prompt</PartTitle>
             {/* The model always receives the whole conversation; only the new part is repeated here. */}
@@ -286,6 +356,7 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
               ))}
             </ol>
           </section>
+          )}
           {outcome && (
             <section className="space-y-2">
               <PartTitle>Answer</PartTitle>
@@ -300,10 +371,19 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
   );
 }
 
-export default function ConversationThread({ messages, conversationId }: { messages: ConvMessage[]; conversationId: number }) {
-  // Prompts can be large and the job page re-renders while polling: regroup only on new messages.
-  const calls = useMemo(() => groupCalls(messages), [messages]);
-  if (messages.length === 0) return <p className="text-sm text-gray-500">No messages stored.</p>;
+export default function ConversationThread({
+  messages,
+  requests = NO_REQUESTS,
+  conversationId,
+}: {
+  messages: ConvMessage[];
+  /** Request-reply rows of the conversation; their status is shown per call. */
+  requests?: LLMRequest[];
+  conversationId: number;
+}) {
+  // Prompts can be large and the job page re-renders while polling: regroup only on new data.
+  const calls = useMemo(() => groupCalls(messages, requests), [messages, requests]);
+  if (calls.length === 0) return <p className="text-sm text-gray-500">No messages stored.</p>;
   return (
     <ol className="space-y-3" aria-label="AI conversation">
       {calls.map((call) => (

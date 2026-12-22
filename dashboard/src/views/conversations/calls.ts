@@ -1,7 +1,7 @@
 // Groups the stored messages of a conversation into LLM calls and lists the files each call sent.
 // Nothing here is stored as such: calls come from the insert time, files from the headers the
 // backend writes into the prompt (ai-backend/internal/services/caseauto).
-import type { ConvMessage } from './api';
+import type { ConvMessage, LLMRequest } from './api';
 
 /** One file (or listing / search result) whose content was sent to the model as prompt text. */
 export interface Attachment {
@@ -27,7 +27,14 @@ export interface LLMCall {
   attachments: Attachment[];
   /** True when the backend sent the whole conversation again instead of extending it. */
   rebuilt: boolean;
+  /** The call's ID from its messages or requests; "" for calls stored before call IDs. */
+  callId: string;
+  /** ai-manager request-reply requests of this call, oldest first (one per fallback step). */
+  requests: LLMRequest[];
 }
+
+/** The request-reply status of a call: its latest request's, or "" when none was recorded. */
+export const callStatus = (call: LLMCall) => call.requests[call.requests.length - 1]?.status ?? '';
 
 /** The statuses of a file that was asked for but whose content never reached the model. */
 const NOT_SENT = new Set(['refused', 'not served']);
@@ -94,7 +101,7 @@ const isOutcome = (m: ConvMessage) => m.role === 'assistant' || m.kind === 'erro
  * share created_at (milliseconds). Grouping on that, not on each assistant message, keeps old
  * replies that a rebuilt conversation sends again inside the call that sent them.
  */
-export function groupCalls(messages: ConvMessage[]): LLMCall[] {
+export function groupCalls(messages: ConvMessage[], requests: LLMRequest[] = []): LLMCall[] {
   // Consecutive messages with the same insert time form one exchange.
   const groups: ConvMessage[][] = [];
   for (const m of messages) {
@@ -102,10 +109,22 @@ export function groupCalls(messages: ConvMessage[]): LLMCall[] {
     if (current && current[0].created_at === m.created_at) current.push(m);
     else groups.push([m]);
   }
-  return groups.map((group, i) => {
+  // Requests by call ID, in the order the backend recorded them.
+  const byCall = new Map<string, LLMRequest[]>();
+  for (const r of requests) byCall.set(r.call_id, [...(byCall.get(r.call_id) ?? []), r]);
+  const calls: LLMCall[] = groups.map((group, i) => {
     const last = group[group.length - 1];
     const outcome = isOutcome(last) ? last : null;
     const sent = outcome ? group.slice(0, -1) : group;
-    return { n: i + 1, sent, outcome, attachments: listAttachments(sent), rebuilt: sent.some((m) => m.kind === 'rebuilt') };
+    const callId = group.find((m) => m.call_id)?.call_id ?? '';
+    const own = (callId && byCall.get(callId)) || [];
+    byCall.delete(callId);
+    return { n: i + 1, sent, outcome, attachments: listAttachments(sent), rebuilt: sent.some((m) => m.kind === 'rebuilt'), callId, requests: own };
   });
+  // Requests whose call has no stored messages yet: the call is still running (or its exchange
+  // was not stored). Shown after the stored calls, in submit order.
+  for (const [callId, own] of byCall) {
+    calls.push({ n: calls.length + 1, sent: [], outcome: null, attachments: [], rebuilt: false, callId, requests: own });
+  }
+  return calls;
 }

@@ -7,7 +7,10 @@ import { usePageHeader } from '../../components/pageHeader';
 import { ApiError, absoluteTime, errorText, isAbort } from '../knowledge/api';
 import { ErrorNote, Loading } from '../knowledge/ui';
 import ArchiveButton from './ArchiveButton';
-import { ConvMessage, Conversation, KIND_LABEL, canReadMessages, conversationRole, formatBytes, getConversation, ownerHref } from './api';
+import { ConvMessage, Conversation, KIND_LABEL, LLMRequest, canReadMessages, conversationRole, formatBytes, getConversation, isRunning, ownerHref } from './api';
+
+/** Refresh interval while an LLM call of this conversation is still running. */
+const POLL_MS = 2000;
 
 export default function ConversationView() {
   const { id = '' } = useParams();
@@ -15,6 +18,7 @@ export default function ConversationView() {
   const { user } = useAuth();
   const [conv, setConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ConvMessage[]>([]);
+  const [requests, setRequests] = useState<LLMRequest[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const allowed = canReadMessages(user);
@@ -27,17 +31,27 @@ export default function ConversationView() {
   useEffect(() => {
     if (!allowed || !Number.isInteger(cid) || cid <= 0) return;
     const ac = new AbortController();
+    let timer: number | undefined;
     setError(null);
-    getConversation(cid, 0, ac.signal)
-      .then((r) => {
-        setConv(r.conversation);
-        setMessages(r.messages);
-      })
-      .catch((e) => {
-        if (isAbort(e)) return;
-        setError(e instanceof ApiError && e.status === 404 ? 'This conversation does not exist (it may have been pruned).' : errorText(e, 'Could not load the conversation'));
-      });
-    return () => ac.abort();
+    // Load once; reload every 2 s while a request-reply request is pending or processing,
+    // so its status and, at the end, its answer show up without a manual refresh.
+    const load = () =>
+      getConversation(cid, 0, ac.signal)
+        .then((r) => {
+          setConv(r.conversation);
+          setMessages(r.messages);
+          setRequests(r.requests ?? []);
+          if ((r.requests ?? []).some(isRunning)) timer = window.setTimeout(load, POLL_MS);
+        })
+        .catch((e) => {
+          if (isAbort(e)) return;
+          setError(e instanceof ApiError && e.status === 404 ? 'This conversation does not exist (it may have been pruned).' : errorText(e, 'Could not load the conversation'));
+        });
+    load();
+    return () => {
+      ac.abort();
+      window.clearTimeout(timer);
+    };
   }, [cid, allowed, retry]);
 
   if (!allowed) return <ErrorNote>Your role can see the list of conversations but not their messages.</ErrorNote>;
@@ -72,7 +86,7 @@ export default function ConversationView() {
           </span>
         </div>
       </header>
-      <ConversationThread messages={messages} conversationId={conv.id} />
+      <ConversationThread messages={messages} requests={requests} conversationId={conv.id} />
     </div>
   );
 }

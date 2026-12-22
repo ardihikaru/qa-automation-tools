@@ -94,13 +94,18 @@ func (s *Store) SaveExchange(ctx context.Context, ex ai.Exchange) error {
 			rows = append(rows, row{RoleNote, KindError, msg, Hash(RoleNote, msg)})
 		}
 		var bytes int64
-		args := make([]interface{}, 0, len(rows)*6)
+		// Every message of the exchange carries the call ID (NULL when the caller set none).
+		var callID interface{}
+		if ex.CallID != "" {
+			callID = ex.CallID
+		}
+		args := make([]interface{}, 0, len(rows)*7)
 		for i, r := range rows {
-			args = append(args, id, count+i+1, r.role, r.kind, r.content, r.hash)
+			args = append(args, id, count+i+1, r.role, r.kind, r.content, r.hash, callID)
 			bytes += int64(len(r.content))
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ai_messages (conversation_id, seq, role, kind, content, content_hash) VALUES `+
-			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?),", len(rows)), ","), args...); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ai_messages (conversation_id, seq, role, kind, content, content_hash, call_id) VALUES `+
+			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?),", len(rows)), ","), args...); err != nil {
 			return err
 		}
 		if archived {
@@ -111,6 +116,50 @@ func (s *Store) SaveExchange(ctx context.Context, ex ai.Exchange) error {
 			feature = IF(feature = '', ?, feature), title = IF(title = '', ?, title), product_id = COALESCE(product_id, ?),
 			archived_at = NULL, archived_by = NULL WHERE id = ?`,
 			len(rows), bytes, string(lastJSON), clipStr(ex.Provider, 64), clipStr(ex.Model, 128), clipStr(ex.Feature, 64), title, pid, id)
+		return err
+	})
+}
+
+// SaveRequest records one request-reply status change (AI_CONVERSATIONS.md, request-reply
+// status). The conversation row is created when missing, so a call that is still running is
+// already listed; the request row is inserted on its first status and updated afterwards.
+func (s *Store) SaveRequest(ctx context.Context, u ai.RequestUpdate) error {
+	if s == nil || s.DB == nil {
+		return errors.New("no database")
+	}
+	ref := u.Ref
+	if ref.Kind == "" || ref.Ref == "" || u.RequestID == "" || u.CallID == "" {
+		return errors.New("request reference missing")
+	}
+	var pid interface{}
+	if ref.ProductID > 0 {
+		pid = ref.ProductID
+	}
+	// The failure text can echo prompt content: redact and clip it like a stored error note.
+	var errVal interface{}
+	if u.Error != "" {
+		errVal = clipStr(s.Screen.Redact(u.Error), 1000)
+	}
+	var httpStatus interface{}
+	if u.HTTPStatus > 0 {
+		httpStatus = u.HTTPStatus
+	}
+	return s.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		// Same upsert as SaveExchange; updated_at moves so a running call sorts on top.
+		res, err := tx.ExecContext(ctx, `INSERT INTO ai_conversations (kind, ref, product_id, feature, title, last_hashes)
+			VALUES (?,?,?,?,?,'[]') ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), updated_at = CURRENT_TIMESTAMP(3)`,
+			ref.Kind, ref.Ref, pid, clipStr(u.Feature, 64), clipStr(ref.Title, 200))
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO ai_llm_requests (request_id, call_id, conversation_id, provider, status, http_status, error)
+			VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status = VALUES(status), http_status = VALUES(http_status),
+			error = VALUES(error), updated_at = CURRENT_TIMESTAMP(3)`,
+			clipStr(u.RequestID, 128), u.CallID, id, clipStr(u.Provider, 64), clipStr(u.Status, 12), httpStatus, errVal)
 		return err
 	})
 }
