@@ -37,11 +37,10 @@ function fixture(): Fx {
   fs.writeFileSync(path.join(repo, 'src/web/a.page.ts'), '');
   fs.writeFileSync(path.join(envDir, 'automation-1.env'), 'BASE_URL=https://staging.example.test\n', { mode: 0o600 });
   fs.chmodSync(path.join(envDir, 'automation-1.env'), 0o600);
-  // Dependencies already installed for this lockfile: no npm ci / browser install in these tests.
+  // Dependencies already installed for this lockfile: no npm ci in these tests.
   fs.mkdirSync(path.join(repo, 'node_modules'));
   const hash = createHash('sha256').update(fs.readFileSync(path.join(repo, 'package-lock.json'))).digest('hex');
   fs.writeFileSync(path.join(repo, 'node_modules/.qa-lock'), hash);
-  fs.writeFileSync(path.join(repo, 'node_modules/.qa-browsers'), hash);
   const cfg = { repoPool: pool, envDir, allowedHosts: ['staging.example.test'] } as ExecutorConfig;
   return { root, pool, repo, envDir, cfg };
 }

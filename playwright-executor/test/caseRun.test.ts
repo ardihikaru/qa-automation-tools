@@ -298,7 +298,9 @@ test('caseRun: second run skips npm ci when the lockfile hash matches; failures 
     return 1;
   }, calls);
   const res = await caseRun({ cfg: fx.cfg, signal: new AbortController().signal, runId: 'run-2', emit: () => undefined }, params(fx), deps);
-  assert.deepEqual(calls.map((c) => c.cmd), ['npx']);
+  // No npm ci, but the browser install still runs: a leftover .qa-browsers stamp from an older
+  // executor is ignored, because the cache may have lost the build after the stamp was written.
+  assert.deepEqual(calls.map((c) => [c.cmd, c.args[1]]), [['npx', 'install'], ['npx', 'test']]);
   assert.equal(res.exit_code, 1);
   assert.deepEqual([res.passed, res.failed, res.skipped], [0, 1, 2]);
 });
@@ -336,13 +338,13 @@ test('caseRun: abort kills the process group (TERM then KILL) and rejects', asyn
   fs.mkdirSync(path.join(fx.repo, 'node_modules'));
   const { createHash } = await import('node:crypto');
   fs.writeFileSync(path.join(fx.repo, 'node_modules/.qa-lock'), createHash('sha256').update(fs.readFileSync(path.join(fx.repo, 'package-lock.json'))).digest('hex'));
-  fs.copyFileSync(path.join(fx.repo, 'node_modules/.qa-lock'), path.join(fx.repo, 'node_modules/.qa-browsers'));
   const ctrl = new AbortController();
   const p = caseRun({ cfg: fx.cfg, signal: ctrl.signal, runId: 'r', emit: () => undefined }, params(fx), deps);
   setTimeout(() => ctrl.abort(new Error('run exceeded 1s timeout')), 30);
   await assert.rejects(p, /timeout/);
   assert.deepEqual(kills.map((k) => k[1]), ['SIGTERM', 'SIGKILL']);
-  assert.ok(kills.every((k) => k[0] === 1001));
+  // pid 1001 is the browser install (web spec); the hanging test run is pid 1002.
+  assert.ok(kills.every((k) => k[0] === 1002));
 });
 
 test('case_run through the queue records events and result', async () => {
@@ -377,7 +379,6 @@ test('caseRun: each instance reports to its own Brain Town and masks only its ow
   fs.writeFileSync(path.join(fx.repo, 'package-lock.json'), '{}');
   const stamp = createHash('sha256').update(fs.readFileSync(path.join(fx.repo, 'package-lock.json'))).digest('hex');
   fs.writeFileSync(path.join(fx.repo, 'node_modules/.qa-lock'), stamp);
-  fs.writeFileSync(path.join(fx.repo, 'node_modules/.qa-browsers'), stamp);
   const mk = (url: string, token: string, org: string) => ({ reporter: '/r/brain-town-reporter.cjs', url, token, org, product: 'p', products: {} });
   const cfg = {
     ...fx.cfg,
