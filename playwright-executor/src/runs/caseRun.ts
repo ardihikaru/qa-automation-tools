@@ -376,26 +376,19 @@ export async function caseRun(
   emit('info', 'validate', `case ${params.case_code}${params.repair !== undefined ? ` (repair attempt ${params.repair})` : ''}${params.record_video ? ' (with video evidence)' : ''}: ${params.spec_paths.length} spec(s), env ${envSource}`);
 
   const want = await ensureDeps(deps, ctx, repo, secrets);
-  if (want !== undefined) {
-    // The repo pins its own Playwright version, whose browser build may not be in the user's cache
-    // yet (web specs would fail to launch). Install it once per lockfile hash, only for web specs.
-    if (params.spec_paths.some((sp) => sp.startsWith('tests/web/'))) {
-      const bstamp = path.join(repo, 'node_modules', '.qa-browsers');
-      let bhave = '';
-      try {
-        bhave = fs.readFileSync(bstamp, 'utf8').trim();
-      } catch {
-        /* none yet */
-      }
-      if (bhave !== want) {
-        emit('info', 'install', 'installing the Playwright chromium build this repo needs');
-        const b = await runProc(deps, ctx, 'install', 'npx', ['playwright', 'install', 'chromium'], { cwd: repo, env: minimalEnv(deps.baseEnv), secrets });
-        if (b.code !== 0) {
-          emit('error', 'install', `playwright install failed (exit ${b.code})`);
-          throw new Error(`playwright install failed (exit ${b.code})`);
-        }
-        fs.writeFileSync(bstamp, want);
-      }
+  // The repo pins its own Playwright version, whose browser build may not be in the user's cache
+  // (web specs would fail to launch). Run the install on every web run instead of trusting a stamp:
+  // the cache can lose that build after the stamp was written (Playwright garbage-collects browser
+  // builds whose recorded package path is gone, e.g. a removed worktree), and a stamp would then
+  // skip the install forever. `playwright install` is idempotent and returns quickly when the
+  // build is already present.
+  if (want !== undefined && params.spec_paths.some((sp) => sp.startsWith('tests/web/'))) {
+    emit('info', 'install', 'ensuring the Playwright chromium build this repo needs');
+    const b = await runProc(deps, ctx, 'install', 'npx', ['playwright', 'install', 'chromium'], { cwd: repo, env: minimalEnv(deps.baseEnv), secrets });
+    // A failed install is fatal: the web spec could not launch a browser anyway.
+    if (b.code !== 0) {
+      emit('error', 'install', `playwright install failed (exit ${b.code})`);
+      throw new Error(`playwright install failed (exit ${b.code})`);
     }
   }
 
