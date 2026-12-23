@@ -274,6 +274,8 @@ type roleConv struct {
 	msgs []models.Message
 	sess *ReadSession
 	ref  ai.ConvRef
+	// splitRequired stays true after an oversize file was refused in this conversation.
+	splitRequired bool
 }
 
 type origEntry struct {
@@ -1202,6 +1204,19 @@ func (v *v2) writeContext(role string, sess *ReadSession) WriteContext {
 		Imports: v.imports, Validate: ValidateOptions{AllowedHosts: v.job.AllowedHosts, Fixtures: v.fixtures}}
 }
 
+// checkReply runs CheckReply for one conversation and remembers that a split became mandatory.
+func (v *v2) checkReply(role string, rc *roleConv, files []GeneratedFile) error {
+	// Carry the conversation's split state into the checks.
+	wc := v.writeContext(role, rc.sess)
+	wc.SplitRequired = rc.splitRequired
+	err := CheckReply(files, wc)
+	// Once set, the flag is never cleared for this conversation.
+	if errors.Is(err, ErrSplitRequired) {
+		rc.splitRequired = true
+	}
+	return err
+}
+
 // write puts the checked files of one reply on disk. A file that existed at prepare gets its
 // lint + format baseline before its first write (§7.2 check).
 func (v *v2) write(ctx context.Context, role string, files []GeneratedFile) error {
@@ -1357,7 +1372,7 @@ Reply with EITHER read requests OR your result, never both in one reply:
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing page objects already cover the case).
 Rules:
 - Write only src/web/<app>/**/*.ts of the case's app. An existing file may be modified only after this conversation was served it in full (it was given to you in full below, or NEED it); files over 20 KiB are read-only.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 - In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env or credential/DB helpers.
 - Protected files (config, fixtures, docs, .claude, package files, ...) are never written: if you need one, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - To delete an existing page object file (e.g. a duplicate the reviewer asked you to remove), list it in the HANDOFF's "deleted" (at most 4): only .ts files under src/web/<app>/ that existed before this job and that no other file imports (fix the importers first). Never answer BLOCKED because a file must be deleted.
@@ -1384,7 +1399,7 @@ Rules:
 - A test that creates data must register its removal with cleanup.add(...).
 - You may create helpers under tests/web/<APP>/ (web) or the case spec's folder (API), and, unless an APPROVED API CONTRACT LAYER is given below, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
 - Exception (insert-only): src/fixtures/api.fixtures.ts may be extended to expose a contract client on its host fixture (AGENTS.md 5.11), e.g. an import line, a type field and the client in the role's return object. NEED it in full first and send the whole file: you may only ADD lines; every existing line must stay exactly as it is and in the same order.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 `
 
 const apiSliceRules = `You are the CONTRACT SLICE role (API contract slice, SOP phase 2 of the API/GraphQL pipeline, docs/api-e2e-pipeline.md) of an automated pipeline. You write or audit the API contract layer one manual test case needs: operations, zod schemas, client methods, factories and kits. A separate reviewer checks your work; a separate spec role writes the test on top of it. You write NO spec.
@@ -1399,7 +1414,7 @@ Rules:
 - GraphQL: <module>.operations.ts with one defineOperation<TData, TVars>('Name', ...) constant per operation (from @api/core/graphql-client), selecting only the fields the case asserts; <module>.schemas.ts with strict zod schemas (no z.any(), no .passthrough() for asserted fields); an optional <module>.client.ts extending the module client pattern of the existing modules (e.g. src/api/graphql/his-backend/user/). REST: <service>.client.ts methods returning APIResponse (no status assertions in the client) and <service>.schemas.ts for success and error bodies.
 - No business assertions in clients or kits. Factories give valid unique data (uniqueId). Kits follow docs/kits-catalog.md and key teardown on the literal ids they created.
 - Write only src/api/<rest|graphql>/<service or endpoint>/**/*.ts of the case's lane (CONTRACT FOLDER below) and src/data/**/*.ts. An existing file may be modified only after this conversation was served it in full; files over 20 KiB are read-only. You delete no files.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 - Protected files (src/fixtures/**, src/api/core/**, config, docs, .claude, package files, *.db.ts, ...) are never written: wiring a client into a host fixture is not needed when the spec can construct the client with the request fixture (as the example specs do). If a protected change is truly required, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
 `
@@ -1917,7 +1932,7 @@ func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, err
 				refusal = fmt.Sprintf("HANDOFF app is %q; the case's app is %s", Clip(h.App, 60), v.app)
 			} else if !v.web && len(h.Deleted) > 0 {
 				refusal = "the contract slice deletes no files: leave HANDOFF deleted empty"
-			} else if err := CheckReply(rr.Files, v.writeContext(RoleSlice, v.slice.sess)); err != nil {
+			} else if err := v.checkReply(RoleSlice, v.slice, rr.Files); err != nil {
 				refusal = err.Error()
 			} else if err := v.checkDeletes(h.Deleted); err != nil {
 				refusal = err.Error()
@@ -2192,7 +2207,7 @@ func (v *v2) specRound(ctx context.Context, feedback string) error {
 			}
 		}
 		if refusal == "" {
-			if err := CheckReply(rr.Files, v.writeContext(RoleSpec, v.spec.sess)); err != nil {
+			if err := v.checkReply(RoleSpec, v.spec, rr.Files); err != nil {
 				refusal = err.Error()
 			}
 		}

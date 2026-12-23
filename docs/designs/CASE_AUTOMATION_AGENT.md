@@ -147,6 +147,7 @@ Conversation messages are visible to every `canVerify` user regardless of produc
 * **No blind rewrites**: modifying an existing file requires that this role conversation was served it unclipped (`servedFull`); an existing file over 20 KiB is read-only. Violations are refused replies.
 * Every file: `.ts`, ≤ 20 KiB, UTF-8, inside the worktree after `realpath`; ≤ 6 files per reply, ≤ 60 KiB in total.
 * **Adapter guard**: `poolRepo.WriteFile` gains a role argument and re-checks this table and the floor itself (it does not trust `caseauto`); the catalog file is written only through a separate `WriteCatalog(ws, epicFile, content)` that accepts only `docs/test-catalog/*.md`. The `runnableSpec` check stays for v1.
+- Mandatory split: a file over 20 KiB is refused, and from then on every file of that role conversation must be at most 10 KiB.
 
 ### 6.3 Imports
 
