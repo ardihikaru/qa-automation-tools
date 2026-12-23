@@ -59,6 +59,7 @@ func TestGuardedMigrationsAreKnown(t *testing.T) {
 		"CREATE TABLE IF NOT EXISTS ai_profiles",                 // AI Profiles (single-gate fallback chains)
 		"CREATE TABLE IF NOT EXISTS executor_workers",            // Multi-VM Playwright executor workers
 		"CREATE TABLE IF NOT EXISTS case_run_evidences",          // Local .webm video evidence storage
+		"ALTER TABLE ai_messages ADD COLUMN call_id",             // AI_CONVERSATIONS.md (request-reply status)
 	}
 	var got []string
 	for _, m := range migrations {

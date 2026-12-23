@@ -6,13 +6,15 @@ import { Link } from 'react-router-dom';
 import ConversationThread from '../../components/ConversationThread';
 import { ApiError, errorText, isAbort } from '../knowledge/api';
 import ArchiveButton from './ArchiveButton';
-import { ConvMessage, Conversation, conversationHref, conversationRole, formatBytes, getConversation, getJobConversation } from './api';
+import { ConvMessage, Conversation, LLMRequest, conversationHref, conversationRole, formatBytes, getConversation, getJobConversation } from './api';
 
 const POLL_MS = 2000;
 
 export default function JobConversationCard({ jobId, terminal }: { jobId: string; terminal: boolean }) {
   const [conv, setConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ConvMessage[]>([]);
+  // Request-reply rows: small, so every poll returns the whole list and replaces it.
+  const [requests, setRequests] = useState<LLMRequest[]>([]);
   const [restricted, setRestricted] = useState(false);
   const [roles, setRoles] = useState<Conversation[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -23,6 +25,7 @@ export default function JobConversationCard({ jobId, terminal }: { jobId: string
   useEffect(() => {
     seq.current = 0;
     setMessages([]);
+    setRequests([]);
     setConv(null);
     setRoles([]);
     setLoaded(false);
@@ -42,6 +45,7 @@ export default function JobConversationCard({ jobId, terminal }: { jobId: string
           const next = r.roles;
           setRoles((cur) => (sameRoles(cur, next) ? cur : next));
         }
+        setRequests((cur) => sameRequests(cur, r.requests ?? []) ? cur : (r.requests ?? []));
         const fresh = r.messages.filter((m) => m.seq > seq.current);
         if (fresh.length) {
           seq.current = Math.max(...fresh.map((m) => m.seq));
@@ -112,12 +116,16 @@ export default function JobConversationCard({ jobId, terminal }: { jobId: string
         ) : restricted ? (
           <p className="text-sm text-gray-600">Your role cannot read the messages of AI conversations.</p>
         ) : (
-          <ConversationThread messages={messages} conversationId={conv.id} />
+          <ConversationThread messages={messages} requests={requests} conversationId={conv.id} />
         )}
       </div>
     </section>
   );
 }
+
+/** Same request rows in the same state: keeps the array (and the thread's memo) when nothing changed. */
+const sameRequests = (a: LLMRequest[], b: LLMRequest[]) =>
+  a.length === b.length && a.every((r, i) => r.request_id === b[i].request_id && r.status === b[i].status && r.updated_at === b[i].updated_at);
 
 const sameRoles = (a: Conversation[], b: Conversation[]) =>
   a.length === b.length && a.every((c, i) => c.id === b[i].id && c.message_count === b[i].message_count && c.archived_at === b[i].archived_at);
@@ -167,6 +175,8 @@ function RoleThreads({ roles, terminal }: { roles: Conversation[]; terminal: boo
 
 function RoleThread({ conv, terminal }: { conv: Conversation; terminal: boolean }) {
   const [messages, setMessages] = useState<ConvMessage[]>([]);
+  // Request-reply rows: small, so every poll returns the whole list and replaces it.
+  const [requests, setRequests] = useState<LLMRequest[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
@@ -182,6 +192,7 @@ function RoleThread({ conv, terminal }: { conv: Conversation; terminal: boolean 
       try {
         const r = await getConversation(conv.id, seq.current, ac.signal);
         if (ac.signal.aborted) return;
+        setRequests((cur) => sameRequests(cur, r.requests ?? []) ? cur : (r.requests ?? []));
         const fresh = r.messages.filter((m) => m.seq > seq.current);
         if (fresh.length) {
           seq.current = Math.max(...fresh.map((m) => m.seq));
@@ -234,7 +245,7 @@ function RoleThread({ conv, terminal }: { conv: Conversation; terminal: boolean 
       ) : denied ? (
         <p className="text-sm text-gray-600">Your role cannot read the messages of AI conversations.</p>
       ) : (
-        <ConversationThread messages={messages} conversationId={conv.id} />
+        <ConversationThread messages={messages} requests={requests} conversationId={conv.id} />
       )}
     </div>
   );

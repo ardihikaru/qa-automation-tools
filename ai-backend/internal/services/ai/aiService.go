@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/qa-automation/ai-backend/internal/config"
 	"github.com/qa-automation/ai-backend/internal/models"
 )
@@ -161,12 +162,22 @@ func (s *Service) ChatMessages(ctx context.Context, messages []models.Message, o
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
+	// Fix the conversation up front, so request-reply status rows and the stored exchange
+	// land in the same conversation, tied together by one call ID.
+	ref := convRefOf(opts)
+	opts.Conversation = &ref
+	callID := uuid.NewString()
+	s.usageMu.Lock()
+	cs := s.convStore
+	s.usageMu.Unlock()
+	if rs, ok := cs.(RequestStore); ok && rs != nil {
+		opts.onRequest = requestObserver(ctx, rs, callID, opts)
+	}
 	start := time.Now()
 	res, err := s.provider.Chat(ctx, messages, opts)
 	latency := time.Since(start)
 	s.usageMu.Lock()
 	rec := s.recorder
-	cs := s.convStore
 	if err == nil {
 		s.lastUsage = res
 	}
@@ -189,7 +200,7 @@ func (s *Service) ChatMessages(ctx context.Context, messages []models.Message, o
 		rec.RecordCall(cr)
 	}
 	if cs != nil {
-		saveExchange(ctx, cs, messages, opts, res, err)
+		saveExchange(ctx, cs, callID, messages, opts, res, err)
 	}
 	if err != nil {
 		return "", err

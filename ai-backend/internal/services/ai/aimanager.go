@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,7 +29,7 @@ type AIManagerConfig struct {
 	Timeout    time.Duration // CLI-backed providers can take ~150s; default 180s
 }
 
-// aiManagerProvider calls POST {URL}/v1/chat. ai-manager's API is custom
+// aiManagerProvider calls POST {URL}/v1/chat in request-reply mode (X-Request-ID + polling). ai-manager's API is custom
 // (not OpenAI-compatible): request takes messages/prompt, reply carries `text`.
 type aiManagerProvider struct {
 	cfg        AIManagerConfig
@@ -113,26 +112,17 @@ func (p *aiManagerProvider) Chat(ctx context.Context, messages []models.Message,
 	if err != nil {
 		return ChatResult{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.URL+"/v1/chat", bytes.NewReader(body))
-	if err != nil {
-		return ChatResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(p.cfg.LoginID, p.cfg.SecretKey)
-
-	resp, err := p.httpClient.Do(req)
+	// Request-reply mode: submit, then poll the result instead of holding one long connection.
+	setAuth := func(req *http.Request) { req.SetBasicAuth(p.cfg.LoginID, p.cfg.SecretKey) }
+	status, raw, err := aiManagerAsyncCall(ctx, p.httpClient, p.cfg.URL, setAuth, body, 4<<20, opts.reportFor(p.cfg.Provider))
 	if err != nil {
 		return ChatResult{}, fmt.Errorf("ai-manager: %w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return ChatResult{}, fmt.Errorf("ai-manager: read body: %w", err)
-	}
 
+	// The final status/body have the same shape as a synchronous /v1/chat reply.
 	var out aiManagerChatResponse
 	_ = json.Unmarshal(raw, &out)
-	if resp.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		msg := out.Error
 		if msg == "" {
 			msg = strings.TrimSpace(string(raw))
@@ -140,7 +130,7 @@ func (p *aiManagerProvider) Chat(ctx context.Context, messages []models.Message,
 				msg = msg[:200]
 			}
 		}
-		return ChatResult{}, fmt.Errorf("ai-manager: status %d: %s", resp.StatusCode, msg)
+		return ChatResult{}, fmt.Errorf("ai-manager: status %d: %s", status, msg)
 	}
 	// The call reached ai-manager and may have cost money: keep the usage on rejections too.
 	res := ChatResult{

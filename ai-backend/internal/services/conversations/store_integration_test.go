@@ -213,3 +213,51 @@ func TestStoreKeepsReadResultStubs(t *testing.T) {
 		t.Fatalf("stub %q", ms[2].Content)
 	}
 }
+
+// Request-reply status rows: created before the exchange, updated in place, joined by call ID.
+func TestStoreKeepsRequestStatuses(t *testing.T) {
+	d := testdb.New(t)
+	ctx := context.Background()
+	st := &Store{DB: d, Screen: NewScreen("supersecretvalue")}
+	ref := ai.ConvRef{Kind: ai.ConvCall, Ref: "call-rr-1", Title: "classify-issue"}
+	upd := func(status string, httpStatus int, errText string) {
+		t.Helper()
+		u := ai.RequestUpdate{CallID: "11111111-2222-3333-4444-555555555555", Ref: ref, Feature: "classify-issue", Provider: "claude-v3",
+			RequestStatus: ai.RequestStatus{RequestID: "req-1", Status: status, HTTPStatus: httpStatus, Error: errText}}
+		if err := st.SaveRequest(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A running call already has a conversation (no messages yet) and one pending row.
+	upd(ai.RequestPending, 0, "")
+	it, err := GetByRef(ctx, d, ai.ConvCall, "call-rr-1")
+	if err != nil || it == nil || it.MessageCount != 0 {
+		t.Fatalf("conversation of a running call: %+v %v", it, err)
+	}
+	upd(ai.RequestProcessing, 0, "")
+	upd(ai.RequestFailed, 502, "upstream 502 token=supersecretvalue")
+	rs, err := Requests(ctx, d, it.ID)
+	if err != nil || len(rs) != 1 {
+		t.Fatalf("requests %+v %v", rs, err)
+	}
+	r := rs[0]
+	if r.Status != ai.RequestFailed || r.HTTPStatus == nil || *r.HTTPStatus != 502 || r.Error == nil || strings.Contains(*r.Error, "supersecretvalue") {
+		t.Errorf("request row %+v", r)
+	}
+
+	// The exchange stored afterwards carries the same call ID on its messages.
+	if err := st.SaveExchange(ctx, ai.Exchange{CallID: r.CallID, Ref: ref, Feature: "classify-issue",
+		Sent: []models.Message{{Role: "user", Kind: "prompt", Content: "hi"}}, Err: errors.New("upstream 502")}); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := Messages(ctx, d, it.ID, 0)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("messages %+v %v", ms, err)
+	}
+	for _, m := range ms {
+		if m.CallID != r.CallID {
+			t.Errorf("message %d call_id %q, want %q", m.Seq, m.CallID, r.CallID)
+		}
+	}
+}

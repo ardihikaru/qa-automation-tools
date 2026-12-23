@@ -26,7 +26,29 @@ export interface ConvMessage {
   kind: 'prompt' | 'message' | 'reply' | 'feedback' | 'refusal' | 'run_result' | 'rebuilt' | 'error' | 'read_request' | 'read_result' | 'handoff' | 'review' | string;
   content: string;
   created_at: string;
+  /** The LLM call this message belongs to; absent on messages stored before call IDs. */
+  call_id?: string;
 }
+
+/** Status of an ai-manager request-reply request; "abandoned" = the backend stopped waiting. */
+export type RequestStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'abandoned' | string;
+
+/** One ai-manager request-reply request of an LLM call (ai_llm_requests). */
+export interface LLMRequest {
+  request_id: string;
+  call_id: string;
+  /** Upstream provider the request was sent to (one per fallback step). */
+  provider: string;
+  status: RequestStatus;
+  /** Final HTTP status of the AI call; null while it runs. */
+  http_status: number | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** True while ai-manager may still answer the request. */
+export const isRunning = (r: LLMRequest) => r.status === 'pending' || r.status === 'processing';
 
 export interface Totals {
   conversations: number;
@@ -68,10 +90,10 @@ export const listConversations = (f: Record<string, string | number | undefined>
   api<ConversationPage>(`/api/conversations${qs(f)}`, { signal });
 
 export const getConversation = (id: number, sinceSeq = 0, signal?: AbortSignal) =>
-  api<{ conversation: Conversation; messages: ConvMessage[] }>(`/api/conversations/${id}${qs({ since_seq: sinceSeq || undefined })}`, { signal });
+  api<{ conversation: Conversation; messages: ConvMessage[]; requests?: LLMRequest[] }>(`/api/conversations/${id}${qs({ since_seq: sinceSeq || undefined })}`, { signal });
 
 export const getJobConversation = (jobId: string, sinceSeq = 0, signal?: AbortSignal) =>
-  api<{ conversation: Conversation | null; messages: ConvMessage[]; restricted?: boolean; roles?: Conversation[] }>(
+  api<{ conversation: Conversation | null; messages: ConvMessage[]; requests?: LLMRequest[]; restricted?: boolean; roles?: Conversation[] }>(
     `/api/jobs/${encodeURIComponent(jobId)}/conversation${qs({ since_seq: sinceSeq || undefined })}`,
     { signal },
   );

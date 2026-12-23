@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/qa-automation/ai-backend/internal/auth"
+	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/conversations"
 )
 
@@ -182,7 +183,18 @@ func (r *Router) getConversation(w http.ResponseWriter, req *http.Request, id in
 		convInternal(w, "messages", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"conversation": it, "messages": msgs})
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": it, "messages": msgs, "requests": convRequests(req, d, id)})
+}
+
+// convRequests returns the request-reply status rows of a conversation. A read error is logged
+// and yields an empty list: the messages are still worth showing.
+func convRequests(req *http.Request, d *db.DB, id int64) []conversations.Request {
+	rs, err := conversations.Requests(req.Context(), d, id)
+	if err != nil {
+		log.Printf("conversations: requests %d: %v", id, err)
+		return []conversations.Request{}
+	}
+	return rs
 }
 
 // handleJobConversation serves GET /api/jobs/{id}/conversation: one shape, {conversation, messages[, restricted]}.
@@ -224,6 +236,7 @@ func (r *Router) handleJobConversation(w http.ResponseWriter, req *http.Request,
 		return
 	}
 	out["messages"] = msgs
+	out["requests"] = convRequests(req, d, it.ID)
 	writeJSON(w, http.StatusOK, out)
 }
 

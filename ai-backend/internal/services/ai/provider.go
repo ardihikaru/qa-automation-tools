@@ -32,6 +32,18 @@ type ChatOpts struct {
 	// ReplyKind, when set, labels the stored reply (AI_CONVERSATIONS.md message kinds; the v2
 	// case automation's read_request, handoff, review). nil or "" = "reply".
 	ReplyKind func(reply string) string
+
+	// onRequest receives the request-reply status changes of this call (set by Service, read by
+	// the ai-manager providers; nil = nobody listens). Unexported: callers cannot set it.
+	onRequest func(provider string, st RequestStatus)
+}
+
+// reportFor returns the status callback for one ai-manager request sent to provider, or nil.
+func (o ChatOpts) reportFor(provider string) func(RequestStatus) {
+	if o.onRequest == nil {
+		return nil
+	}
+	return func(st RequestStatus) { o.onRequest(provider, st) }
 }
 
 // ChatResult is the provider-neutral reply of a chat call.
