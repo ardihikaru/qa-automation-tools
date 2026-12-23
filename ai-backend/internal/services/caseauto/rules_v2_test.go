@@ -1,6 +1,7 @@
 package caseauto
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -441,5 +442,31 @@ func TestCheckReplyKeepsExistingDeniedImports(t *testing.T) {
 	// A brand-new file gets no such allowance.
 	if err := CheckReply([]GeneratedFile{{Path: "src/web/app/new.page.ts", Content: old}}, v2WC(RoleSlice, nil)); err == nil {
 		t.Error("new file importing @config/env accepted")
+	}
+}
+
+// TestCheckReplySplitRequired covers the mandatory split of oversize files.
+func TestCheckReplySplitRequired(t *testing.T) {
+	// A file of n bytes that otherwise passes the source checks.
+	file := func(n int) []GeneratedFile {
+		c := "export const a = 1;\n//" + strings.Repeat("x", n)
+		return []GeneratedFile{{Path: "src/web/app/a.ts", Content: c[:n]}}
+	}
+	wc := v2WC(RoleSlice, nil)
+	// Over 20 KiB asks for a split.
+	if err := CheckReply(file(MaxWriteFileBytes+1), wc); !errors.Is(err, ErrSplitRequired) {
+		t.Fatalf("over 20 KiB: got %v", err)
+	}
+	// Between 10 and 20 KiB is fine before a split is required.
+	if err := CheckReply(file(MaxSplitChunkBytes+1), wc); err != nil {
+		t.Fatalf("before split: %v", err)
+	}
+	// Afterwards every file is limited to 10 KiB.
+	wc.SplitRequired = true
+	if err := CheckReply(file(MaxSplitChunkBytes+1), wc); !errors.Is(err, ErrSplitRequired) {
+		t.Fatalf("after split: got %v", err)
+	}
+	if err := CheckReply(file(MaxSplitChunkBytes), wc); err != nil {
+		t.Fatalf("10 KiB chunk: %v", err)
 	}
 }

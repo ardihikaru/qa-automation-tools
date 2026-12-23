@@ -25,7 +25,32 @@ const (
 	MaxWriteFileBytes  = 20 << 10 // per file, and the largest existing file a role may modify
 	MaxReplyFiles      = 6
 	MaxReplyTotalBytes = 60 << 10
+	// MaxSplitChunkBytes is the size limit of every file once a split is required.
+	MaxSplitChunkBytes = 10 << 10
 )
+
+// ErrSplitRequired marks a refusal that makes splitting into small files mandatory.
+var ErrSplitRequired = errors.New("split required")
+
+// splitHowTo tells the role how to split, so that existing importers keep working.
+const splitHowTo = "Keep the original path, its exported names and public methods, and move parts into new files beside it that the original imports (the case spec stays one file; move helpers out of it)."
+
+// checkSplit refuses a file over MaxWriteFileBytes and, after such a refusal, any file over MaxSplitChunkBytes.
+func checkSplit(files []GeneratedFile, required bool) error {
+	// The hard limit applies until a split is required; the chunk limit applies afterwards.
+	limit := MaxWriteFileBytes
+	if required {
+		limit = MaxSplitChunkBytes
+	}
+	// Report the first file over the active limit.
+	for _, f := range files {
+		if len(f.Content) > limit {
+			return fmt.Errorf("%w: %s is %d bytes, over %d KiB: you MUST split it into files of at most %d KiB each (at most %d files and %d KiB per reply). %s",
+				ErrSplitRequired, Clip(f.Path, 120), len(f.Content), limit>>10, MaxSplitChunkBytes>>10, MaxReplyFiles, MaxReplyTotalBytes>>10, splitHowTo)
+		}
+	}
+	return nil
+}
 
 // File kinds for imports (§6.3) and source checks (§6.4).
 const (
@@ -815,6 +840,8 @@ func sameSet(a, b []string) bool {
 type WriteContext struct {
 	Role  string
 	Guard GuardScope
+	// SplitRequired is true once this conversation had a file refused as too large.
+	SplitRequired bool
 	// Original returns a file's content at prepare (ok=false: it did not exist then).
 	Original func(rel string) (content []byte, ok bool)
 	// Created lists the files this job created (the spec role may modify only those).
@@ -840,6 +867,10 @@ type WriteContext struct {
 func CheckReply(files []GeneratedFile, wc WriteContext) error {
 	if len(files) > MaxReplyFiles {
 		return fmt.Errorf("at most %d files per reply (got %d)", MaxReplyFiles, len(files))
+	}
+	// Size is checked before the total, so an oversize file always gets the split instruction.
+	if err := checkSplit(files, wc.SplitRequired); err != nil {
+		return err
 	}
 	total := 0
 	for _, f := range files {
