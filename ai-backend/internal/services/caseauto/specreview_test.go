@@ -7,6 +7,9 @@ import (
 	"testing"
 )
 
+// policySpecPath is the case spec in its feature folder, as a job with a policy must write it.
+const policySpecPath = "tests/web/" + v2App + "/registration/TC-PATREG-020.spec.ts"
+
 const policySHA = "3333333333333333333333333333333333333333"
 
 // policyRig is a v2 rig whose manifest names a coding policy.
@@ -48,7 +51,7 @@ func sliceApproved() []string {
 }
 
 func TestV2PolicyReachesEveryRole(t *testing.T) {
-	r, j := policyRig(t, testPolicy, append(sliceApproved(), reply(v2SpecPath, policyWebSpec("")), policyReview(StatusApproved)), []RunResult{passedN(3)})
+	r, j := policyRig(t, testPolicy, append(sliceApproved(), reply(policySpecPath, policyWebSpec("")), policyReview(StatusApproved)), []RunResult{passedN(3)})
 	if _, err := r.m.Run(context.Background(), j); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
 	}
@@ -69,7 +72,7 @@ func TestV2PolicyReachesEveryRole(t *testing.T) {
 	if ref := r.refs()[3]; !strings.HasSuffix(ref, ":spec-reviewer-1") {
 		t.Errorf("spec review conversation %q", ref)
 	}
-	if p := r.llm.calls[3][0].Content; !strings.Contains(p, "FILE UNDER REVIEW automation:"+v2SpecPath) || !strings.Contains(p, "SPEC-RULES-MARKER") {
+	if p := r.llm.calls[3][0].Content; !strings.Contains(p, "FILE UNDER REVIEW automation:"+policySpecPath) || !strings.Contains(p, "SPEC-RULES-MARKER") {
 		t.Error("the spec reviewer did not get the spec and the spec rules")
 	}
 	rec := r.st.kv["coding_policy"].(PolicyRecord)
@@ -77,7 +80,7 @@ func TestV2PolicyReachesEveryRole(t *testing.T) {
 		t.Errorf("%+v", rec)
 	}
 	body := r.repo.prBodies[0]
-	for _, want := range []string{"# " + code, "`" + v2SpecPath + "` (baru, spec / helper)", rec.SHA, "Review spec terhadap coding policy: APPROVED", "--repeat-each=3", "TEST_ENV=local"} {
+	for _, want := range []string{"# " + code, "`" + policySpecPath + "` (baru, spec / helper)", rec.SHA, "Review spec terhadap coding policy: APPROVED", "--repeat-each=3", "TEST_ENV=local"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the PR body has no %q:\n%s", want, body)
 		}
@@ -108,12 +111,12 @@ func TestV2PolicyConfiguredButUnusable(t *testing.T) {
 
 func TestV2SpecReviewChangesAreFixedAndReviewedAgain(t *testing.T) {
 	r, j := policyRig(t, testPolicy, append(sliceApproved(),
-		reply(v2SpecPath, policyWebSpec("")),
-		policyReview(StatusChangesRequired, Finding{File: v2SpecPath, Line: 3, Policy: "ZZ-777", Rule: "no assertion", Fix: "assert the number"}),
-		reply(v2SpecPath, policyWebSpec("  await reg.open();\n")),
+		reply(policySpecPath, policyWebSpec("")),
+		policyReview(StatusChangesRequired, Finding{File: policySpecPath, Line: 3, Policy: "ZZ-777", Rule: "no assertion", Fix: "assert the number"}),
+		reply(policySpecPath, policyWebSpec("  await reg.open();\n")),
 		policyReview(StatusApproved),
 		// The run fails: the repaired spec is another content, so it is reviewed again.
-		reply(v2SpecPath, policyWebSpec("  await reg.checkIn();\n")),
+		reply(policySpecPath, policyWebSpec("  await reg.checkIn();\n")),
 		policyReview(StatusApproved)), []RunResult{flaky(), passedN(3)})
 	if _, err := r.m.Run(context.Background(), j); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
@@ -141,8 +144,8 @@ func TestV2SpecReviewChangesAreFixedAndReviewedAgain(t *testing.T) {
 func TestV2SpecReviewDoesNotConverge(t *testing.T) {
 	replies := sliceApproved()
 	for i := 0; i < 4; i++ {
-		replies = append(replies, reply(v2SpecPath, policyWebSpec(strings.Repeat("  await reg.open();\n", i))),
-			policyReview(StatusChangesRequired, Finding{File: v2SpecPath, Policy: "ZZ-101", Rule: "no assertion", Fix: "assert something real"}))
+		replies = append(replies, reply(policySpecPath, policyWebSpec(strings.Repeat("  await reg.open();\n", i))),
+			policyReview(StatusChangesRequired, Finding{File: policySpecPath, Policy: "ZZ-101", Rule: "no assertion", Fix: "assert something real"}))
 	}
 	r, j := policyRig(t, testPolicy, replies, nil)
 	_, err := r.m.Run(context.Background(), j)
@@ -156,7 +159,7 @@ func TestV2SpecReviewDoesNotConverge(t *testing.T) {
 
 func TestV2PolicyGateRefusesTheReply(t *testing.T) {
 	r, j := policyRig(t, testPolicy, append(sliceApproved(),
-		reply(v2SpecPath, policyWebSpec("  const a: any = 1;\n")), reply(v2SpecPath, policyWebSpec("")), policyReview(StatusApproved)), []RunResult{passedN(3)})
+		reply(policySpecPath, policyWebSpec("  const a: any = 1;\n")), reply(policySpecPath, policyWebSpec("")), policyReview(StatusApproved)), []RunResult{passedN(3)})
 	if _, err := r.m.Run(context.Background(), j); err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
 	}
@@ -173,14 +176,14 @@ func TestV2ResumeChecksTheSpecReview(t *testing.T) {
 			replies = []string{policyReview(StatusApproved)}
 		}
 		r, j := policyRig(t, testPolicy, replies, nil)
-		rj := resumeJob([]JobFile{{Path: mPO, Role: RoleSlice}, {Path: v2SpecPath, Role: RoleSpec}})
+		rj := resumeJob([]JobFile{{Path: mPO, Role: RoleSlice}, {Path: policySpecPath, Role: RoleSpec}})
 		rj.ProductRepos = j.ProductRepos
 		rj.V2.ReadRoots = append(rj.V2.ReadRoots, ReadRootRecord{Repo: "policy", SHA: policySHA})
 		spec := policyWebSpec("")
-		writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, v2SpecPath: spec})
+		writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, policySpecPath: spec})
 		digest := "stale"
 		if same {
-			digest = filesDigest([]string{v2SpecPath}, func(string) ([]byte, error) { return []byte(spec), nil })
+			digest = filesDigest([]string{policySpecPath}, func(string) ([]byte, error) { return []byte(spec), nil })
 		}
 		rj.V2.SpecReview = &SpecReviewRecord{Status: StatusApproved, Digest: digest}
 		if _, err := r.m.Resume(context.Background(), rj); err != nil {
@@ -196,5 +199,30 @@ func TestFillTemplateDoesNotExpandValues(t *testing.T) {
 	out, unknown := fillTemplate("{{a}} {{ b }} {{c}} {{c}}", map[string]string{"a": "{{b}}", "b": "B"})
 	if out != "{{b}} B  " || strings.Join(unknown, ",") != "c" {
 		t.Errorf("%q %v", out, unknown)
+	}
+}
+
+// A web spec goes into its feature folder, and a later reply cannot move it.
+func TestCaseSpecPathWithPolicy(t *testing.T) {
+	g := GuardScope{Code: code, Lane: LaneWeb, App: v2App}
+	check := func(p, at string, ix *PolicyIndex) error {
+		return CheckReply([]GeneratedFile{{Path: p, Content: policyWebSpec("")}}, WriteContext{Role: RoleSpec, Guard: g, Policy: ix, SpecPath: at,
+			Imports: func(string, string) map[string]bool { return map[string]bool{"@web/sutfe/registration.page": true} }})
+	}
+	ix := testIndex(t)
+	if err := check(policySpecPath, "", ix); err != nil {
+		t.Error(err)
+	}
+	if err := check(v2SpecPath, "", ix); err == nil || !strings.Contains(err.Error(), "feature folder") {
+		t.Errorf("a flat web spec: %v", err)
+	}
+	if err := check(v2SpecPath, "", nil); err != nil {
+		t.Errorf("without a policy: %v", err)
+	}
+	if err := check(policySpecPath, v2SpecPath, ix); err == nil || !strings.Contains(err.Error(), "stays there") {
+		t.Errorf("a moved spec: %v", err)
+	}
+	if err := check(v2SpecPath, v2SpecPath, ix); err != nil {
+		t.Errorf("the spec of an earlier job: %v", err)
 	}
 }

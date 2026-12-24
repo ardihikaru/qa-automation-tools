@@ -64,9 +64,10 @@ func ParseReply(reply string) (GeneratedFile, error) {
 	return GeneratedFile{Path: files[0][1], Content: blocks[0][1] + "\n"}, nil
 }
 
-// PathRe returns the only path pattern a generated spec may have for code.
+// PathRe returns the only path pattern a generated spec may have for code. A web spec may sit in a
+// feature folder below its app (tests/web/<app>/<feature>/).
 func PathRe(code string) *regexp.Regexp {
-	return regexp.MustCompile(`^tests/(?:web|api/rest|api/graphql/[a-z0-9][a-z0-9_-]{0,40})/[a-z0-9][a-z0-9_-]{0,40}/` + regexp.QuoteMeta(code) + `\.spec\.ts$`)
+	return regexp.MustCompile(`^tests/(?:web(?:/[a-z0-9][a-z0-9_-]{0,40})?|api/rest|api/graphql/[a-z0-9][a-z0-9_-]{0,40})/[a-z0-9][a-z0-9_-]{0,40}/` + regexp.QuoteMeta(code) + `\.spec\.ts$`)
 }
 
 // ValidateOptions are the facts a generated file is checked against.
@@ -83,7 +84,7 @@ type ValidateOptions struct {
 	// UpdatePath is set on an update: the file must be returned at exactly this existing path
 	// (which may be any runnable spec folder, e.g. tests/api/graphql/), instead of PathRe's.
 	UpdatePath string
-	// WebApps are the app folders under tests/web/ (his-frontend, apem-frontend, ...): the
+	// WebApps are the app folders under tests/web/ (sut-frontend, apem-frontend, ...): the
 	// automation repo's Playwright web projects only run tests/web/<app>/, so a web spec in any
 	// other folder (a feature name such as tests/web/admin/) is never found. Empty = not checked.
 	WebApps []string
