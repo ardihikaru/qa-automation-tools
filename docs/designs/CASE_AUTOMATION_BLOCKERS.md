@@ -32,6 +32,3 @@ The test case list has a **Blockers** column with one chip per blocker (the deta
 
 ## Not included
 Blockers do not stop **Create automation** or **Automate epic**. They inform the person who starts it.
-
-## Related fix
-A repo clone or checkout is refused with 409 while a job of the product is queued or running. `SyncBranches` removes every clean worktree it does not list, which includes the worktree of a running `case_create` job.

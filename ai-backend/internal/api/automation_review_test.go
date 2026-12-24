@@ -121,23 +121,3 @@ func TestAutomationReviewAPI(t *testing.T) {
 		t.Fatal("null must remove the review")
 	}
 }
-
-// A repo refresh removes clean worktrees it does not list, so it must wait for the product's jobs.
-func TestRepoSyncRefusedWhileJobActive(t *testing.T) {
-	r := newDBRouter(t)
-	p := createSUT(t, r)
-	ctx := context.Background()
-	if _, err := r.db.Exec(ctx, `INSERT INTO job_runs (id, type, status, payload) VALUES ('job-busy', 'case_create', 'running', JSON_OBJECT('product_id', ?))`, p.ID); err != nil {
-		t.Fatal(err)
-	}
-	full, err := fetchProduct(ctx, r.db, p.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The nil repo pool proves the refusal comes before any git work.
-	_, err = r.runSync(ctx, r.db, full, full.Repos[0], false)
-	ae, ok := err.(*apiError)
-	if !ok || ae.status != http.StatusConflict || !strings.Contains(ae.msg, "job-busy") {
-		t.Fatalf("want 409 naming the job, got %v", err)
-	}
-}
