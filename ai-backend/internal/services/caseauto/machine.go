@@ -843,21 +843,22 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 			return nil, m.fail(ctx, job, StepPush, "push failed: %v", err)
 		}
 	}
+	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s",
+		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, reviewNote(ap)))
+	url, ready, err := m.finalPR(ctx, job, r.ws, readyTitle(msg), body)
+	if err != nil {
+		return nil, m.fail(ctx, job, StepPR, "opening the pull request failed: %v", err)
+	}
 	// The commit a person approved, as pushed: GAOS runs the case after the merge only at this
-	// commit, and the auto-merge is pinned to it (GAOS_RELEASE_B.md §3.3). A value an earlier
-	// attempt of the job recorded was cleared before the commit.
+	// commit, and the auto-merge is pinned to it (GAOS_RELEASE_B.md §3.3). Read after finalPR:
+	// its rebase onto the base (CASE_AUTO_PR.md §3.3) may have rewritten and force-pushed HEAD.
+	// A value an earlier attempt of the job recorded was cleared before the commit.
 	pushed := ""
 	if hr, ok := m.Repo.(HeadReader); ok {
 		if sha, err := hr.HeadSHA(ctx, r.ws); err == nil && shaRe.MatchString(sha) {
 			pushed = sha
 			m.setPayload(ctx, job, "pushed_sha", sha)
 		}
-	}
-	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s",
-		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, reviewNote(ap)))
-	url, ready, err := m.finalPR(ctx, job, r.ws, readyTitle(msg), body)
-	if err != nil {
-		return nil, m.fail(ctx, job, StepPR, "opening the pull request failed: %v", err)
 	}
 	if ready {
 		m.readySignals(ctx, job, r.ws, url, fmt.Sprintf("Run on staging: %s (passed %d, failed %d, skipped %d).",
