@@ -1145,8 +1145,12 @@ func (p *poolRepo) LabelPR(ctx context.Context, ws caseauto.Workspace, prURL, la
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
 		return err
 	}
-	if err := p.r.repoPool.EnsureLabel(ctx, ws.Dir, prURL, label); err != nil {
-		return prHostErr(err)
+	// The ready label gets its colour and description. Any other label belongs to the repository:
+	// it is used as it is (GitHub creates a missing one).
+	if label == caseauto.ReadyLabel {
+		if err := p.r.repoPool.EnsureLabel(ctx, ws.Dir, prURL, label); err != nil {
+			return prHostErr(err)
+		}
 	}
 	return prHostErr(p.r.repoPool.LabelPR(ctx, ws.Dir, prURL, label))
 }
@@ -1154,10 +1158,6 @@ func (p *poolRepo) LabelPR(ctx context.Context, ws caseauto.Workspace, prURL, la
 func (p *poolRepo) UnlabelPR(ctx context.Context, ws caseauto.Workspace, prURL, label string) error {
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpOpenPR); err != nil {
 		return err
-	}
-	// gh refuses to remove a label the repository does not have yet.
-	if err := p.r.repoPool.EnsureLabel(ctx, ws.Dir, prURL, label); err != nil {
-		return prHostErr(err)
 	}
 	return prHostErr(p.r.repoPool.UnlabelPR(ctx, ws.Dir, prURL, label))
 }

@@ -399,10 +399,14 @@ func TestCheckSourceChangedLinesOnly(t *testing.T) {
 	if err := CheckSource("src/web/app/a.ts", dup, &old, nil); err == nil {
 		t.Fatal("duplicated violating line not checked")
 	}
-	// v1 forbidden patterns still apply to the whole file.
+	// The v1 forbidden patterns judge the changed lines too: an old eval does not refuse the
+	// write, a new one does.
 	oldEval := "eval('x');\n"
-	if err := CheckSource("src/web/app/a.ts", oldEval+"export {};\n", &oldEval, nil); err == nil {
-		t.Fatal("v1 forbidden pattern skipped on an existing file")
+	if err := CheckSource("src/web/app/a.ts", oldEval+"export {};\n", &oldEval, nil); err != nil {
+		t.Fatalf("an old forbidden pattern refused an unrelated change: %v", err)
+	}
+	if err := CheckSource("src/web/app/a.ts", oldEval+"eval('y');\n", &oldEval, nil); err == nil {
+		t.Fatal("a new forbidden pattern in an existing file was accepted")
 	}
 	got := ChangedLines("a\nb\nb\nc", "b\na\nb\nd\nb")
 	want := []bool{false, false, false, true, true}
@@ -413,7 +417,7 @@ func TestCheckSourceChangedLinesOnly(t *testing.T) {
 	}
 }
 
-// A registry such as his-frontend.app.ts already imports @config/env and the credential helpers.
+// A registry such as sut-frontend.app.ts already imports @config/env and the credential helpers.
 // The role must be able to write it back with its own edit; it still may not add a new denied import.
 func TestCheckReplyKeepsExistingDeniedImports(t *testing.T) {
 	const reg = "src/web/app/app.ts"

@@ -14,7 +14,7 @@ func TestCounterLimits(t *testing.T) {
 		limit int
 		msg   string
 	}{
-		CounterLLMCalls:         {40, "llm call budget spent"},
+		CounterLLMCalls:         {50, "llm call budget spent"},
 		CounterSliceFixes:       {3, "slice could not produce a valid page object"},
 		CounterReviewChanges:    {2, "review did not converge"},
 		CounterReviewerRefusals: {1, "reviewer reply invalid"},

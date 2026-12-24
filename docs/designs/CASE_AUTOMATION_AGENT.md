@@ -85,6 +85,7 @@ Rules, checked at `context` (any violation fails the job with the reason; the ma
 * All paths are repo-relative, no `..`, `realpath`-confined to the pinned checkout (and its `sub_dir`), not symlinks.
 * `protected` is added to the built-in floor (§6.2); `extra_imports` is added to the import allow-list but cannot name anything in the import deny floor (§6.3); `repeat_each.*` ∈ 1..3 (defaults web 3, api 1); `pr_template` is an automation-repo path or empty.
 * `always[].sections.<role>` lists heading prefixes; the backend serves, for that role, each section from a heading that starts with the prefix up to the next heading of the same or a higher level. A prefix that matches no heading fails the job at `context` (the SOP changed; the manifest must follow). An entry without `sections` is served whole. The full files stay readable through `NEED` (they are in the automation read root).
+* `coding_policy` (optional, `"<repo key>:<path>.json"`, for example `"policy:policies/index.json"` with a `repos` entry `policy`): the automation repo's coding policy, §17. Absent = no policy and no spec review. A build older than §17 refuses the unknown field, so deploy first and change the manifest after.
 * Each file used (manifest, prompts, `always`, app map) is recorded with its repo's SHA in `payload.agent_sources: [{repo, path, sha}]`, and every pinned read root with `payload.read_roots: [{repo, branch, sha}]`.
 
 ## 5. Read protocol
@@ -155,14 +156,15 @@ Conversation messages are visible to every `canVerify` user regardless of produc
   * spec: the bare/alias imports of the example specs (unchanged) and `@fixtures`;
   * page object: the bare/alias imports of the existing files under `src/web/<app>/` at `prepare`;
   * api/data helper: the bare/alias imports of the existing files in the same directory at `prepare`;
+  * the shared files of the project by alias, for every kind that may use them (`v2.shared`): `@api/core/*`, `@utils/*`, the contract files under `src/api/{rest,graphql}` and `src/data`, and `@web/<app>/**`. A file that itself reaches a process, the file system, the network, the environment, a database or credentials (`unsafeModuleRe`) is left out, unless the lane's existing files already import it;
   * plus `manifest.extra_imports.<kind>`.
-* **Deny floor** (wins over every allow-list, including `extra_imports` and imports that existing files happen to use): any `node:*` or Node built-in (`fs`, `path`, `child_process`, `os`, `net`, `http`, `https`, `crypto`, `vm`, `worker_threads`), `@config/env` and anything resolving to `config/env*`, `@utils/credentials` and anything resolving to `**/credentials*`, anything resolving to `**/*.db` / `**/*.db.ts`.
+* **Deny floor** (wins over every allow-list, including `extra_imports` and imports that existing files happen to use): any `node:*` or Node built-in (`fs`, `path`, `child_process`, `os`, `net`, `http`, `https`, `crypto`, `vm`, `worker_threads`) except `import { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'` (named imports of only these: random values and hashes reach nothing), `@config/env` and anything resolving to `config/env*`, `@utils/credentials` and anything resolving to `**/credential*`, anything resolving to `**/*.db` / `**/*.db.ts`.
 * Relative imports are resolved and must not land in a deny-floor file either.
 * The floor and the allow-list judge the imports a role **adds**. When a role rewrites an existing file, the specifiers that file already imported (for example a registry that imports `@config/env` and the credential helpers) are kept as they are and skipped; a new or changed specifier is checked in full. A new file has no such allowance.
 
 ### 6.4 Source checks
 
-All v1 `forbidden` patterns, the dynamic-import rule and the literal-host rule apply to every file, plus:
+All v1 `forbidden` patterns, the dynamic-import rule and the literal-host rule, plus:
 
 | Kind | Refused |
 |---|---|
@@ -170,7 +172,7 @@ All v1 `forbidden` patterns, the dynamic-import rule and the literal-host rule a
 | spec (`tests/**`) | in a web spec: `page.locator(`, `page.getBy`, `page.$(`, `request.(get\|post\|put\|patch\|delete\|fetch)(`; a file that calls a factory or a `create*` client method without any `cleanup.add(` |
 | page object (`src/web/**`) | `expect(` outside a method named `expectLoaded`; `xpath=` or a selector string starting with `//`; `.nth(`/`.first()`/`.last()` without a `// why:` comment on the same or previous line |
 
-For a file that existed at `prepare`, the rows of this table apply only to lines the role added or changed (a line diff against the `prepare` content); new files are checked whole. The v2 spec prompt does not contain v1's `systemRules` line that allows `process.env.NAME`.
+For a file that existed at `prepare`, every check of this section applies only to what touches a line the role added or changed (a line diff against the `prepare` content); new files are checked whole. What an existing file already holds never refuses a write: before, one `child_process` import in a shared helper made that file impossible to extend. In a file that already runs processes, a changed line that names the process function (the `child_process` import, or a constant built from it such as `const run = promisify(execFile)`) or lies inside such a call is refused (`checkProcessUse`); calling the file's own helpers is not. Outside `tests/`, the `.only/.skip/…` row matches only the runner (`test.skip`, `testInfo.fail`), not a property of that name. With a coding policy the gates of §17.4 are added. The v2 spec prompt does not contain v1's `systemRules` line that allows `process.env.NAME`.
 
 A refused file never reaches the disk; the reason goes back to the same role as a refused reply (§7.1).
 
@@ -180,7 +182,7 @@ A refused file never reaches the disk; the reason goes back to the same role as 
 
 | Counter | Scope | Limit | Counts | On exceeding |
 |---|---|---|---|---|
-| `llm_calls` | job | 40 | every `ChatMessages` call of every role | fail `llm call budget spent` |
+| `llm_calls` | job | 50 | every `ChatMessages` call of every role | fail `llm call budget spent` |
 | `slice_fixes` | one slice turn | 3 | refused slice replies + failed `check` after slice files | fail `slice could not produce a valid page object` |
 | `review_changes` | job (never reset) | 2 | reviews answered `CHANGES_REQUIRED` (the first review is review 1; a 3rd `CHANGES_REQUIRED` fails) | fail `review did not converge` |
 | `reviewer_refusals` | one review | 1 | refused reviewer replies | fail `reviewer reply invalid` |
@@ -188,9 +190,11 @@ A refused file never reaches the disk; the reason goes back to the same role as 
 | `po_requests` | job | 2 | `NEEDS_PAGE_OBJECT` answers | fail `page object requested too often` |
 | `change_rounds` | job | 2 | *Needs changes* answers (v1 `MaxChangeRounds`) | fail (unchanged v1 text) |
 
+| `spec_review_changes` | job (never reset) | 3 | spec reviews answered `CHANGES_REQUIRED` (§17.3; only with a coding policy) | fail `the spec review did not converge: <findings>` |
+
 Read requests are not calls of their own budget: each request reply is one `llm_calls` call and is limited by §5.1.
 
-**Prompt size**: one call's messages ≤ 160 KiB after redaction. The role's first prompt is assembled in this fixed order, with a 64 KiB cap on parts 1–2: (1) the role's `prompt` files, each clipped at 24 KiB; if part 1 alone exceeds 64 KiB the job fails at `context` (`role prompt too large`); (2) the role's `always` sections in manifest order, the last ones cut first, with a `warn` event naming what was cut; (3) the case, fixtures, client docs, examples, learned policies, existing page objects (v1 clips unchanged). Before a call over the cap, the backend replaces the oldest `read_result` messages of that conversation with `[read result dropped: <path>]` until it fits; if it still does not fit, the job fails (`prompt too large`). The reviewer's prompt never carries earlier reviews' read results.
+**Prompt size**: one call's messages ≤ 160 KiB after redaction. The role's first prompt is assembled in this fixed order, with a 64 KiB cap on parts 1–2: (1) the role's `prompt` files, each clipped at 24 KiB; if part 1 alone exceeds 64 KiB the job fails at `context` (`role prompt too large`); (2) the role's `always` sections in manifest order, the last ones cut first, with a `warn` event naming what was cut; (3) the case, fixtures, client docs, examples, learned policies, existing page objects (v1 clips unchanged). Before a call over the cap, the backend shortens that conversation, oldest first, until it fits (`FitMessages`): (a) files in the role's earlier replies that a later reply returned again, (b) `read_result` messages, as `[read result dropped: <path>]`, (c) earlier refusals, feedback and run results, (d) the role's earlier replies. The first prompt, the last message and the last reply with files are never cut; if it still does not fit, the job fails (`prompt too large`). The reviewer's prompt never carries earlier reviews' read results.
 
 ### 7.2 Steps
 
@@ -295,3 +299,33 @@ None open. Answered by the product owner on 2026-12-04:
 Rev 1 → rev 2 (zero-context review, 2026-12-04): import allow-list kept per kind with a deny floor (B1); no blind rewrites, unclipped reads in write scope (B2); counter table and per-call cap (M3, M12); `blocked` step (M4); no auto-merge for v2 stated (M5); `RepeatVerdict` and v1 skip regex kept (M6); changed-file checks with a baseline, mobile excluded, catalog table aligned and format-checked (M7); explicit standards file list, larger deny list, refusing secret screen, read-result visibility, honest §11 (M8); adapter guard, `WriteCatalog`, resume re-check (M9); spec role creates only, `*.db.ts` protected, `process.env` refused outright (M10); one v2 create per product (M11); nits: GREP truncation and symlinks, no network claim, check before every run, link base, pinned read-only worktrees.
 
 Rev 2 → rev 3 (second round): version decided at enqueue and v2 creates queued per product instead of a 409 (N1); prompt assembly order and per-role `always` sections (N2); typecheck-only baseline with empty `files`, lint/format baseline per modified file, page-object lint on changed lines (N3); read results stored as stubs instead of a visibility rule that could not work (M8); `alignCaseTable` exported and gate re-run; v1 `process.env` prompt line dropped for v2; read-root SHAs recorded.
+
+## 17. Coding policy (amendment, 2026-12-25)
+
+The automation repo's coding policy lives in its own repo as a JSON index (`policies[]` with `id`, `title`, `severity`, `status`, `scope`, `summary`, `expected_fix`). Before this change no role saw it: the roles got the SOP and a few sections of the guide, the spec was never reviewed by anyone but the run, and the refusals of §6 contradicted some of its rules. Code: `caseauto/policy.go`, `specreview.go`, `sourcegates.go`, `prbody.go`.
+
+### 17.1 Loading
+
+* The manifest's `coding_policy` names the index. Its repo is an ordinary `repos` entry: registered on the product, cloned, verified, pinned in a read-only worktree. Its commit is in `read_roots`, `agent_sources` and `payload.coding_policy {repo, path, sha, rules}`, and in the pull request.
+* `ParsePolicyIndex` keeps the active rules. The index's examples are never read (they may show a fake password, which would trip the secret screen), so the file is read confined but unscreened and every rule text that is used is screened.
+* **Configured but unusable is a failure at `context`, before any LLM call**: unreadable, not JSON, no active rule, a malformed or repeated id, a secret-like text, no rule for the work of this case, or blocker rules that do not fit.
+
+### 17.2 What each role gets
+
+`PolicyIndex.ForPaths` keeps a rule when its `scope` covers a file the role may write on this lane (`policyPaths`: page objects, contract files, specs, helpers). The slice role and its reviewer get the rules of the slice's files, the spec role and the spec reviewer those of the spec's. `RenderPolicy` writes at most 30 KiB: every blocker whole (summary and fix), the others with their summary, or only the title when there is no room (a `warn` names them).
+
+The block is marked as reference data. It changes no write rule, import rule, read root or reply format: those are code. Rules about commands, commits and protected files are not the model's to carry out.
+
+With a policy a first prompt stays under 3/4 of the call cap: files served only as context are replaced by a `NEED` hint, the last one first.
+
+### 17.3 Spec review
+
+`spec ─ check ─ spec review ─ run`. The `spec-reviewer` conversation gets the policy, the spec role's `always` sections, the case, the files under review in full and the approved page objects or contract layer. It answers as the reviewer of §6.1.
+
+* `CHANGES_REQUIRED` goes back to the spec conversation (`spec_review_changes`, 3; `spec_repairs` starts again for the fixes). Past the limit the job fails with the findings, which `CASE_AUTO_PR.md` puts on the draft pull request.
+* `payload.spec_review {status, changes, findings_count, findings, digest}`: `digest` is the SHA-256 of the spec role's files as reviewed. A repair after a failed run changes it, so the repaired spec is reviewed again before its run. `publish` refuses a digest that is not approved, and a resume reviews files that are not the approved ones.
+* `findings[].policy` is the id of the broken rule, for every reviewer. `CheckFindings` checks it against the loaded index: an unknown id is removed (also from the text) with a `warn`; the finding still counts. A finding without an id is a correctness problem and counts too.
+
+### 17.4 Gates
+
+Only what a line can decide without guessing, only on added or changed lines, comments and string contents masked where they could mislead: the type `any`, `@ts-ignore`/`@ts-nocheck`/`@ts-expect-error`, `z.any()`, `console.log`, `networkidle`; in `tests/**` also raw string tags, a tag in the title, a relative import that has an alias, `test`/`expect` from `@playwright/test`, and `Tag.destructive` without `skipUnlessDestructiveAllowed(`. The refusal names the rule id only when the loaded index has it. Everything else is the reviewers' work.

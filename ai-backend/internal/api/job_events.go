@@ -192,7 +192,7 @@ func (r *Router) handleJobEvents(w http.ResponseWriter, req *http.Request, jobID
 	if intFrom(p["agent_version"]) == caseauto.AgentVersion2 {
 		agent := map[string]any{"version": caseauto.AgentVersion2}
 		for _, k := range []string{"files", "handoffs", "review", "check", "check_baseline", "repeat_each", "counters",
-			"agent_sources", "read_roots", "epic_file", "run_verdict", "approval_card", "auto_merge"} {
+			"agent_sources", "read_roots", "epic_file", "run_verdict", "approval_card", "auto_merge", "spec_review", "coding_policy"} {
 			if v, ok := p[k]; ok {
 				agent[k] = v
 			}

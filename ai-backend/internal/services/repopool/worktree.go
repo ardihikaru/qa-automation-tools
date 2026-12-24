@@ -746,7 +746,7 @@ func (p *Pool) ReadyPR(ctx context.Context, wt, prURL, title, body string) error
 	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "ready", prURL); err != nil {
 		return err
 	}
-	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--title", title, "--body", body); err != nil {
+	if err := p.editPR(ctx, wt, prURL, title, &body); err != nil {
 		return fmt.Errorf("%w: %v", ErrEditAfterReady, err)
 	}
 	return nil
@@ -783,8 +783,7 @@ func (p *Pool) UnlabelPR(ctx context.Context, wt, prURL, label string) error {
 	if !labelRe.MatchString(label) {
 		return inputErr("invalid label")
 	}
-	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--remove-label", label)
-	return err
+	return p.removeLabel(ctx, wt, prURL, label)
 }
 
 // DraftPR turns a pull request back into a draft (`gh pr ready --undo`) and sets its title: a job
@@ -800,8 +799,7 @@ func (p *Pool) DraftPR(ctx context.Context, wt, prURL, title string) error {
 	if _, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "ready", "--undo", prURL); err != nil {
 		return err
 	}
-	_, err := run(ctx, wt, []string{wt}, 60*time.Second, "gh", "pr", "edit", prURL, "--title", title)
-	return err
+	return p.editPR(ctx, wt, prURL, title, nil)
 }
 
 // CommentPR adds a comment to a pull request (a failed job's reason on its draft). GitHub only.

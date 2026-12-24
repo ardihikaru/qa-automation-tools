@@ -29,7 +29,9 @@ const (
 const (
 	RoleSlice    = "slice"
 	RoleReviewer = "reviewer"
-	RoleSpec     = "spec"
+	// RoleSpecReviewer reviews the spec against the coding policy (specreview.go).
+	RoleSpecReviewer = "spec-reviewer"
+	RoleSpec         = "spec"
 )
 
 // Repeat bounds and defaults (§4, §7.2 run).
@@ -56,6 +58,9 @@ type Manifest struct {
 	ExtraImports ExtraImports      `json:"extra_imports"`
 	PRTemplate   string            `json:"pr_template"`
 	RepeatEach   RepeatEach        `json:"repeat_each"`
+	// CodingPolicy names the coding policy index ("<repo>:<path>.json", policy.go). "" = none: no
+	// role gets a policy block and the spec is not reviewed.
+	CodingPolicy string `json:"coding_policy,omitempty"`
 	// API is the API/GraphQL pipeline (the automation repo's docs/api-e2e-pipeline.md): the
 	// prompts and always files of its contract slice, contract reviewer and spec roles. Absent =
 	// an API case runs the spec role alone with the top-level prompts (no contract phase).
@@ -376,6 +381,18 @@ func (m *Manifest) Check(productRepos []string, automationRepo string) error {
 	if m.AppMap != "" {
 		if err := readable("app_map", m.AppMap); err != nil {
 			return err
+		}
+	}
+
+	// coding_policy (its repo is pinned like every other; the field itself makes the file readable
+	// by the backend, not by a role)
+	if m.CodingPolicy != "" {
+		rp, err := m.checkRepoPath(m.CodingPolicy)
+		if err != nil {
+			return fmt.Errorf("manifest: coding_policy: %v", err)
+		}
+		if !strings.HasSuffix(rp.Path, ".json") {
+			return errors.New("manifest: coding_policy must name the policy repo's JSON index")
 		}
 	}
 
