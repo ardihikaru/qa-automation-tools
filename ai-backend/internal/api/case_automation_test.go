@@ -365,3 +365,40 @@ func TestCaseGateCodes(t *testing.T) {
 		t.Fatalf("ok gate: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// The PR template a manifest names sits in a dot-directory; nothing else there becomes readable.
+func TestPoolRepoReadsThePRTemplate(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "x.md")
+	for p, body := range map[string]string{
+		filepath.Join(dir, ".qa-tool/pull-request-template.md"): "template",
+		filepath.Join(dir, ".github/pull_request_template.md"):  "gh",
+		filepath.Join(dir, ".github/workflows/ci.yml"):          "ci",
+		filepath.Join(dir, ".git/notes.md"):                     "git",
+		outside:                                                 "outside",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, ".qa-tool/link.md")); err != nil {
+		t.Fatal(err)
+	}
+	ws, p := caseauto.Workspace{Dir: dir}, &poolRepo{}
+	for rel, want := range map[string]string{".qa-tool/pull-request-template.md": "template", ".github/pull_request_template.md": "gh"} {
+		if b, err := p.ReadFile(ws, rel); err != nil || string(b) != want {
+			t.Errorf("ReadFile(%q) = %q, %v", rel, b, err)
+		}
+	}
+	for _, rel := range []string{".qa-tool/link.md", ".github/workflows/ci.yml", ".git/notes.md", ".qa-tool/../.git/notes.md"} {
+		if _, err := p.ReadFile(ws, rel); err == nil {
+			t.Errorf("ReadFile(%q) accepted", rel)
+		}
+	}
+	if err := writeConfinedFile(ws, ".qa-tool/pull-request-template.md", []byte("x")); err == nil {
+		t.Error("the template must stay read-only")
+	}
+}
