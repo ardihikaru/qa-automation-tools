@@ -9,7 +9,7 @@ import { config } from '../../config';
 test.describe('Skills View (/skills)', () => {
   
   test.beforeEach(async ({ page }) => {
-    await page.goto(`${config.dashboardUrl}/skills`);
+    await page.goto(`${config.dashboardUrl}/skills?view=checks`);
   });
 
   test('should load without errors', async ({ page }) => {
@@ -53,7 +53,7 @@ test.describe('Skills View (/skills)', () => {
       }
     });
 
-    await page.goto(`${config.dashboardUrl}/skills`);
+    await page.goto(`${config.dashboardUrl}/skills?view=checks`);
     await page.waitForLoadState('networkidle');
 
     const criticalErrors = errors.filter(e => 
