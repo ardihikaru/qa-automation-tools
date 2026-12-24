@@ -1009,12 +1009,16 @@ func resolveConfined(ws caseauto.Workspace, rel string) (string, error) {
 	return abs, nil
 }
 
+// dotDocRe are the Markdown files of a dot-directory a manifest may name as its PR template.
+var dotDocRe = regexp.MustCompile(`^\.(?:qa-tool|github)/[A-Za-z0-9][A-Za-z0-9._-]*\.md$`)
+
 func (p *poolRepo) ReadFile(ws caseauto.Workspace, rel string) ([]byte, error) {
 	var abs string
 	var err error
-	if rel == caseauto.ManifestPath {
-		// The v2 manifest lives in a dot-directory, which safeRelRe refuses by its leading dot.
-		// Only this exact path is let through, and only for reading; writes stay on confined.
+	if rel == caseauto.ManifestPath || dotDocRe.MatchString(rel) {
+		// The v2 manifest and the PR template it names live in a dot-directory, which safeRelRe
+		// refuses by its leading dot. Only the manifest and Markdown files directly in .qa-tool/ or
+		// .github/ are let through, and only for reading; writes stay on confined.
 		abs, err = resolveConfined(p.project(ws), rel)
 	} else {
 		abs, err = confined(p.project(ws), rel)
