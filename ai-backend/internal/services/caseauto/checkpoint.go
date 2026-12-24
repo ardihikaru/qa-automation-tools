@@ -22,6 +22,13 @@ type PRDrafter interface {
 	CommentPR(ctx context.Context, ws Workspace, prURL, body string) error
 }
 
+// BaseRebaser is optional on RepoOps (CASE_AUTO_PR.md §3.3): before a draft pull request is marked
+// ready, the job branch is rebased onto the latest origin/<Workspace.Base> and force-pushed with a
+// lease. rewrote reports whether the branch changed; an error keeps the pull request a draft.
+type BaseRebaser interface {
+	RebaseOnBase(ctx context.Context, ws Workspace) (rewrote bool, err error)
+}
+
 // checkpointer is the checkpoint state of one job run (Machine.cp).
 type checkpointer struct {
 	ws     Workspace
@@ -141,6 +148,20 @@ func (m *Machine) finalPR(ctx context.Context, job Job, ws Workspace, title, bod
 	d, ok := m.Repo.(PRDrafter)
 	if !ok || !cp.draft {
 		return cp.prURL, true, nil
+	}
+	// CASE_AUTO_PR.md §3.3: rebase onto the latest origin/<base> and force-push before ready; a
+	// branch that cannot be rebased stays a draft.
+	if rb, ok := m.Repo.(BaseRebaser); ok {
+		m.ev(ctx, job, "info", StepPR, "rebasing "+job.Branch+" onto origin/"+cp.ws.Base+" before marking the pull request ready")
+		rewrote, err := rb.RebaseOnBase(ctx, cp.ws)
+		if err != nil {
+			m.ev(ctx, job, "warn", StepPR, "the branch could not be rebased onto origin/"+cp.ws.Base+" ("+Clip(m.Redact.Redact(err.Error()), 300)+"); the pull request stays a draft")
+			m.setPayload(ctx, job, "pr_state", PRStateDraft)
+			return cp.prURL, false, nil
+		}
+		if rewrote {
+			m.ev(ctx, job, "info", StepPush, "rebased onto origin/"+cp.ws.Base+" and force-pushed "+job.Branch)
+		}
 	}
 	m.ev(ctx, job, "info", StepPR, "marking the pull request ready for review")
 	switch err := d.ReadyPR(ctx, cp.ws, cp.prURL, title, body); {

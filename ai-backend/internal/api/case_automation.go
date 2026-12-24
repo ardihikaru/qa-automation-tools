@@ -1104,6 +1104,15 @@ func (p *poolRepo) Push(ctx context.Context, ws caseauto.Workspace) error {
 	return p.r.repoPool.PushRepo(ctx, ws.Dir, ws.Branch, p.repo.RepoURL)
 }
 
+// RebaseOnBase implements caseauto.BaseRebaser (CASE_AUTO_PR.md §3.3): rebase the job branch onto
+// origin/<base> and force-push it with a lease. A force-push is a push: RepoOpPush gates it.
+func (p *poolRepo) RebaseOnBase(ctx context.Context, ws caseauto.Workspace) (bool, error) {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpPush); err != nil {
+		return false, err
+	}
+	return p.r.repoPool.RebaseOnBase(ctx, ws.Dir, ws.Branch, ws.Base)
+}
+
 // HeadSHA implements caseauto.HeadReader (GAOS_RELEASE_B.md §3.3).
 func (p *poolRepo) HeadSHA(ctx context.Context, ws caseauto.Workspace) (string, error) {
 	return p.r.repoPool.HeadSHA(ctx, ws.Dir)
