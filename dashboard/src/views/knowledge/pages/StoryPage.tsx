@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { Pencil } from 'lucide-react';
 import { StoryDetail } from '../api';
 import { EditAction, HistoryAction } from '../CatalogActions';
+import { NewCaseAction } from '../DraftEditAction';
 import { StoryDetailsAction, StorySections } from '../StoryAuthoring';
 import { CaseGridSection } from './CaseGrid';
 import EntityShell from './EntityShell';
@@ -21,6 +22,8 @@ export default function StoryPage({ ctx, e }: { ctx: PageCtx; e: StoryDetail }) 
   const writable = ctx.canWrite && !e.removed_at;
   // Synced stories are edited through an auto-merged pull request; drafts keep the draft dialog.
   const edit = writable && e.origin !== 'local';
+
+  const addCase = writable && <NewCaseAction pid={pid} epic={e.epic_code} story={e.code} onSaved={() => ctx.onChanged()} />;
 
   return (
     <EntityShell
@@ -59,18 +62,25 @@ export default function StoryPage({ ctx, e }: { ctx: PageCtx; e: StoryDetail }) 
           e={e}
           index={null}
           what="This user story has no test cases yet."
-          todo={(catalog, sync) => (
-            <>
-              Add test cases under <span className="font-mono text-[0.8125rem]">{e.code}</span> in {catalog}, then {sync}.
-            </>
-          )}
+          extra={addCase}
+          todo={(catalog, sync) =>
+            writable ? (
+              <>Add one here as a draft, then publish it from Local drafts in the knowledge base.</>
+            ) : (
+              <>
+                Add test cases under <span className="font-mono text-[0.8125rem]">{e.code}</span> in {catalog}, then {sync}.
+              </>
+            )
+          }
         />
       ) : (
         <>
           <CaseGridSection pid={pid} cases={live} storyText={{ [e.code]: e.text }} empty="No test cases for this story yet." />
 
           <section aria-labelledby="kb-todo" className="space-y-3">
-            <SectionHead id="kb-todo" title="Not automated yet" count={todo.length} />
+            <SectionHead id="kb-todo" title="Not automated yet" count={todo.length}>
+              {addCase}
+            </SectionHead>
             {todo.length ? (
               <div className="rounded-lg border border-gray-200 bg-white">
                 <CaseRows pid={pid} cases={todo} />

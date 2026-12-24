@@ -19,6 +19,7 @@ import { inputCls } from './styles';
 import { LangToggle, TranslateHint } from './TypingLang';
 import type { KbLang } from './lang';
 import { useAiEnabled } from '../../lib/ai';
+import { confirmDiscard } from '../../lib/confirmDiscard';
 
 export const areaCls = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent';
 const labelCls = 'block text-sm font-medium text-gray-700 mb-1';
@@ -352,7 +353,11 @@ export function StoryDetailsModal({ pid, code, onClose, onSaved }: { pid: number
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef(false);
+  const touched = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const requestClose = () => {
+    if (!saving && confirmDiscard(touched.current)) onClose();
+  };
 
   useEffect(() => {
     const ac = new AbortController();
@@ -415,8 +420,8 @@ export function StoryDetailsModal({ pid, code, onClose, onSaved }: { pid: number
   }
 
   return (
-    <Modal title={`Story details: ${code}`} onClose={() => !saving && onClose()} widthClass="max-w-5xl">
-      <form ref={formRef} onSubmit={submit} className="space-y-4" noValidate>
+    <Modal title={`Story details: ${code}`} onClose={requestClose} widthClass="max-w-5xl">
+      <form ref={formRef} onSubmit={submit} onChange={() => (touched.current = true)} className="space-y-4" noValidate>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex-1 min-w-[14rem] space-y-0.5">
             <p className="text-xs text-gray-500">Kept only in the QA tool (not written to the repo), for drafts and published stories alike.</p>
@@ -437,7 +442,12 @@ export function StoryDetailsModal({ pid, code, onClose, onSaved }: { pid: number
               <AutoGrowTextarea value={desc} onChange={(e) => setDesc(e.target.value)} minRows={4} maxHeight={360} className={areaCls} placeholder="What the user does, what the system does, the rules that matter for testing." />
             </label>
             <MermaidEditor id={`kb-flow-${code}`} value={flow} onChange={setFlow} />
-            <CaseLinksEditor pid={pid} rows={links} onChange={setLinks} storyCode={code} disabled={saving} />
+            <CaseLinksEditor pid={pid} rows={links}
+              onChange={(r) => {
+                touched.current = true;
+                setLinks(r);
+              }}
+              storyCode={code} disabled={saving} />
           </>
         )}
         {error && (
@@ -446,7 +456,7 @@ export function StoryDetailsModal({ pid, code, onClose, onSaved }: { pid: number
           </div>
         )}
         <div className="flex justify-end gap-2 pt-1">
-          <button type="button" className="btn btn-secondary" disabled={saving} onClick={onClose}>
+          <button type="button" className="btn btn-secondary" disabled={saving} onClick={requestClose}>
             Cancel
           </button>
           <SubmitButton type="submit" className="btn btn-primary" loading={saving} loadingLabel="Saving…" disabled={!base}>
@@ -458,14 +468,14 @@ export function StoryDetailsModal({ pid, code, onClose, onSaved }: { pid: number
   );
 }
 
-/** "Edit details" button for writers; the dialog renders in a portal (rows may hide actions with opacity). */
+/** "Edit flow and links" button for writers; the dialog renders in a portal (rows may hide actions with opacity). */
 export function StoryDetailsAction({ pid, code, onSaved, className = 'btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8' }: { pid: number; code: string; onSaved: (s: StoryDetail) => void; className?: string }) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   return (
     <>
       <button ref={btn} type="button" className={className} onClick={() => setOpen(true)}>
-        <Workflow className="w-4 h-4" aria-hidden="true" /> Edit details
+        <Workflow className="w-4 h-4" aria-hidden="true" /> Edit flow and links
       </button>
       {open &&
         createPortal(

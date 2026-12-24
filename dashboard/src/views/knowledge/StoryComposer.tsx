@@ -19,6 +19,7 @@ import {
   composeStory,
   errorText,
   isAbort,
+  isEmptyScenario,
   submitComposedStory,
 } from './api';
 import { selectCls } from './styles';
@@ -29,6 +30,7 @@ import { LangToggle } from './TypingLang';
 import { CaseLinksEditor, LinkRow, MermaidEditor, areaCls } from './StoryAuthoring';
 import type { KbLang } from './lang';
 import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
+import { confirmDiscard } from '../../lib/confirmDiscard';
 
 interface Props {
   pid: number;
@@ -48,6 +50,8 @@ interface NewCaseRow {
   priority: string;
   /** Why the AI proposed it (read-only hint). */
   reason?: string;
+  /** The flow's name for the case ("NEW-1"); the server puts the draft's code there. */
+  ref?: string;
 }
 
 const labelCls = 'block text-sm font-medium text-gray-700 mb-1';
@@ -138,7 +142,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
       setDescription(p.description);
       setFlow(p.flow_mermaid);
       setLinks(p.linked_cases.map((c) => ({ code: c.code, reason: c.reason ?? '', include: true, scenario: c.scenario, story_code: c.story_code, status: c.status })));
-      setNewCases(p.new_cases.map((c) => ({ key: ++rowKey, scenario: c.scenario, polarity: c.polarity || '+', level: c.level || 'WEB', priority: c.priority || 'P2', reason: c.reason })));
+      setNewCases(p.new_cases.map((c) => ({ key: ++rowKey, scenario: c.scenario, polarity: c.polarity || '+', level: c.level || 'WEB', priority: c.priority || 'P2', reason: c.reason, ref: c.ref })));
       setEdited(false);
       setSubmitError(null);
       setStep('review');
@@ -168,7 +172,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
     e?.preventDefault();
     if (inflight.current || composing) return;
     if (!storyText.trim()) return setSubmitError('The story text is required');
-    const empty = newCases.findIndex((c) => !c.scenario.trim());
+    const empty = newCases.findIndex((c) => isEmptyScenario(c.scenario));
     if (empty >= 0) return setSubmitError(`New test case ${empty + 1} has no scenario; fill it in or remove it`);
     if (newCases.length > MAX_NEW_CASES) return setSubmitError(`At most ${MAX_NEW_CASES} new test cases`);
     inflight.current = true;
@@ -182,7 +186,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
         description: description.trim(),
         flow_mermaid: flow.trim(),
         links: links.filter((l) => l.include).map((l) => ({ code: l.code, reason: l.reason.trim() })),
-        new_cases: newCases.map((c) => ({ scenario: c.scenario.trim(), polarity: c.polarity, level: c.level, priority: c.priority })),
+        new_cases: newCases.map((c) => ({ scenario: c.scenario.trim(), polarity: c.polarity, level: c.level, priority: c.priority, ref: c.ref })),
       });
       onCreated(s);
     } catch (err) {
@@ -195,7 +199,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
 
   function requestClose() {
     if (submitting) return;
-    if (step === 'review' && !window.confirm('Close the composer? The proposal is not saved.')) return;
+    if (!confirmDiscard(!!proposal || !!text.trim(), proposal ? 'Close the composer? The proposal is not saved.' : 'Close the composer? What you typed is lost.')) return;
     abort.current?.abort();
     onClose();
   }
@@ -212,6 +216,10 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
     </div>
   );
 
+  // Cases the flow still names although they were removed from the list.
+  const flowRefs = new Set(flow.match(/\bNEW-\d+\b/g) ?? []);
+  const orphanRefs = [...flowRefs].filter((r) => !newCases.some((c) => c.ref === r));
+
   const epicTitle = activeEpics.find((x) => x.code === epic)?.title;
 
   return (
@@ -221,7 +229,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
           <p className="text-sm text-gray-600 flex-1 min-w-[16rem]">
             {step === 'describe'
               ? 'Describe the story; the AI proposes the story text, how it works, a testing flow, existing test cases to reuse and new ones to write.'
-              : 'Review and edit the proposal. The story and the new test cases are created as drafts; reused test cases keep their own story and are only linked. The Indonesian version is generated automatically.'}
+              : 'Review and edit the proposal. The story and the new test cases are created as drafts; reused test cases keep their own story and are only linked. Write your changes in English; the Indonesian version is generated automatically.'}
           </p>
           <ComposerInfo />
         </div>
@@ -303,6 +311,11 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
                 {composeError}
               </div>
             )}
+            {!!proposal?.notes.length && (
+              <p role="status" className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 break-words">
+                {proposal.notes.join(' ')}
+              </p>
+            )}
             <fieldset disabled={composing || submitting} className="space-y-5 min-w-0">
               <div className="grid gap-4 lg:grid-cols-2">
                 <label className="block min-w-0">
@@ -341,6 +354,11 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
                   setFlow(v);
                 }}
               />
+              {orphanRefs.length > 0 && (
+                <p className="text-xs text-amber-800">
+                  The flow names {orphanRefs.join(', ')}, which {orphanRefs.length === 1 ? 'is' : 'are'} not in the new test cases below. Remove {orphanRefs.length === 1 ? 'it' : 'them'} from the flow.
+                </p>
+              )}
 
               <CaseLinksEditor
                 pid={pid}
@@ -360,7 +378,9 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
                   {newCases.map((c, i) => (
                     <li key={c.key} className="rounded-lg border border-gray-200 bg-white p-3 space-y-2 min-w-0">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-gray-500">New test case {i + 1}</span>
+                        <span className="text-xs font-medium text-gray-500">New test case {i + 1}
+                          {c.ref && <span className="font-normal"> ({c.ref} in the flow)</span>}
+                        </span>
                         <button
                           type="button"
                           className="inline-flex items-center gap-1 text-xs text-red-700 min-h-8 px-2 rounded hover:bg-red-50"

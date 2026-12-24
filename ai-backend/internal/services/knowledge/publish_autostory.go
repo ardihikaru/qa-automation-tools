@@ -111,7 +111,7 @@ func (s *Syncer) AttachAutoStories(ctx context.Context, pid int, epic, userID st
 				}
 			}
 			for _, c := range a.Cases {
-				if err := s.setCaseStory(ctx, tx, pid, c, a.Code); err != nil {
+				if err := s.setCaseStory(ctx, tx, pid, c, a.Code, epic); err != nil {
 					return err
 				}
 			}
@@ -124,8 +124,8 @@ func (s *Syncer) AttachAutoStories(ctx context.Context, pid int, epic, userID st
 	return plan, nil
 }
 
-// setCaseStory points one local draft case at a story and refreshes its content hash.
-func (s *Syncer) setCaseStory(ctx context.Context, tx *sql.Tx, pid int, code, story string) error {
+// setCaseStory points one local draft case at a story and its epic, and refreshes its content hash.
+func (s *Syncer) setCaseStory(ctx context.Context, tx *sql.Tx, pid int, code, story, epic string) error {
 	var c TestCase
 	var spec []byte
 	var auto int
@@ -136,9 +136,9 @@ FROM kb_test_cases WHERE product_id = ? AND code = ? AND origin = 'local' FOR UP
 		return err
 	}
 	_ = json.Unmarshal(spec, &c.SpecPaths)
-	c.Code, c.StoryCode, c.Automated = code, story, auto == 1
+	c.Code, c.StoryCode, c.EpicCode, c.Automated = code, story, epic, auto == 1
 	r := testCaseRow(c)
-	_, err = tx.ExecContext(ctx, `UPDATE kb_test_cases SET story_code = ?, content_hash = ? WHERE product_id = ? AND code = ? AND origin = 'local'`, story, r.hash(), pid, code)
+	_, err = tx.ExecContext(ctx, `UPDATE kb_test_cases SET story_code = ?, epic_code = ?, content_hash = ? WHERE product_id = ? AND code = ? AND origin = 'local'`, story, epic, r.hash(), pid, code)
 	return err
 }
 

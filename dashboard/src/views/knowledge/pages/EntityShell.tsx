@@ -2,7 +2,8 @@
 // coverage sentence, then the main column and a side column with details and notes.
 import { ReactNode } from 'react';
 import { ExternalLink, GitPullRequest, Lock, Pencil } from 'lucide-react';
-import { Coverage, EntityBase, EntityType, StoryDetail, TYPE_LABEL, TestCaseDetail } from '../api';
+import { Link } from 'react-router-dom';
+import { Coverage, EntityBase, EntityType, StoryDetail, TYPE_LABEL, TestCaseDetail, knowledgeHref } from '../api';
 import { DraftEditAction } from '../DraftEditAction';
 import { useEditKey } from '../editShortcut';
 import { coverageSentence } from '../coverage';
@@ -112,6 +113,21 @@ export default function EntityShell({ ctx, entity: e, title, titleText, crumbs, 
             />
           )}
         </div>
+        {local && !!draftTab && !removed && (
+          <p className="text-sm text-gray-500">
+            A draft: only in the QA tool, and {e.type === 'story' ? 'its test cases cannot' : 'it cannot'} be run or automated until published.
+            {ctx.canWrite && (
+              <>
+                {' '}
+                Publish it from Local drafts in the{' '}
+                <Link to={knowledgeHref(ctx.pid, draftTab)} className="text-primary-600 hover:underline">
+                  knowledge base
+                </Link>
+                .
+              </>
+            )}
+          </p>
+        )}
         {e.source_file && !e.source_url && (
           <p className="text-xs text-gray-400 font-mono break-all">
             {e.source_file}

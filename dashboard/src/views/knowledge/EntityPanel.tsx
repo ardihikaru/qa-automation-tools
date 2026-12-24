@@ -23,12 +23,14 @@ import {
   errorText,
   getEntity,
   isAbort,
+  movedTo,
   periodText,
   putAnnotation,
   relativeTime,
 } from './api';
 import { CaseStatusChip, CodeLabel, CoverageBar, ErrorNote, Loading, LocalBadge, MachineMark, ReleaseChip, RemovedBadge } from './ui';
 import { EditAction, HistoryAction } from './CatalogActions';
+import { NewCaseAction } from './DraftEditAction';
 import { LinkedFromStories, StoryDetailsAction, StorySections } from './StoryAuthoring';
 
 export interface Target {
@@ -463,6 +465,7 @@ function Body({ pid, e, onOpen, canWrite, onStorySaved }: { pid: number; e: Enti
                 ))}
               </ul>
             )}
+            {canWrite && !x.removed_at && <NewCaseAction pid={pid} epic={x.epic_code} story={x.code} onSaved={() => onStorySaved(x)} />}
           </Section>
           <StorySections
             pid={pid}
@@ -545,11 +548,15 @@ export default function EntityPanel({ pid, target, canWrite, reloadKey, onOpen, 
       })
       .catch((e) => {
         if (isAbort(e) || ac.signal.aborted) return;
+        const to = movedTo(e);
+        if (to) return onOpen({ type: target.type, code: to }); // published since: its repo code
         setEntity(null);
         setError({ msg: errorText(e, 'Could not load'), status: (e as { status?: number }).status });
         setLoading(false);
       });
     return () => ac.abort();
+    // `onOpen` changes with every URL change; only the target matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pid, target.type, target.code, reloadKey, retry]);
 
   const showing = entity && entity.type === target.type && entity.code === target.code ? entity : null;
@@ -644,6 +651,11 @@ export default function EntityPanel({ pid, target, canWrite, reloadKey, onOpen, 
           <p className="text-xs text-gray-400 font-mono break-all">
             {e.source_file}
             {e.source_line ? `:${e.source_line}` : ''}
+          </p>
+        )}
+        {local && draftable && !e.removed_at && (
+          <p className="text-xs text-gray-500">
+            Draft: only in the QA tool. {e.type === 'test_case' ? 'It cannot be run or automated until it is published' : 'Its test cases cannot be run or automated until they are published'} (Local drafts, at the top of the Knowledge page).
           </p>
         )}
         {repoEditable && (

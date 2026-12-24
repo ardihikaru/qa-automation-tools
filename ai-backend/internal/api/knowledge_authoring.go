@@ -79,7 +79,14 @@ func writeComposeError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.As(err, &ce):
 		log.Printf("knowledge: %v", err)
-		writeJSONError(w, http.StatusBadGateway, "the AI could not compose the story; nothing was saved. Try again in a moment")
+		switch {
+		case ce.Timeout:
+			writeJSONError(w, http.StatusGatewayTimeout, "the AI did not answer in time; nothing was saved. Try again, or describe a smaller story")
+		case ce.BadReply:
+			writeJSONError(w, http.StatusBadGateway, "the AI answered twice in a form that cannot be used; nothing was saved. Try again, or reword the description")
+		default:
+			writeJSONError(w, http.StatusBadGateway, "the AI service could not be reached or refused the request; nothing was saved. Try again in a moment, or write the story by hand")
+		}
 	default:
 		writeKnowledgeError(w, err)
 	}

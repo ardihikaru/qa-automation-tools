@@ -33,6 +33,7 @@ import {
   getEntityRaw,
   getTree,
   isAbort,
+  isEmptyScenario,
   listStories,
 } from './api';
 import { jobHref } from './CaseAutomation';
@@ -43,6 +44,7 @@ import FeaturePicker, { FeatureOption } from './FeaturePicker';
 import SearchSelect, { SelectOption } from '../../components/SearchSelect';
 import { codeNameOptions, storyOptions as storyPickerRows, withCurrent } from './pickerOptions';
 import { useAiEnabled } from '../../lib/ai';
+import { confirmDiscard } from '../../lib/confirmDiscard';
 
 export type EditTarget =
   | { kind: 'module_create'; parts: { code: string; name: string }[]; partCode?: string }
@@ -185,6 +187,10 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   const [error, setError] = useState<string | null>(null);
   const [started, setStarted] = useState<{ editId: number; jobId: number | string } | null>(null);
   const inflight = useRef(false);
+  const touched = useRef(false);
+  const requestClose = () => {
+    if (!saving && confirmDiscard(touched.current)) onClose();
+  };
   const formRef = useRef<HTMLFormElement>(null);
 
   // Prefill from the entity as stored: English fields plus their Indonesian texts, so the form
@@ -345,7 +351,7 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
     }
     if (isCase) {
       if (!STORY_ID_RE.test(storyCode)) return 'Pick the story of this test case';
-      if (!scenario.trim()) return 'Scenario is required';
+      if (isEmptyScenario(scenario)) return 'Scenario is required: write what follows Given, When and Then';
       if (bytes(scenario.trim()) > MAX_TEXT_BYTES) return 'Scenario is too long';
       if (specList.length > 20) return 'At most 20 spec paths';
       if (specList.some((s) => s.length > 300)) return 'A spec path is at most 300 characters';
@@ -468,8 +474,8 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
   const storyPickerOptions = storyOptions === null ? null : withCurrent(storyPickerRows(storyOptions), storyCode);
 
   return (
-    <Modal title={title} onClose={() => !saving && onClose()} widthClass={isFeatureForm || isStory || isCase ? 'max-w-2xl' : 'max-w-lg'}>
-      <form ref={formRef} onSubmit={submit} className="space-y-3" noValidate>
+    <Modal title={title} onClose={requestClose} widthClass={isFeatureForm || isStory || isCase ? 'max-w-2xl' : 'max-w-lg'}>
+      <form ref={formRef} onSubmit={submit} onChange={() => (touched.current = true)} className="space-y-3" noValidate>
         {statusTarget ? (
           <p className="text-sm text-gray-700 flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {statusTarget.from === statusTarget.to ? (
@@ -671,7 +677,7 @@ export default function CatalogEditModal({ pid, target, onClose, onDone }: Props
           </div>
         )}
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" className="btn btn-secondary" disabled={saving} onClick={onClose}>
+          <button type="button" className="btn btn-secondary" disabled={saving} onClick={requestClose}>
             Cancel
           </button>
           <SubmitButton type="submit" className="btn btn-primary" loading={saving} loadingLabel="Starting…" disabled={!loaded}>

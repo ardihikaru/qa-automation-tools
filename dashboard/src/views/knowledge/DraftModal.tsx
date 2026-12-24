@@ -15,7 +15,10 @@ import {
   TestCaseDetail,
   errorText,
   getEntityRaw,
+  isEmptyScenario,
+  listPublications,
   listStories,
+  newDraftCode,
   saveDraft,
 } from './api';
 import { inputCls, selectCls } from './styles';
@@ -27,6 +30,7 @@ import DraftInfoTip from './DraftInfo';
 import CaseFields from './CaseFields';
 import type { KbLang } from './lang';
 import { useAiEnabled } from '../../lib/ai';
+import { confirmDiscard } from '../../lib/confirmDiscard';
 
 export type DraftKind = 'story' | 'test_case';
 
@@ -35,6 +39,8 @@ interface Props {
   kind: DraftKind;
   /** Editing an existing local draft; absent for a new one. */
   existing?: StoryDetail | TestCaseDetail;
+  /** A new test case of this story: its epic and story are filled in. */
+  preset?: { epic: string; story: string };
   enums: Enums;
   epics: Epic[];
   /** `{code, name}` of active features, for the story's feature links; null while loading. */
@@ -54,24 +60,24 @@ const i18nText = (i: I18n | undefined, f: string) => {
   return x?.text && x.state !== 'missing' ? x.text : '';
 };
 
-export default function DraftModal({ pid, kind, existing, enums, epics, features, onClose, onSaved }: Props) {
+export default function DraftModal({ pid, kind, existing, preset, enums, epics, features, onClose, onSaved }: Props) {
   const { language } = useAuth();
   const editing = !!existing;
   const story = existing?.type === 'story' ? (existing as StoryDetail) : undefined;
   const tc = existing?.type === 'test_case' ? (existing as TestCaseDetail) : undefined;
   const activeEpics = epics.filter((e) => !e.removed_at);
 
-  const [code, setCode] = useState(existing?.code ?? 'L-');
-  const [epic, setEpic] = useState(existing ? (existing as StoryDetail | TestCaseDetail).epic_code : activeEpics[0]?.code ?? '');
+  const [code, setCode] = useState(() => existing?.code ?? newDraftCode(kind));
+  const [epic, setEpic] = useState(existing ? (existing as StoryDetail | TestCaseDetail).epic_code : preset?.epic ?? (activeEpics.length === 1 ? activeEpics[0].code : ''));
   // story
   const [text, setText] = useState(story?.text ?? '');
   const [featureCodes, setFeatureCodes] = useState<string[]>(story?.feature_codes ?? []);
   // test case
-  const [storyCode, setStoryCode] = useState(tc?.story_code ?? '');
+  const [storyCode, setStoryCode] = useState(tc?.story_code ?? preset?.story ?? '');
   const [scenario, setScenario] = useState(tc?.scenario ?? 'Given \nWhen \nThen ');
   const [polarity, setPolarity] = useState(tc?.polarity ?? enums.polarity[0] ?? '+');
   const [level, setLevel] = useState(tc?.level ?? enums.level[0] ?? '');
-  const [priority, setPriority] = useState(tc?.priority ?? enums.priority[1] ?? enums.priority[0] ?? '');
+  const [priority, setPriority] = useState(tc?.priority ?? enums.priority.find((p) => p === 'P2') ?? enums.priority[0] ?? '');
   const [status, setStatus] = useState(tc?.status ?? 'planned');
   const [specs, setSpecs] = useState((tc?.spec_paths ?? []).join('\n'));
   const [reasonCat, setReasonCat] = useState(tc?.reason_category ?? '');
@@ -84,29 +90,55 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   const [lang, setLang] = useState<KbLang>(aiOn ? language : 'en');
   const [base, setBase] = useState<Record<KbLang, string> | null>(null);
 
+  const [baseError, setBaseError] = useState<string | null>(null);
+  const [baseTry, setBaseTry] = useState(0);
+  // The open pull request that carries this draft: a change here would not reach it.
+  const [openPR, setOpenPR] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef(false);
+  const touched = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
 
-  // Move focus into the dialog (the code field, or the first enabled field when editing), so
+  // Move focus into the dialog (the first field to fill in: the code already has a value), so
   // Escape and Tab act on the modal rather than on the drawer behind it.
   useEffect(() => {
-    formRef.current?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button[aria-haspopup]:not([disabled])')?.focus();
+    formRef.current?.querySelector<HTMLElement>(preset ? 'textarea' : 'button[aria-haspopup]:not([disabled])')?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (!existing) return;
     const ac = new AbortController();
     const field = existing.type === 'story' ? 'text' : 'scenario';
+    setBaseError(null);
     getEntityRaw<StoryDetail | TestCaseDetail>(pid, existing.type, existing.code, ac.signal)
       .then((r) => {
         if (ac.signal.aborted) return;
         const en = (field === 'text' ? (r as StoryDetail).text : (r as TestCaseDetail).scenario) ?? '';
-        setBase({ en, id: i18nText(r.i18n, field) || en });
+        const b = { en, id: i18nText(r.i18n, field) || en };
+        setBase(b);
+        // The list text is in the user's language; the toggle may start on the other one (AI off).
+        if (field === 'text') setText(b[lang]);
+        else setScenario(b[lang]);
       })
-      // Without both texts the toggle only changes the language hint sent to the server.
-      .catch(() => undefined);
+      // Saving waits for the stored text: without it an untouched translation could be stored as the English one.
+      .catch((e) => !ac.signal.aborted && setBaseError(errorText(e, 'Could not load the stored text')));
+    return () => ac.abort();
+    // `lang` only picks the first prefill (the text and the toggle are disabled until then).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, existing, baseTry]);
+
+  useEffect(() => {
+    if (!existing) return;
+    const ac = new AbortController();
+    listPublications(pid, ac.signal)
+      .then((l) => {
+        const p = l.find((x) => x.codes?.[existing.code]);
+        if (!ac.signal.aborted && p?.state === 'pr_open') setOpenPR(p.pr_url || '');
+      })
+      .catch(() => undefined); // only a warning; the server decides
     return () => ac.abort();
   }, [pid, existing]);
 
@@ -121,6 +153,17 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
     }
     setLang(next);
   }
+
+  function pickEpic(v: string) {
+    touched.current = true;
+    if (v !== epic) setStoryCode(''); // a case belongs to a story of its own epic
+    setEpic(v);
+  }
+
+  const requestClose = () => {
+    if (!saving && confirmDiscard(touched.current)) onClose();
+  };
+  const loadingBase = editing && !base;
 
   /** An untouched text goes back in its stored English form. */
   const out = (v: string) => {
@@ -152,7 +195,7 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
       if (!text.trim()) return 'Story text is required';
       return null;
     }
-    if (!scenario.trim()) return 'Scenario is required';
+    if (isEmptyScenario(scenario)) return 'Scenario is required: write what follows Given, When and Then';
     if (specList.length > 20) return 'At most 20 spec paths';
     if (specList.some((s) => s.length > 300)) return 'A spec path is at most 300 characters';
     if (status === 'automated' && specList.length === 0) return 'An automated case needs at least one spec path';
@@ -163,19 +206,23 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
-    if (inflight.current) return;
+    if (inflight.current || loadingBase) return;
     const p = problem();
     if (p) return setError(p);
     inflight.current = true;
     setSaving(true);
     setError(null);
     try {
+      // A text nobody changed goes back in English and needs no conversion.
+      const cur = kind === 'story' ? text : scenario;
+      const untouched = !!base && out(cur) === base.en.trim();
+      const sentLang: KbLang = untouched ? 'en' : lang;
       const body =
         kind === 'story'
-          ? { code, lang, epic_code: epic, text: out(text), feature_codes: featureCodes }
+          ? { code, lang: sentLang, epic_code: epic, text: out(text), feature_codes: featureCodes }
           : {
               code,
-              lang,
+              lang: sentLang,
               epic_code: epic,
               story_code: storyCode.trim(),
               scenario: out(scenario),
@@ -201,15 +248,36 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
   const storyPicker = storyList && storyList.epic === epic ? withCurrent(storyOptions(storyList.items), storyCode) : null;
 
   return (
-    <Modal title={title} onClose={() => !saving && onClose()} headerExtra={<DraftInfoTip variant={kind} />}>
-      <form ref={formRef} onSubmit={submit} className="space-y-3" noValidate>
+    <Modal title={title} onClose={requestClose} headerExtra={<DraftInfoTip variant={kind} />}>
+      <form ref={formRef} onSubmit={submit} onChange={() => (touched.current = true)} className="space-y-3" noValidate>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex-1 min-w-[14rem] space-y-0.5">
             <p className="text-xs text-gray-500">Drafts live only in this app and never collide with synced codes. Publish them to add them to the automation repo.</p>
             <TranslateHint />
           </div>
-          <LangToggle value={lang} onChange={switchLang} />
+          <LangToggle value={lang} onChange={switchLang} disabled={loadingBase || saving} />
         </div>
+        {openPR !== null && (
+          <p role="status" className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            This draft is already in an open{' '}
+            {openPR ? (
+              <a href={openPR} target="_blank" rel="noreferrer" className="underline">
+                pull request
+              </a>
+            ) : (
+              'pull request'
+            )}
+            . Changes here do not reach it and are replaced by the repo version once it is merged. Change it in the pull request, or edit it after the merge and sync.
+          </p>
+        )}
+        {baseError && (
+          <div role="alert" className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2 break-words flex flex-wrap items-center gap-2">
+            {baseError}
+            <button type="button" className="btn btn-secondary text-xs px-2 py-1 min-h-8" onClick={() => setBaseTry((n) => n + 1)}>
+              Retry
+            </button>
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
             <span className={labelCls}>Code</span>
@@ -221,7 +289,7 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
               className={`${inputCls} w-full font-mono disabled:bg-gray-50`}
               aria-invalid={!editing && code.length > 2 && !LOCAL_CODE_RE.test(code)}
             />
-            <span className="block text-xs text-gray-500 mt-1">L- then A–Z, 0–9 or -</span>
+            <span className="block text-xs text-gray-500 mt-1">{editing ? 'Replaced by a US- or TC- code when it is published.' : 'Filled in for you; L- then A–Z, 0–9 or -. Replaced when it is published.'}</span>
           </label>
           <div>
             <span className={labelCls} aria-hidden="true">
@@ -231,7 +299,7 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
               aria-label="Epic"
               options={withCurrent(epicOptions(activeEpics), epic)}
               value={epic}
-              onChange={setEpic}
+              onChange={pickEpic}
               placeholder={activeEpics.length ? 'Pick an epic…' : 'No epics (sync first)'}
               searchPlaceholder="Search epics by code or title"
               emptyText={(q) => (q ? `No epic matches “${q}”.` : 'No epics (sync first).')}
@@ -243,10 +311,15 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
           <>
             <label className="block">
               <span className={labelCls}>Story</span>
-              <AutoGrowTextarea value={text} onChange={(e) => setText(e.target.value)} onSubmitKey={() => void submit()} minRows={4} className={areaCls} placeholder="As a … I want … so that …" />
+              <AutoGrowTextarea value={text} disabled={loadingBase} onChange={(e) => setText(e.target.value)} onSubmitKey={() => void submit()} minRows={4} className={areaCls} placeholder="As a … I want … so that …" />
               <span className="block text-xs text-gray-500 mt-1">{NEWLINE_HINT}</span>
             </label>
-            <FeaturePicker features={features} value={featureCodes} onChange={setFeatureCodes} label="Features" />
+            <FeaturePicker features={features} value={featureCodes} onChange={(v) => {
+                touched.current = true;
+                setFeatureCodes(v);
+              }}
+              label="Features"
+            />
           </>
         ) : (
           <>
@@ -258,7 +331,10 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
                 aria-label="Story"
                 options={storyPicker}
                 value={storyCode}
-                onChange={setStoryCode}
+                onChange={(v) => {
+                  touched.current = true;
+                  setStoryCode(v);
+                }}
                 clearable
                 placeholder="No story"
                 searchPlaceholder="Search stories by code or text"
@@ -268,7 +344,7 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
             </div>
             <label className="block">
               <span className={labelCls}>Scenario (Given / When / Then)</span>
-              <AutoGrowTextarea value={scenario} onChange={(e) => setScenario(e.target.value)} onSubmitKey={() => void submit()} minRows={4} className={`${areaCls} font-mono`} />
+              <AutoGrowTextarea value={scenario} disabled={loadingBase} onChange={(e) => setScenario(e.target.value)} onSubmitKey={() => void submit()} minRows={4} className={`${areaCls} font-mono`} />
               <span className="block text-xs text-gray-500 mt-1">{NEWLINE_HINT}</span>
             </label>
             <CaseFields
@@ -309,10 +385,10 @@ export default function DraftModal({ pid, kind, existing, enums, epics, features
           </div>
         )}
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" className="btn btn-secondary" disabled={saving} onClick={onClose}>
+          <button type="button" className="btn btn-secondary" disabled={saving} onClick={requestClose}>
             Cancel
           </button>
-          <SubmitButton type="submit" className="btn btn-primary" loading={saving} loadingLabel="Saving…">
+          <SubmitButton type="submit" className="btn btn-primary" loading={saving} loadingLabel={lang === 'id' ? 'Translating and saving…' : 'Saving…'} disabled={loadingBase}>
             {editing ? 'Save' : 'Create draft'}
           </SubmitButton>
         </div>

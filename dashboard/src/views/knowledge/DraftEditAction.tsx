@@ -4,7 +4,7 @@
 // table of drafts costs nothing until someone clicks Edit.
 import { ReactNode, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Plus } from 'lucide-react';
 import { EntityDetail, Enums, Epic, StoryDetail, TestCaseDetail, errorText, getEntity, getSummary, getTree, isAbort, listEpics } from './api';
 import DraftModal, { DraftKind } from './DraftModal';
 import Modal from '../../components/Modal';
@@ -131,6 +131,61 @@ export function DraftEditAction({
         {text}
       </button>
       {open && <DraftEditDialog pid={pid} kind={kind} code={code} entity={entity} onClose={() => setOpen(false)} onSaved={onSaved} />}
+    </>
+  );
+}
+
+/** The draft dialog for a new test case of one story: epic and story are filled in. */
+function NewCaseDialog({ pid, epic, story, onClose, onSaved }: { pid: number; epic: string; story: string; onClose: () => void; onSaved: (e: EntityDetail) => void }) {
+  const [data, setData] = useState<{ enums: Enums; epics: Epic[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const ac = new AbortController();
+    Promise.all([getSummary(pid, ac.signal), listEpics(pid, false, ac.signal)])
+      .then(([s, epics]) => !ac.signal.aborted && setData({ enums: s.enums, epics }))
+      .catch((e) => !ac.signal.aborted && !isAbort(e) && setError(errorText(e, 'Could not load the form')));
+    return () => ac.abort();
+  }, [pid]);
+  return createPortal(
+    data ? (
+      <DraftModal pid={pid} kind="test_case" preset={{ epic, story }} enums={data.enums} epics={data.epics} features={null} onClose={onClose} onSaved={onSaved} />
+    ) : (
+      <Modal title={`New test case for ${story}`} onClose={onClose}>
+        {error ? (
+          <p role="alert" className="text-sm text-red-700">
+            {error}
+          </p>
+        ) : (
+          <p role="status" className="flex items-center gap-2 text-sm text-gray-600">
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> Loading…
+          </p>
+        )}
+      </Modal>
+    ),
+    document.body,
+  );
+}
+
+/** "Add test case" on a story: creates a local draft case linked to it. */
+export function NewCaseAction({ pid, epic, story, onSaved }: { pid: number; epic: string; story: string; onSaved: (e: EntityDetail) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className={textBtn} title={`Write a test case draft for ${story}`} onClick={() => setOpen(true)}>
+        <Plus className="w-4 h-4" aria-hidden="true" /> Add test case
+      </button>
+      {open && (
+        <NewCaseDialog
+          pid={pid}
+          epic={epic}
+          story={story}
+          onClose={() => setOpen(false)}
+          onSaved={(e) => {
+            setOpen(false);
+            onSaved(e);
+          }}
+        />
+      )}
     </>
   );
 }

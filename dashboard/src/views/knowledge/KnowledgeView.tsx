@@ -75,6 +75,9 @@ export default function KnowledgeView() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [epics, setEpics] = useState<Epic[]>([]);
   const [features, setFeatures] = useState<{ code: string; name: string }[] | null>(null);
+  // What the forms and filters could not load ('' = fine): without it they would claim there are none.
+  const [epicsError, setEpicsError] = useState('');
+  const [featuresError, setFeaturesError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [panelKey, setPanelKey] = useState(0);
   const [visited, setVisited] = useState<Set<TabId>>(() => new Set([tab]));
@@ -116,8 +119,11 @@ export default function KnowledgeView() {
     if (!validId || !summary?.configured) return;
     const ac = new AbortController();
     listEpics(pid, false, ac.signal)
-      .then(setEpics)
-      .catch(() => undefined);
+      .then((e) => {
+        setEpics(e);
+        setEpicsError('');
+      })
+      .catch((e) => !ac.signal.aborted && setEpicsError(errorText(e, 'Could not load the epics')));
     return () => ac.abort();
   }, [pid, validId, summary?.configured, refreshKey]);
 
@@ -127,17 +133,18 @@ export default function KnowledgeView() {
     if (!needFeatures || features || !validId) return;
     const ac = new AbortController();
     getTree(pid, false, ac.signal)
-      .then((t) =>
+      .then((t) => {
+        setFeaturesError('');
         setFeatures(
           t.parts
             .flatMap((p) => p.modules.flatMap((m) => [...m.features_without_submodule, ...m.submodules.flatMap((s) => s.features)]))
             .filter((f) => !f.removed_at)
             .map((f) => ({ code: f.code, name: f.name })),
-        ),
-      )
-      .catch(() => undefined);
+        );
+      })
+      .catch((e) => !ac.signal.aborted && setFeaturesError(errorText(e, 'Could not load the features')));
     return () => ac.abort();
-  }, [needFeatures, features, pid, validId]);
+  }, [needFeatures, features, pid, validId, refreshKey]);
 
   // Paging: `?size=` is shared by every tab; `?page=` belongs to the open tab. Other tabs keep
   // their page here and get it back in the URL when they are opened again.
@@ -349,6 +356,7 @@ export default function KnowledgeView() {
 
         {canWrite && summary.configured && <DraftsPanel pid={pid} refreshKey={refreshKey} onChanged={() => setRefreshKey((n) => n + 1)} />}
 
+        {(epicsError || featuresError) && <ErrorNote onRetry={() => setRefreshKey((n) => n + 1)}>{[epicsError, featuresError].filter(Boolean).join(' ')}</ErrorNote>}
         {sync.error && <ErrorNote>{sync.error}</ErrorNote>}
         {sync.note && (
           <p role="status" className="text-sm text-blue-800 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
