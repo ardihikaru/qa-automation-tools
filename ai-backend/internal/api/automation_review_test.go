@@ -76,6 +76,13 @@ func TestAutomationReviewAPI(t *testing.T) {
 	}
 	vcall(t, r, ann, http.MethodPut, base+"/test-cases/NOPE-999/automation-review", two, http.StatusNotFound)
 
+	// Stored while the AI service acts as Ann: the name says so.
+	via := ann
+	via.Impersonator = &auth.Actor{ID: "u-svc", Username: "ai-service", Role: "Service"}
+	if got := vcall(t, r, via, http.MethodPut, url, two, http.StatusOK); got["reviewed_by_name"] != "Ann (via ai-service)" {
+		t.Fatalf("impersonated reviewer: %v", got["reviewed_by_name"])
+	}
+
 	// Several blockers on one case; the duplicate is dropped and the text trimmed.
 	got := vcall(t, r, ann, http.MethodPut, url, two, http.StatusOK)
 	bl := got["blockers"].([]any)

@@ -26,6 +26,7 @@ An automated case shows no blockers, even when a row still exists.
 | `test-cases?blocker=` | GET | `any`, `none`, `unreviewed` or a kind; only cases that are not automated |
 
 Test case items carry `automation_review: {blockers, reviewed_by_name, reviewed_at, stale} | null`.
+A review stored while impersonating is named `<person> (via <signed-in account>)`.
 
 ## Dashboard
 The test case list has a **Blockers** column with one chip per blocker (the detail is the tooltip) and a filter kept in the URL (`?blocker=`). The test case page lists every blocker with its detail; writers add and remove them.
