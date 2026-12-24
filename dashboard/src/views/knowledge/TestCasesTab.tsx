@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Bot, Pencil, Search, StickyNote } from 'lucide-react';
 import { Enums, Epic, Page, TestCase, Verification, entityHref, listTestCases, listVerifiers } from './api';
+import { BLOCKER_FILTERS, BlockerChips } from './Blockers';
 import { VerdictIcon, useVerify } from './Verification';
 import { formatInZone, useSystemTimezone } from '../../lib/time';
 import SubmitButton from '../../components/SubmitButton';
@@ -93,11 +94,12 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
   const [bump, setBump] = useState(0);
   const tz = useSystemTimezone();
   const epicOpts = useMemo(() => epicOptions(epics), [epics]);
-  // Verification filters live in the URL (?verified=, ?verified_by=) so a link or reload keeps them.
+  // Verification filters live in the URL and the blocker filter (?verified=, ?verified_by=, ?blocker=) so a link or reload keeps them.
   const [sp, setSp] = useSearchParams();
   const verified = VERIFIED_OPTS.some(([v]) => v === sp.get('verified')) ? (sp.get('verified') as string) : '';
   const verifiedBy = verified === 'none' ? '' : (sp.get('verified_by') ?? '');
-  const setUrlFilter = (k: 'verified' | 'verified_by', v: string) =>
+  const blocker = BLOCKER_FILTERS.some(([v]) => v === sp.get('blocker')) ? (sp.get('blocker') as string) : '';
+  const setUrlFilter = (k: 'verified' | 'verified_by' | 'blocker', v: string) =>
     setSp(
       (cur) => {
         const n = new URLSearchParams(cur);
@@ -113,12 +115,12 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
   const q = useDebounced(query.trim(), 300);
   const t = useDebounced(tag.trim(), 300);
 
-  useResetOnChange(JSON.stringify([q, status, level, priority, epic, automated, origin, t, includeRemoved, verified, verifiedBy]), () => paging.setPage(1, true));
+  useResetOnChange(JSON.stringify([q, status, level, priority, epic, automated, origin, t, includeRemoved, verified, verifiedBy, blocker]), () => paging.setPage(1, true));
 
-  const filter = { q, status, level, priority, epic, automated, origin, tag: t, include_removed: includeRemoved, verified, verified_by: verifiedBy, page, page_size: size };
+  const filter = { q, status, level, priority, epic, automated, origin, tag: t, include_removed: includeRemoved, verified, verified_by: verifiedBy, blocker, page, page_size: size };
   const { data, loading, error, reload } = useLoad<Page<TestCase>>(`${pid}:${JSON.stringify(filter)}:${refreshKey}:${bump}`, (s) => listTestCases(pid, filter, s));
   useClampPage(paging, data?.total);
-  const filtered = !!(q || status || level || priority || epic || automated || origin || t || verified || verifiedBy);
+  const filtered = !!(q || status || level || priority || epic || automated || origin || t || verified || verifiedBy || blocker);
 
   const enumSelect = (label: string, value: string, set: (v: string) => void, opts: string[]) => (
     <select value={value} onChange={(e) => set(e.target.value)} aria-label={label} className={selectCls}>
@@ -166,6 +168,13 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
           <option value="1">Automated</option>
           <option value="0">Not automated</option>
         </select>
+        <select value={blocker} onChange={(e) => setUrlFilter('blocker', e.target.value)} aria-label="Blockers" className={selectCls}>
+          {BLOCKER_FILTERS.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
         <select value={verified} onChange={(e) => setUrlFilter('verified', e.target.value)} aria-label="Verification" className={selectCls}>
           {VERIFIED_OPTS.map(([v, l]) => (
             <option key={v} value={v}>
@@ -197,7 +206,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
 
       {data && data.items.length > 0 && (
         <div className={`card overflow-x-auto ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
-          <table className={`w-full ${canWrite ? 'min-w-[101rem]' : 'min-w-[96rem]'} table-fixed text-sm`}>
+          <table className={`w-full ${canWrite ? 'min-w-[115rem]' : 'min-w-[110rem]'} table-fixed text-sm`}>
             <colgroup>
               <col className="w-[11rem]" />
               <col />
@@ -206,6 +215,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
               <col className="w-[4.5rem]" />
               <col className="w-[3rem]" />
               <col className="w-[8rem]" />
+              <col className="w-[14rem]" />
               <col className="w-[13rem]" />
               <col className="w-[4.5rem]" />
               <col className="w-[10rem]" />
@@ -221,6 +231,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                 <th className="px-3 py-2 font-medium">Priority</th>
                 <th className="px-3 py-2 font-medium" title="Polarity">±</th>
                 <th className="px-3 py-2 font-medium">Status</th>
+                <th className="px-3 py-2 font-medium" title="What stops it from being automated">Blockers</th>
                 <th className="px-3 py-2 font-medium">Automation</th>
                 <th className="px-3 py-2 font-medium">Verified</th>
                 <th className="px-3 py-2 font-medium">Verified by</th>
@@ -262,6 +273,9 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                         <CaseStatusChip status={c.status} />
                         {c.automated && c.status !== 'automated' && <Bot className="w-3.5 h-3.5 text-green-600" aria-label="automated" />}
                       </span>
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <BlockerChips review={c.automation_review} automated={c.automated} />
                     </td>
                     <td className="px-3 py-1.5">
                       <CaseAutomation pid={pid} code={c.code} specPaths={c.spec_paths} hasRepo={hasRepo} canWrite={canWrite} removed={removed} level={c.level} compact />

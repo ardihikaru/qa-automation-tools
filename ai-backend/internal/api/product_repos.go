@@ -796,7 +796,19 @@ func (r *Router) putBranches(w http.ResponseWriter, req *http.Request, d *db.DB,
 
 // runSync (optionally clones, then) syncs every listed branch of repo, stores the sync report and
 // makes a best-effort re-verify. Git work happens outside any DB transaction.
+//
+// It is refused while a job of the product is queued or running: SyncBranches removes every clean
+// worktree it does not list, which includes the one a case_create job is working in.
 func (r *Router) runSync(ctx context.Context, d *db.DB, p models.Product, repo models.ProductRepo, cloneFirst bool) ([]models.BranchResult, error) {
+	var busy string
+	err := d.QueryRow(ctx, `SELECT id FROM job_runs WHERE status IN ('queued','running')
+		AND CAST(JSON_EXTRACT(payload, '$.product_id') AS UNSIGNED) = ? LIMIT 1`, p.ID).Scan(&busy)
+	if err == nil {
+		return nil, &apiError{http.StatusConflict, "job " + busy + " of this product is still active; a sync now could remove the files it works in. Try again when it has finished."}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if cloneFirst {
 		if err := r.repoPool.Clone(ctx, repo.RepoURL, repo.RootDir); err != nil {
 			log.Printf("products clone %q repo %q failed: %v", p.Name, repo.Name, err)

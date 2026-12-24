@@ -8,6 +8,7 @@ import { useLoad } from '../hooks';
 import { Scenario } from '../EntityPanel';
 import JobHistory from '../JobHistory';
 import VideoEvidencePanel from '../VideoEvidencePanel';
+import BlockersControl from '../Blockers';
 import VerificationControl from '../Verification';
 import EntityShell from './EntityShell';
 import { CoverageRow, CoverageSection, Fields, LinkedFeatures, SectionHead, StatusLabel } from './kit';
@@ -90,6 +91,13 @@ export default function TestCasePage({ ctx, e }: { ctx: PageCtx; e: TestCaseDeta
           ]}
         />
       </section>
+
+      {!e.automated && (
+        <section aria-labelledby="kb-blockers" className="space-y-3">
+          <SectionHead id="kb-blockers" title="Automation blockers" />
+          <BlockersControl key={e.code} pid={pid} code={e.code} initial={e.automation_review} canWrite={ctx.canWrite && !e.removed_at} />
+        </section>
+      )}
 
       <section aria-labelledby="kb-verify" className="space-y-3">
         <SectionHead id="kb-verify" title="Verification" />

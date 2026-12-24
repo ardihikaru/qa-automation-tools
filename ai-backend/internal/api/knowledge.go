@@ -248,6 +248,37 @@ func (r *Router) handleKnowledge(w http.ResponseWriter, req *http.Request, pid i
 		out, err := s.Verifiers(ctx, pid)
 		respond(w, map[string]any{"verifiers": out}, err)
 
+	case seg == "test-cases" && len(rest) == 2 && rest[1] == "automation-reviews":
+		// CASE_AUTOMATION_BLOCKERS.md: many reviews in one request.
+		if method != http.MethodPost {
+			bad()
+			return
+		}
+		if deny() {
+			return
+		}
+		var body knowledge.AutomationReviewsBody
+		if !decodeStrictJSON(w, req, 1<<20, &body) {
+			return
+		}
+		out, err := s.PutAutomationReviews(ctx, pid, userID(req), userDisplayName(req), body)
+		respond(w, out, err)
+
+	case seg == "test-cases" && len(rest) == 3 && rest[2] == "automation-review":
+		if method != http.MethodPut {
+			bad()
+			return
+		}
+		if deny() {
+			return
+		}
+		var body knowledge.AutomationReviewBody
+		if !decodeStrictJSON(w, req, 1<<14, &body) {
+			return
+		}
+		out, err := s.PutAutomationReview(ctx, pid, rest[1], userID(req), userDisplayName(req), body)
+		respond(w, out, err)
+
 	case seg == "test-cases" && len(rest) == 3 && rest[2] == "verification":
 		if method != http.MethodPut {
 			bad()
@@ -384,7 +415,7 @@ func (r *Router) listKnowledge(w http.ResponseWriter, req *http.Request, pid int
 		Page: intParam(req, "page"), PageSize: intParam(req, "page_size"),
 		Part: q.Get("part"), Module: q.Get("module"), Submodule: q.Get("submodule"),
 		Release: q.Get("release"), Coverage: q.Get("coverage"), Sort: q.Get("sort"),
-		Verified: q.Get("verified"), VerifiedBy: q.Get("verified_by"),
+		Verified: q.Get("verified"), VerifiedBy: q.Get("verified_by"), Blocker: q.Get("blocker"),
 	}
 	ctx := req.Context()
 	switch et {
