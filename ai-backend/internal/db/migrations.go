@@ -1344,6 +1344,20 @@ CREATE TABLE IF NOT EXISTS case_run_evidences (
 	// dashboard can join it with ai_llm_requests. NULL on messages stored before this column.
 	`-- skip-if: SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'ai_messages' AND column_name = 'call_id'
 ALTER TABLE ai_messages ADD COLUMN call_id CHAR(36) NULL;`,
+	// CASE_AUTOMATION_BLOCKERS.md: what stops a test case from being automated, one row per reviewed
+	// case (blockers [] = reviewed, nothing blocks it). Kept out of kb_test_cases so a knowledge sync
+	// never overwrites it.
+	`CREATE TABLE IF NOT EXISTS kb_case_automation_reviews (
+  product_id INT NOT NULL,
+  case_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  blockers JSON NOT NULL,
+  scenario_hash CHAR(64) NOT NULL,
+  reviewed_by CHAR(36) NOT NULL,
+  reviewed_by_name VARCHAR(191) NOT NULL DEFAULT '',
+  reviewed_at DATETIME NOT NULL,
+  PRIMARY KEY (product_id, case_code),
+  CONSTRAINT fk_kb_case_automation_reviews_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

@@ -583,7 +583,7 @@ func (s *Syncer) reconcileMerged(ctx context.Context, pid int, prURL string) (in
 func (s *Syncer) rekey(ctx context.Context, tx *sql.Tx, pid int, et, from, to string) error {
 	exec := func(q string, args ...any) error { _, err := tx.ExecContext(ctx, q, args...); return err }
 	if et == TypeTestCase {
-		for _, t := range []string{"kb_case_results", "kb_case_verifications", "kb_case_verification_events", "kb_case_pr_links"} {
+		for _, t := range []string{"kb_case_results", "kb_case_verifications", "kb_case_verification_events", "kb_case_pr_links", "kb_case_automation_reviews"} {
 			if err := exec(fmt.Sprintf("UPDATE %s SET case_code = ? WHERE product_id = ? AND case_code = ?", t), to, pid, from); err != nil {
 				return err
 			}
