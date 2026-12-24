@@ -317,11 +317,27 @@ async function syncRemoteRepo(
   return resolveRepoDir(target, ctx.cfg.repoPool);
 }
 
-/** Writes a temporary Playwright config next to playwright.config.ts that forces video: 'on'. */
-function writeEvidenceConfig(repo: string, key: string, testResultsDir: string): string {
+/**
+ * Writes a temporary Playwright config next to playwright.config.ts that forces video: 'on' and,
+ * with `videoCursor`, draws a mouse cursor in the recorded pages. Playwright loads the config in
+ * every worker process too, which is where the cursor has to be installed.
+ */
+function writeEvidenceConfig(repo: string, key: string, testResultsDir: string, videoCursor?: string): string {
   const file = path.join(repo, `.qa-evidence-${key}.config.ts`);
   const src = [
     `import base from './playwright.config';`,
+    ...(videoCursor
+      ? [
+          // createRequire works in CommonJS and ESM repos alike, and a failure stays catchable. A
+          // static import of the file hangs the ESM loader of older Playwright versions.
+          `import { createRequire } from 'node:module';`,
+          `try {`,
+          `  createRequire(${JSON.stringify(path.join(repo, 'package.json'))})(${JSON.stringify(videoCursor)}).install(${JSON.stringify(repo)});`,
+          `} catch {`,
+          `  /* recorded without a cursor */`,
+          `}`,
+        ]
+      : []),
     `const cfg: any = (base as any)?.default ?? base;`,
     `const outDir = ${JSON.stringify(testResultsDir)};`,
     `export default {`,
@@ -401,7 +417,7 @@ export async function caseRun(
   const recordVideo = params.record_video === true;
   let evidenceConfigFile: string | undefined;
   if (recordVideo) {
-    evidenceConfigFile = writeEvidenceConfig(repo, key, path.join(runDir, 'test-results'));
+    evidenceConfigFile = writeEvidenceConfig(repo, key, path.join(runDir, 'test-results'), cfg.videoCursor);
   }
   const args = [
     'playwright',

@@ -731,14 +731,15 @@ func (r *Router) caseJobFor(ctx context.Context, d *db.DB, jobID string, payload
 	if u, _ := payload["reuse_pr_url"].(string); repopool.IsPullRequestURL(u) {
 		job.ReusePRURL = u // CASE_AUTO_PR.md §3.1 (a resumed job keeps the pull request it continued)
 	}
+	// The manifest's repos are checked for the coding policy of a v1 job too (policy_v1.go).
+	job.AutomationRepo = repo.Name
+	if job.ProductRepos, err = r.productRepoNames(ctx, d, pid); err != nil {
+		return job, nil, err
+	}
 	// CASE_AUTOMATION_AGENT.md: a job enqueued before the field existed has none and runs v1.
 	if intFrom(payload["agent_version"]) == caseauto.AgentVersion2 && job.UpdateNote == "" {
 		job.AgentVersion = caseauto.AgentVersion2
 		job.V2 = caseauto.V2StateFromPayload(payload)
-		job.AutomationRepo = repo.Name
-		if job.ProductRepos, err = r.productRepoNames(ctx, d, pid); err != nil {
-			return job, nil, err
-		}
 	}
 	return job, repo, nil
 }

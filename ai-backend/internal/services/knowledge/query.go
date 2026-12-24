@@ -144,7 +144,10 @@ func (s *Syncer) decorate(ctx context.Context, pid int, et string, items []Item)
 		return err
 	}
 	if et == TypeTestCase {
-		return s.attachVerification(ctx, pid, items)
+		if err := s.attachVerification(ctx, pid, items); err != nil {
+			return err
+		}
+		return s.attachAutomationReview(ctx, pid, items)
 	}
 	return nil
 }
@@ -446,7 +449,9 @@ type Filter struct {
 	Automated string // "", "1", "0"
 	// Verified (any|valid|invalid|none) and VerifiedBy (user id) filter test cases by human verification.
 	Verified, VerifiedBy string
-	IncludeRemoved       bool
+	// Blocker (any|none|unreviewed|a BlockerKinds value) filters test cases by automation review.
+	Blocker        string
+	IncludeRemoved bool
 	Page, PageSize       int
 }
 
@@ -595,6 +600,14 @@ func (s *Syncer) TestCases(ctx context.Context, pid int, f Filter) (Item, error)
 	if vw != "" {
 		where = and(where, vw)
 		args = append(args, va...)
+	}
+	bw, ba, err := blockerFilter(f.Blocker)
+	if err != nil {
+		return nil, err
+	}
+	if bw != "" {
+		where = and(where, bw)
+		args = append(args, ba...)
 	}
 	if f.Story != "" {
 		where = and(where, "t.story_code = ?")
@@ -1337,6 +1350,11 @@ func (s *Syncer) DeleteDraft(ctx context.Context, pid int, et, code string) erro
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE product_id = ? AND code = ? AND origin = 'local'", tables[et].name), pid, code); err != nil {
 			return err
+		}
+		if et == TypeTestCase {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM kb_case_automation_reviews WHERE product_id = ? AND case_code = ?`, pid, code); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_annotations WHERE product_id = ? AND entity_type = ? AND entity_code = ?`, pid, et, code); err != nil {
 			return err

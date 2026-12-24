@@ -1,8 +1,9 @@
-import { Fragment, ReactNode, useState } from 'react';
+import { Fragment, ReactNode, useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   DollarSign,
   X,
+  ChevronDown,
   Zap,
   GitBranch,
   Brain,
@@ -23,24 +24,32 @@ interface LayoutProps {
   children: ReactNode;
 }
 
-const navItems = [
-  { path: '/cost', label: 'Cost Analytics', icon: DollarSign },
-  { path: '/skills', label: 'Skills', icon: Zap },
-  { path: '/agents', label: 'Agents', icon: Bot },
-  { path: '/rules', label: 'Rules', icon: ScrollText },
-  { path: '/navigation', label: 'Navigation map', icon: GitBranch },
-  { path: '/learning', label: 'Learning', icon: Brain },
+/** Daily work. */
+const mainNav = [
   { path: '/products', label: 'Products', icon: ProductsIcon },
   { path: '/history', label: 'Run history', icon: HistoryIcon },
-  { path: '/archive', label: 'Archive', icon: ArchiveIcon },
+  { path: '/navigation', label: 'Navigation map', icon: GitBranch },
   { path: '/settings', label: 'Configuration', icon: ArchitectureIcon },
 ];
+
+/** Rarely needed pages: folded under "More" (closed by default). Their routes are unchanged. */
+const moreNav = [
+  { path: '/cost', label: 'Cost Analytics', icon: DollarSign },
+  { path: '/learning', label: 'Learning', icon: Brain },
+  { path: '/agents', label: 'Agents', icon: Bot },
+  { path: '/rules', label: 'Rules', icon: ScrollText },
+  { path: '/skills', label: 'Skills', icon: Zap },
+  { path: '/archive', label: 'Archive', icon: ArchiveIcon },
+];
+
+const navItems = [...mainNav, ...moreNav];
+const inSection = (pathname: string, path: string) => pathname === path || pathname.startsWith(`${path}/`);
 
 /** Nav label of the longest nav path that prefixes `pathname` (the default page title). */
 function navTitle(pathname: string): string {
   let best: (typeof navItems)[number] | undefined;
   for (const item of navItems) {
-    if ((pathname === item.path || pathname.startsWith(`${item.path}/`)) && (!best || item.path.length > best.path.length)) best = item;
+    if (inSection(pathname, item.path) && (!best || item.path.length > best.path.length)) best = item;
   }
   return best?.label ?? 'QA Dashboard';
 }
@@ -49,6 +58,28 @@ export default function Layout({ children }: LayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { pathname } = useLocation();
   const { language } = useAuth();
+  const inMore = moreNav.some((i) => inSection(pathname, i.path));
+  const [moreOpen, setMoreOpen] = useState(inMore);
+  // Landing on a folded page (a link or bookmark) opens the group, so the active item is visible.
+  useEffect(() => {
+    if (inMore) setMoreOpen(true);
+  }, [inMore]);
+
+  const navLink = (item: (typeof navItems)[number]) => (
+    <NavLink
+      key={item.path}
+      to={item.path}
+      className={({ isActive }) => `
+        flex items-center gap-3 px-4 py-3 rounded-lg mb-1
+        transition-colors duration-150 ease-out-strong
+        ${isActive ? 'bg-primary-600 text-white' : 'text-gray-300 hover:bg-gray-800 hover:text-white'}
+      `}
+      onClick={() => setSidebarOpen(false)}
+    >
+      <item.icon className="w-5 h-5" />
+      {item.label}
+    </NavLink>
+  );
 
   return (
     <TopBarProvider>
@@ -81,21 +112,20 @@ export default function Layout({ children }: LayoutProps) {
           </div>
 
           <nav className="p-4 flex-1 overflow-y-auto">
-            {navItems.map((item) => (
-              <NavLink
-                key={item.path}
-                to={item.path}
-                className={({ isActive }) => `
-                  flex items-center gap-3 px-4 py-3 rounded-lg mb-1
-                  transition-colors duration-150 ease-out-strong
-                  ${isActive ? 'bg-primary-600 text-white' : 'text-gray-300 hover:bg-gray-800 hover:text-white'}
-                `}
-                onClick={() => setSidebarOpen(false)}
-              >
-                <item.icon className="w-5 h-5" />
-                {item.label}
-              </NavLink>
-            ))}
+            {mainNav.map(navLink)}
+            <button
+              type="button"
+              aria-expanded={moreOpen}
+              aria-controls="nav-more"
+              onClick={() => setMoreOpen((o) => !o)}
+              className="w-full flex items-center gap-3 px-4 py-3 rounded-lg mb-1 text-gray-400 hover:bg-gray-800 hover:text-white transition-colors duration-150 ease-out-strong"
+            >
+              <ChevronDown className={`w-5 h-5 transition-transform duration-150 ease-out-strong ${moreOpen ? '' : '-rotate-90'}`} aria-hidden="true" />
+              More
+            </button>
+            <div id="nav-more" hidden={!moreOpen}>
+              {moreNav.map(navLink)}
+            </div>
           </nav>
 
           <BuildInfo />

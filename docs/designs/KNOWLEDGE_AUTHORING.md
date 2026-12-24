@@ -86,7 +86,7 @@ Two new pieces of data are kept only in the QA tool. The sync never writes them,
 - The response is the story (201).
 
 ## Writing a test case by hand
-**New test case draft** (Knowledge header) or **Add test case** on a story (page and drawer), which fills in the epic and the story. The code is filled in (`L-C<hex10>`), the epic must be picked, and an untouched `Given / When / Then` skeleton is refused by the form and the API. The composer, the draft, the details and the catalogue edit dialogs ask before they close with unsaved input.
+**New test case** (Knowledge header) or **Add test case** on a story (page and drawer), which fills in the epic and the story. The code is filled in (`L-C<hex10>`), the epic must be picked, and an untouched `Given / When / Then` skeleton is refused by the form and the API. The composer, the draft, the details and the catalogue edit dialogs ask before they close with unsaved input.
 
 ## Translation
 `Syncer.queueTranslation(pid)` calls `Translator.Trigger`, which returns at once, after these saves:

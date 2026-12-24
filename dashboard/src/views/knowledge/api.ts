@@ -187,6 +187,33 @@ export interface Verification {
   verified_at: string;
   note: string;
 }
+/** Closed list (server: knowledge.BlockerKinds). */
+export type BlockerKind =
+  | 'role'
+  | 'credential'
+  | 'data'
+  | 'unsafe'
+  | 'external'
+  | 'defect'
+  | 'not_deployed'
+  | 'dependency'
+  | 'environment'
+  | 'tooling'
+  | 'unclear'
+  | 'decision';
+export interface CaseBlocker {
+  kind: BlockerKind;
+  ref: string;
+  detail: string;
+}
+export interface AutomationReview {
+  /** Empty: reviewed, nothing blocks it. */
+  blockers: CaseBlocker[];
+  reviewed_by_name: string;
+  reviewed_at: string;
+  /** The scenario changed after the review. */
+  stale: boolean;
+}
 export interface Story extends EntityBase {
   epic_code: string;
   text: string;
@@ -206,6 +233,8 @@ export interface TestCase extends EntityBase {
   reason_detail: string;
   /** Latest human verification, null when nobody verified it. */
   verification?: Verification | null;
+  /** What stops it from being automated; null when not reviewed yet or already automated. */
+  automation_review?: AutomationReview | null;
   /** Optional: how many times it was verified. Shown only when the server sends it. */
   verification_count?: number;
 }
@@ -543,6 +572,8 @@ export interface TestCaseFilter extends StoryFilter {
   verified?: string;
   /** User id of the verifier (implies any). */
   verified_by?: string;
+  /** any | none | unreviewed | a BlockerKind */
+  blocker?: string;
 }
 export const listTestCases = (pid: number, f: TestCaseFilter, signal?: AbortSignal) =>
   kget<Page<TestCase>>(`${kb(pid)}/test-cases${qs({ ...f })}`, { signal });
@@ -909,6 +940,10 @@ export const listVerifiers = (pid: number, signal?: AbortSignal) =>
   api<{ verifiers?: Verifier[] }>(`${kb(pid)}/test-cases/verifiers`, { signal }).then((r) => r?.verifiers ?? []);
 export const putVerification = (pid: number, code: string, verdict: Verdict | null, note?: string) =>
   api<Verification | null>(`${caseUrl(pid, code)}/verification`, json('PUT', { verdict, ...(note ? { note } : {}) })).then((r) => r ?? null);
+
+/** Replaces the blockers of one case (empty list: nothing blocks it). */
+export const putAutomationReview = (pid: number, code: string, blockers: CaseBlocker[]) =>
+  api<AutomationReview>(`${caseUrl(pid, code)}/automation-review`, json('PUT', { blockers }));
 
 export interface VerificationEvent {
   id: number | string;
