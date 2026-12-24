@@ -264,6 +264,11 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                       </span>
                     </td>
                     <td className="px-3 py-1.5">
+                      {c.origin === 'local' && !removed && (
+                        <span className="badge bg-gray-100 text-gray-700 whitespace-nowrap" title="A local draft has no TC- code yet: publish it (Local drafts, above) to run or automate it">
+                          Publish first
+                        </span>
+                      )}
                       <CaseAutomation pid={pid} code={c.code} specPaths={c.spec_paths} hasRepo={hasRepo} canWrite={canWrite} removed={removed} level={c.level} compact />
                     </td>
                     <td className="px-3 py-2">

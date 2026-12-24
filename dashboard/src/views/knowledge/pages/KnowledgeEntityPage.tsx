@@ -1,6 +1,6 @@
 // Route `/products/:id/knowledge/:type/:code`: loads one entity and renders its page.
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../../auth/AuthContext';
 import { Product, api } from '../../products/api';
 import {
@@ -21,6 +21,8 @@ import {
   getEntity,
   isAbort,
   knowledgeHref,
+  movedTo,
+  entityHref,
   typeFromPath,
 } from '../api';
 import { ErrorNote } from '../ui';
@@ -47,6 +49,7 @@ export default function KnowledgeEntityPage() {
   const canWrite = canWriteKnowledge(user?.role ?? '');
   const index = useTreeIndex(pid);
   const autoEdit = useEditOnLoad();
+  const navigate = useNavigate();
 
   const [product, setProduct] = useState<Product | null>(null);
   const [entity, setEntity] = useState<EntityDetail | null>(null);
@@ -78,10 +81,12 @@ export default function KnowledgeEntityPage() {
       .then((e) => !ac.signal.aborted && setEntity(e))
       .catch((e) => {
         if (ac.signal.aborted || isAbort(e)) return;
+        const to = movedTo(e);
+        if (to) return navigate(entityHref(pid, type, to), { replace: true }); // published since: its repo code
         setError({ msg: errorText(e, 'Could not load'), status: e instanceof ApiError ? e.status : undefined });
       });
     return () => ac.abort();
-  }, [pid, type, code, valid, retry]);
+  }, [pid, type, code, valid, retry, navigate]);
 
   // A merged catalog edit: fetch again but keep the page on screen while it loads.
   useEffect(() => {

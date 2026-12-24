@@ -17,13 +17,14 @@ export default function DraftInfoTip({ variant = 'any', className }: { variant?:
       </TipSection>
       <TipSection heading="While it is a draft">
         <ul className="list-disc pl-4 space-y-0.5">
-          <li>Visible and searchable here; edit or delete it freely; it can be run and automated.</li>
+          <li>Visible and searchable here; edit or delete it freely.</li>
+          <li>It cannot be run or automated yet: that needs the published <span className={code}>TC-</span> code.</li>
           <li>It is not in the automation repo, the GAOS catalogue or catalogue reports yet.</li>
           <li>
             Its <span className={code}>L-</span> code changes when it is published.
           </li>
           <li>It is locked while its publish is running.</li>
-          {variant === 'test_case' && <li>A test case draft needs a story (an existing one or a story draft) before it can be published.</li>}
+          {variant === 'test_case' && <li>Give it a story of the same epic. Without one, publishing puts it under a new, generic story.</li>}
         </ul>
       </TipSection>
       <TipSection heading="How it stops being a draft">

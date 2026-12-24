@@ -451,6 +451,21 @@ export interface TestCaseDraft {
   reason_detail: string;
 }
 
+/** A free code for a new draft, in the server's own shape (`L-S…` story, `L-C…` test case). */
+export function newDraftCode(type: DraftType): string {
+  const b = crypto.getRandomValues(new Uint8Array(5));
+  return `L-${type === 'story' ? 'S' : 'C'}${[...b].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+/** The untouched "Given / When / Then" skeleton, or nothing (mirrors knowledge.emptyScenarioRe). */
+export const isEmptyScenario = (s: string) => /^(?:(?:given|when|then|and|but)\b|<br\s*\/?>|[\s.,:;…-])*$/i.test(s);
+
+/** The repo code a published draft moved to, from the 404 of its old `L-` code. */
+export function movedTo(e: unknown): string | null {
+  const to = e instanceof ApiError && e.status === 404 ? e.body?.moved_to : undefined;
+  return typeof to === 'string' && to ? to : null;
+}
+
 /** Test case statuses that must state a reason (mirrors knowledge.NeedsReason). */
 export const NEEDS_REASON = ['blocked', 'manual-only', 'wont'];
 
@@ -650,7 +665,8 @@ export function commitUrl(repoUrl: string | null | undefined, sha: string | null
 
 export function errorText(e: unknown, fallback = 'Request failed'): string {
   if (e instanceof ApiError) {
-    if (e.status === 503) return `${e.message} (the knowledge base service is unavailable)`;
+    // The server says why (AI off, no database, …); a bare 503 comes from the proxy.
+    if (e.status === 503 && typeof e.body?.error !== 'string') return `${e.message} (the knowledge base service is unavailable)`;
     return e.message;
   }
   return e instanceof Error ? e.message : fallback;
@@ -1077,6 +1093,8 @@ export interface Publication {
   pr_url?: string | null;
   branch?: string | null;
   job_id?: number | string | null;
+  /** Why it failed. */
+  error?: string;
   /** Local code -> repo code, e.g. {'L-ABC-1': 'TC-OUTREG-042'}; filled once published. */
   codes?: Record<string, string> | null;
 }
@@ -1259,6 +1277,8 @@ export interface ComposeNewCase {
   level: string;
   priority: string;
   reason?: string;
+  /** How the flow names the case until it has a code, e.g. `NEW-1`; replaced on submit. */
+  ref?: string;
 }
 export interface ComposeRequest {
   lang: 'en' | 'id';
@@ -1275,6 +1295,8 @@ export interface ComposeProposal {
   new_cases: ComposeNewCase[];
   /** How many existing cases the AI looked at. */
   candidates: number;
+  /** What of the AI's answer was left out (e.g. a flow that is not valid). */
+  notes: string[];
 }
 export interface ComposeSubmitBody {
   epic_code: string;
@@ -1301,6 +1323,7 @@ export const composeStory = (pid: number, body: ComposeRequest, signal?: AbortSi
     linked_cases: r?.linked_cases ?? [],
     new_cases: r?.new_cases ?? [],
     candidates: r?.candidates ?? 0,
+    notes: r?.notes ?? [],
   }));
 /** Creates the story draft (code `L-S…`), its new case drafts and the links; 201 with the story. */
 export const submitComposedStory = (pid: number, body: ComposeSubmitBody) => api<StoryDetail>(`${kb(pid)}/stories/compose/submit`, json('POST', body));
