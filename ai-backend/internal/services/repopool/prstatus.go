@@ -69,8 +69,8 @@ func (p *Pool) PRStatus(ctx context.Context, rootDir, prURL string) (PRState, er
 	return st, nil
 }
 
-// LabelPR adds a label to a pull request (`gh pr edit <url> --add-label <label>`) from the
-// worktree wt. WRITE-CLASS: the caller must have passed repoWriteAllowed(RepoOpOpenPR).
+// LabelPR adds a label to a pull request (REST, prwrite.go) from the worktree wt. GitHub
+// creates a label the repository does not have yet. WRITE-CLASS: the caller must have passed repoWriteAllowed(RepoOpOpenPR).
 func (p *Pool) LabelPR(ctx context.Context, wt, prURL, label string) error {
 	if !prURLExactRe.MatchString(prURL) {
 		return inputErr("not a pull request URL")
@@ -81,8 +81,7 @@ func (p *Pool) LabelPR(ctx context.Context, wt, prURL, label string) error {
 	if err := p.checkWorktree(wt); err != nil {
 		return err
 	}
-	_, err := run(ctx, wt, []string{wt}, 30*time.Second, "gh", "pr", "edit", prURL, "--add-label", label)
-	return err
+	return p.addLabel(ctx, wt, prURL, label)
 }
 
 // IsPullRequestURL reports whether u is a plain GitHub pull request URL.

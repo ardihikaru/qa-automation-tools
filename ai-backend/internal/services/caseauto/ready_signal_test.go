@@ -14,6 +14,7 @@ type labelRepo struct {
 	readyErr  error
 	labelErr  error
 	labeled   []string
+	assisted  []string
 	unlabeled []string
 	drafted   []string
 	calls     []string // every PR operation, in order
@@ -32,6 +33,11 @@ func (l *labelRepo) LabelPR(_ context.Context, _ Workspace, url, label string) e
 	l.calls = append(l.calls, "label")
 	if l.labelErr != nil {
 		return l.labelErr
+	}
+	if label == AssistedLabel { // on every pull request of a job; TestAssistedLabel checks it
+		l.calls = l.calls[:len(l.calls)-1]
+		l.assisted = append(l.assisted, url)
+		return nil
 	}
 	l.labeled = append(l.labeled, url+"|"+label)
 	return nil
@@ -192,5 +198,17 @@ func TestV2ReadyState(t *testing.T) {
 	}
 	if s, u := keyIndex(r.st.keys, "pr_state"), keyIndex(r.st.keys, "pr_url"); s < 0 || s > u {
 		t.Fatalf("payload order %v", r.st.keys)
+	}
+}
+
+// The draft carries ai-assisted from the moment it is opened, and the ready pull request still does.
+func TestAssistedLabel(t *testing.T) {
+	r, l := newLabelRig([]string{reply(specPath, goodSpec(""))}, []RunResult{pass})
+	out, err := r.m.Run(context.Background(), testJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(l.assisted, []string{out.PRURL, out.PRURL}) {
+		t.Fatalf("%v", l.assisted)
 	}
 }

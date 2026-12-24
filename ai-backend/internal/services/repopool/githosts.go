@@ -151,6 +151,31 @@ func RepoHost(raw string) string {
 	return ""
 }
 
+// RepoSlug is the "owner/name" of a repo URL ("group/sub/name" on another allowed git host), without
+// a ".git" suffix; "" when raw is not a URL this pool accepts.
+func RepoSlug(raw string) string {
+	s := strings.TrimSpace(raw)
+	switch RepoHost(s) {
+	case "":
+		return ""
+	case githubHost:
+		if rest, ok := strings.CutPrefix(s, "git@github.com:"); ok {
+			s = rest
+		} else if u, err := url.Parse(s); err == nil {
+			s = u.Path
+		} else {
+			return ""
+		}
+		s = strings.TrimSuffix(strings.Trim(s, "/"), ".git")
+		if strings.Count(s, "/") != 1 {
+			return ""
+		}
+		return s
+	}
+	_, segs, _ := parseHostURL(s)
+	return strings.Join(segs, "/")
+}
+
 // IsGitHub reports whether raw is a GitHub repository URL.
 func IsGitHub(raw string) bool { return RepoHost(raw) == githubHost }
 

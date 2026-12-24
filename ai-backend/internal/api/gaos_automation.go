@@ -2,7 +2,7 @@ package api
 
 // GAOS_AUTOMATION.md: the two routes GAOS calls to start a case automation and to watch the job.
 //
-//	POST /api/v1/gaos/automation   {product, caseCode, mode, note?}  -> 202 {job_id}
+//	POST /api/v1/gaos/automation   {product, caseCode, mode, note?, repository?}  -> 202 {job_id}
 //	GET  /api/v1/gaos/jobs/{id}                              -> the job's state
 //
 // Same guard as the other GAOS routes (serveGAOSInbound: bearer GAOS_INBOUND_TOKEN, fail-closed).
@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/qa-automation/ai-backend/internal/db"
 	"github.com/qa-automation/ai-backend/internal/services/caseauto"
+	"github.com/qa-automation/ai-backend/internal/services/repopool"
 )
 
 const (
@@ -78,6 +80,23 @@ type gaosAutomationBody struct {
 	AutoMerge *bool  `json:"auto_merge"`
 	// Note is what mode update must change in the case's existing spec (required there).
 	Note string `json:"note"`
+	// Repository ("owner/name") holds a create or update to that repository (GAOS_RELEASE_B.md
+	// §3.4): refused when the product's automation repo is another one. Absent = no lock.
+	Repository json.RawMessage `json:"repository"`
+}
+
+var gaosRepositoryRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}(?:/[A-Za-z0-9_.-]{1,100}){1,5}$`)
+
+// gaosRepositoryOK reports whether s is a well-formed "owner/name" ("group/sub/name" on a GitLab host).
+func gaosRepositoryOK(s string) bool {
+	return gaosRepositoryRe.MatchString(s) && !strings.Contains(s, "/.") && !strings.HasSuffix(strings.ToLower(s), ".git")
+}
+
+// repositoryMatches reports whether repoURL is the repository want ("owner/name"), ignoring case
+// and a ".git" suffix of the URL.
+func repositoryMatches(repoURL, want string) bool {
+	got := repopool.RepoSlug(repoURL)
+	return got != "" && strings.EqualFold(got, want)
 }
 
 // gaosMaxUpdateNote bounds the note of mode update, in runes.
@@ -160,6 +179,13 @@ func (r *Router) gaosAutomation(w http.ResponseWriter, req *http.Request) {
 		writeJSONError(w, http.StatusUnprocessableEntity, "kind must be be or fullstack")
 		return
 	}
+	repository := "" // "" = no lock
+	if len(body.Repository) > 0 && string(body.Repository) != "null" {
+		if json.Unmarshal(body.Repository, &repository) != nil || !gaosRepositoryOK(repository) {
+			writeCodedError(w, http.StatusBadRequest, "invalid-repository", "repository must be owner/name")
+			return
+		}
+	}
 	ctx := req.Context()
 	d := r.getDB()
 	if d == nil {
@@ -198,6 +224,18 @@ func (r *Router) gaosAutomation(w http.ResponseWriter, req *http.Request) {
 	if c == nil {
 		writeJSONError(w, http.StatusNotFound, "unknown case")
 		return
+	}
+	if repository != "" && (body.Mode == "create" || body.Mode == "update") {
+		repo, err := loadAutomationRepo(ctx, d, pid)
+		if err != nil {
+			log.Printf("gaos automation: automation repo: %v", err)
+			writeJSONError(w, http.StatusInternalServerError, "lookup failed")
+			return
+		}
+		if repo == nil || !repositoryMatches(repo.RepoURL, repository) {
+			writeCodedError(w, http.StatusConflict, "repository-mismatch", "the product's automation repository is not "+repository)
+			return
+		}
 	}
 	in := caseEnqueueIn{PID: pid, Code: body.CaseCode, Action: action, TriggeredBy: gaosTriggeredBy, Kind: body.Kind, Note: note}
 	if body.Mode == "create" || body.Mode == "update" {

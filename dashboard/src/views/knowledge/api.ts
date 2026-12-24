@@ -700,6 +700,10 @@ export interface AgentReview {
   changes: number;
   findings_count: number;
 }
+/** The last spec review against the coding policy (only when the manifest names one). */
+export interface AgentSpecReview extends AgentReview {
+  findings?: { file: string; line: number; rule: string; policy?: string; fix: string }[] | null;
+}
 export interface AgentCheck {
   ok: boolean;
   checks: string[] | null;
@@ -726,6 +730,7 @@ export interface AgentApprovalCard {
   epic_file: string;
   handoff?: AgentHandoffSummary;
   review?: AgentReview;
+  spec_review?: AgentReview | null;
   check?: AgentCheck;
   /** "passed N×" or "not passed". */
   passed: string;
@@ -743,6 +748,9 @@ export interface JobAgent {
   files?: AgentFile[] | null;
   handoffs?: AgentHandoff[] | null;
   review?: AgentReview | null;
+  spec_review?: AgentSpecReview | null;
+  /** The coding policy the job followed: its repo, index file, commit and number of active rules. */
+  coding_policy?: { repo: string; path: string; sha: string; rules: number } | null;
   check?: AgentCheck | null;
   check_baseline?: { typecheck: string[] | null; files: Record<string, string[] | null> | null } | null;
   repeat_each?: number;

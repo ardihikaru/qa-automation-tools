@@ -139,11 +139,14 @@ automation for the case), `update` (rewrite the spec the case already has so tha
 ### Release B fields (`kind`, `auto_merge`, capabilities)
 
 [GAOS_RELEASE_B.md](designs/GAOS_RELEASE_B.md). GAOS first reads `GET /api/v1/gaos/capabilities`
-(`{"capabilities":["kind","update"]}`, plus `"auto-merge"` when `QA_SPEC_AUTO_MERGE=on`) and sends only what is listed.
+(`{"capabilities":["kind","update","repository"]}`, plus `"auto-merge"` when `QA_SPEC_AUTO_MERGE=on`) and sends only what is listed.
 
 * `kind` (`be` | `fullstack`, optional): a `*` run of `be` runs only `API` and `GQL` cases; a `create` of `be` must be
   an `API` case and writes under `tests/api/rest/`, of `fullstack` a `WEB` or `E2E` case under `tests/web/`; anything
   else is `422`.
+* `repository` (`"owner/name"`, optional, `create` and `update`): the repository the automation must land in. When the
+  product's automation repository is another one, or it has none, the answer is `409` with `code` `repository-mismatch`
+  and no job is started; a malformed value is `400`.
 * `auto_merge` (`true`, optional, `create` only): asks for a **pinned auto-merge** of the spec once approved. It is
   turned on only when a person approved the spec **in the QA tools** (a GAOS Inbox answer never counts), GAOS still
   allows it at that moment (`GET /api/v1/products/{id}/spec-auto-merge` on GAOS), the commit holds exactly the

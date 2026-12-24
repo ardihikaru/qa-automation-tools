@@ -6,6 +6,7 @@ package caseauto
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/qa-automation/ai-backend/internal/models"
@@ -20,17 +21,22 @@ const (
 	CounterSpecRepairs      = "spec_repairs"      // one spec round
 	CounterPORequests       = "po_requests"       // job
 	CounterChangeRounds     = "change_rounds"     // job
+	// CounterSpecReviewChanges counts the spec reviews that asked for changes (specreview.go; only
+	// with a coding policy).
+	CounterSpecReviewChanges = "spec_review_changes" // job, never reset
 )
 
 // CounterLimits are the §7.1 limits: a counter may reach its limit; the increment past it fails.
 var CounterLimits = map[string]int{
-	CounterLLMCalls:         40,
+	CounterLLMCalls:         50,
 	CounterSliceFixes:       3,
 	CounterReviewChanges:    2,
 	CounterReviewerRefusals: 1,
 	CounterSpecRepairs:      3,
 	CounterPORequests:       2,
 	CounterChangeRounds:     2,
+
+	CounterSpecReviewChanges: 3,
 }
 
 // counterFailures are the exact failure texts of §7.1. spec_repairs and change_rounds take a
@@ -43,6 +49,8 @@ var counterFailures = map[string]string{
 	CounterSpecRepairs:      "the spec still fails after 3 repairs: ",
 	CounterPORequests:       "page object requested too often",
 	CounterChangeRounds:     "changes were requested too many times",
+
+	CounterSpecReviewChanges: "the spec review did not converge: ",
 }
 
 // Counters is payload.counters of a v2 job.
@@ -54,6 +62,8 @@ type Counters struct {
 	SpecRepairs      int `json:"spec_repairs"`
 	PORequests       int `json:"po_requests"`
 	ChangeRounds     int `json:"change_rounds"`
+
+	SpecReviewChanges int `json:"spec_review_changes"`
 }
 
 // LimitError is a counter that went past its limit; Error() is the job's failure text.
@@ -80,6 +90,8 @@ func (c *Counters) field(name string) *int {
 		return &c.PORequests
 	case CounterChangeRounds:
 		return &c.ChangeRounds
+	case CounterSpecReviewChanges:
+		return &c.SpecReviewChanges
 	}
 	return nil
 }
@@ -109,7 +121,7 @@ func (c *Counters) Inc(name, detail string) error {
 	switch name {
 	case CounterSpecRepairs:
 		msg += detail
-	case CounterChangeRounds:
+	case CounterChangeRounds, CounterSpecReviewChanges:
 		msg += detail
 	}
 	return &LimitError{Counter: name, Message: msg}
@@ -212,16 +224,61 @@ func MessagesSize(msgs []models.Message) int {
 	return n
 }
 
+var fileBlockRe = regexp.MustCompile("(?ms)^[ \t]*FILE:[ \t]*(\\S+)[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*```[A-Za-z]*[ \t]*\r?\n.*?\r?\n[ \t]*```[ \t]*$")
+
 // FitMessages enforces the per-call cap (max bytes, MaxCallBytes in production) on a
-// conversation that is already redacted: while it is too large, the oldest read_result message
-// not yet dropped is replaced by "[read result dropped: <path>, …]" (the targets its answer
-// named). If it still does not fit, ErrPromptTooLarge. The input slice is not modified; the
-// returned slice is what to send. dropped lists the placeholders written.
+// conversation that is already redacted. While it is too large it shortens, oldest first and in
+// this order:
+//
+//  1. FILE blocks of the role's earlier replies whose file a later reply returned again;
+//  2. read results ("[read result dropped: <path>, …]", the targets its answer named);
+//  3. earlier refusals, feedback and run results;
+//  4. the role's earlier replies, whole.
+//
+// The first prompt, the last message and the role's last reply with files are never touched. If it
+// still does not fit, ErrPromptTooLarge. The input slice is not modified; the returned slice is
+// what to send. dropped lists the placeholders written.
 func FitMessages(msgs []models.Message, max int) ([]models.Message, []string, error) {
 	out := make([]models.Message, len(msgs))
 	copy(out, msgs)
 	var dropped []string
-	for i := 0; i < len(out) && MessagesSize(out) > max; i++ {
+	size := MessagesSize(out)
+	set := func(i int, text, note string) {
+		if len(text) >= len(out[i].Content) {
+			return
+		}
+		size -= len(out[i].Content) - len(text)
+		out[i].Content = text
+		dropped = append(dropped, note)
+	}
+	newest := map[string]int{} // file -> the last reply that returned it
+	lastFiles := -1
+	for i, m := range out {
+		if m.Role != "assistant" {
+			continue
+		}
+		for _, b := range fileBlockRe.FindAllStringSubmatch(m.Content, -1) {
+			newest[b[1]], lastFiles = i, i
+		}
+	}
+	for i := 1; i < len(out) && size > max; i++ {
+		if out[i].Role != "assistant" {
+			continue
+		}
+		var paths []string
+		text := fileBlockRe.ReplaceAllStringFunc(out[i].Content, func(b string) string {
+			p := fileBlockRe.FindStringSubmatch(b)[1]
+			if newest[p] == i {
+				return b
+			}
+			paths = append(paths, p)
+			return "[" + p + ": superseded by a later reply]"
+		})
+		if len(paths) > 0 {
+			set(i, text, "[superseded files dropped: "+strings.Join(paths, ", ")+"]")
+		}
+	}
+	for i := 1; i < len(out) && size > max; i++ {
 		if out[i].Kind != MessageKindReadResult || strings.HasPrefix(out[i].Content, "[read result dropped:") {
 			continue
 		}
@@ -230,10 +287,29 @@ func FitMessages(msgs []models.Message, max int) ([]models.Message, []string, er
 			paths = []string{"unknown"}
 		}
 		ph := "[read result dropped: " + strings.Join(paths, ", ") + "]"
-		out[i].Content = ph
-		dropped = append(dropped, ph)
+		set(i, ph, ph)
 	}
-	if MessagesSize(out) > max {
+	const older = "[older message dropped: its point was handled in a later turn]"
+	for i := 1; i < len(out)-1 && size > max; i++ {
+		if k := out[i].Kind; k == "refusal" || k == "feedback" || k == "run_result" {
+			set(i, older, older)
+		}
+	}
+	for i := 1; i < len(out)-1 && size > max; i++ {
+		if out[i].Role != "assistant" || i == lastFiles {
+			continue
+		}
+		ph := "[earlier reply dropped]"
+		var paths []string
+		for _, b := range fileBlockRe.FindAllStringSubmatch(out[i].Content, -1) {
+			paths = append(paths, b[1])
+		}
+		if len(paths) > 0 {
+			ph = "[earlier reply dropped: it returned " + strings.Join(paths, ", ") + "; NEED a file to see it as it is now]"
+		}
+		set(i, ph, ph)
+	}
+	if size > max {
 		return nil, dropped, ErrPromptTooLarge
 	}
 	return out, dropped, nil

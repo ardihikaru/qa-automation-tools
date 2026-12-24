@@ -377,7 +377,7 @@ func TestProposalLoopEndToEnd(t *testing.T) {
 		t.Fatal("main changed")
 	}
 	args, _ := os.ReadFile(filepath.Join(ghDir, "args"))
-	if !strings.Contains(string(args), "pr create --base main --head "+branch) || !strings.Contains(string(args), "Formulir Pull Request") || !strings.Contains(string(args), "--add-label ai-assisted") {
+	if !strings.Contains(string(args), "pr create --base main --head "+branch) || !strings.Contains(string(args), "Formulir Pull Request") || !strings.Contains(string(args), "issues/5/labels --silent -f labels[]=ai-assisted") {
 		t.Fatalf("gh args: %s", args)
 	}
 	if st := findingStatus(t, d, fid); st != "proposed" {

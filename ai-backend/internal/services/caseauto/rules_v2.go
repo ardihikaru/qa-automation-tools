@@ -455,7 +455,10 @@ type Finding struct {
 	File string `json:"file"`
 	Line int    `json:"line"`
 	Rule string `json:"rule"`
-	Fix  string `json:"fix"`
+	// Policy is the id of the coding policy rule the finding breaks ("" = none: a correctness
+	// problem). Only an id of the loaded index survives (PolicyIndex.CheckFindings).
+	Policy string `json:"policy,omitempty"`
+	Fix    string `json:"fix"`
 }
 
 // RoleReply is a parsed result reply. Exactly one of the shapes of the role is set.
@@ -857,6 +860,9 @@ type WriteContext struct {
 	// Validate holds the v1 options for the case spec (hosts, fixtures, kind); Code is taken from
 	// Guard.Code. AllowedHosts also applies the literal-host rule to every other file.
 	Validate ValidateOptions
+	// Policy is the loaded coding policy: it turns on the policy gates (checkPolicyGates). nil =
+	// the job has no policy.
+	Policy *PolicyIndex
 }
 
 // CheckReply applies §6.2-§6.4 to every file of one reply: ≤ 6 files and ≤ 60 KiB in total,
@@ -922,7 +928,7 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 	if wc.Imports != nil {
 		allowed = wc.Imports(kind, f.Path)
 	}
-	// An existing file keeps the imports it already has (a registry such as his-frontend.app.ts
+	// An existing file keeps the imports it already has (a registry such as sut-frontend.app.ts
 	// legitimately imports @config/env and the credential helpers); the rules apply to what the
 	// role adds or changes, like the source rows of CheckSource.
 	var existing map[string]bool
@@ -956,7 +962,7 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 			o.AllowedImports[k] = true
 		}
 		for _, s := range ImportSpecs(c) {
-			if strings.HasPrefix(s, "@fixtures/") {
+			if strings.HasPrefix(s, "@fixtures/") || (isCrypto(s) && safeCryptoImport(c)) {
 				o.AllowedImports[s] = true
 			}
 		}
@@ -972,7 +978,25 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 	if err := CheckSource(f.Path, c, prev, wc.Validate.AllowedHosts); err != nil {
 		return err
 	}
+	if wc.Policy != nil {
+		return checkPolicyGates(f.Path, c, checkedLines(prev, c), existing, wc.Policy)
+	}
 	return nil
+}
+
+func isCrypto(spec string) bool { return spec == "node:crypto" || spec == "crypto" }
+
+// checkedLines marks the lines the source rules judge: every line of a new file (old nil), only
+// the added or changed ones of an existing file.
+func checkedLines(old *string, content string) []bool {
+	if old != nil {
+		return ChangedLines(*old, content)
+	}
+	out := make([]bool, strings.Count(content, "\n")+1)
+	for i := range out {
+		out[i] = true
+	}
+	return out
 }
 
 // OnlyInserted reports an error unless next is old with lines added: every line of old must
@@ -1047,7 +1071,7 @@ func ImportDenied(spec, from string) (string, bool) {
 	case s == "@config/env" || strings.HasPrefix(s, "@config/env") ||
 		strings.HasPrefix(target, "config/env") || strings.Contains(target, "/config/env"):
 		return "env configuration is not allowed", true
-	case strings.HasPrefix(base, "credentials"):
+	case strings.HasPrefix(base, "credential"):
 		return "credential helpers are not allowed", true
 	case strings.HasSuffix(target, ".db"):
 		return "DB helpers are not allowed", true
@@ -1074,6 +1098,12 @@ func CheckImports(rel, content, kind string, allowed, existing map[string]bool) 
 		if existing[spec] {
 			continue
 		}
+		if isCrypto(spec) {
+			if safeCryptoImport(content) {
+				continue
+			}
+			return fmt.Errorf("%s: import %q: only { randomUUID, randomInt, randomBytes, createHash } may be imported from node:crypto", rel, spec)
+		}
 		if why, denied := ImportDenied(spec, rel); denied {
 			return fmt.Errorf("%s: import %q: %s", rel, Clip(spec, 80), why)
 		}
@@ -1085,7 +1115,7 @@ func CheckImports(rel, content, kind string, allowed, existing map[string]bool) 
 				return fmt.Errorf("%s: import %q leaves the repo", rel, Clip(spec, 80))
 			}
 		default:
-			return fmt.Errorf("%s: import %q is not allowed", rel, Clip(spec, 80))
+			return fmt.Errorf("%s: import %q is not allowed (no such shared file, or not one this role may use)", rel, Clip(spec, 80))
 		}
 	}
 	return nil
@@ -1116,7 +1146,6 @@ var (
 		why string
 	}{
 		{regexp.MustCompile(`process\s*\.\s*env\b`), "uses process.env (configuration comes through fixtures and helpers)"},
-		{skipRe, "uses .only/.skip/.fixme/.fail/.slow"},
 		{regexp.MustCompile(`\bwaitForTimeout\b`), "uses waitForTimeout"},
 		{regexp.MustCompile(`\bsetTimeout\s*\(`), "uses setTimeout"},
 		{regexp.MustCompile(`\bforce\s*:\s*true\b`), "uses force: true"},
@@ -1141,18 +1170,30 @@ var (
 	expectLoadedR = regexp.MustCompile(`\bexpectLoaded\b[^{;]*?\{`)
 )
 
-// CheckSource applies §6.4 to one file. The v1 forbidden patterns, the dynamic-import rule and
-// the literal-host rule (when allowedHosts is non-nil) apply to the whole file. The rows of the
-// §6.4 table apply to the whole file when old is nil (a new file) and otherwise only to the lines
-// the role added or changed (ChangedLines). The cleanup rule triggers on a create/factory call in
-// a checked line and is satisfied by a cleanup.add( anywhere in the file.
+// testSkipRe is skipRe outside tests/: only the runner's own skips (test.skip, test.describe.only,
+// testInfo.fail, test.info().slow), not a property that happens to be called skip or fail.
+var testSkipRe = regexp.MustCompile(`\b(?:test|it|describe|testInfo)\b[\w.()\s]*\.\s*(?:only|skip|fixme|fail|slow)\b`)
+
+// CheckSource applies §6.4 to one file: the v1 forbidden patterns, the dynamic-import rule, the
+// literal-host rule (when allowedHosts is non-nil) and the rows of the §6.4 table. All of them
+// judge the whole file when old is nil (a new file) and otherwise only what touches a line the
+// role added or changed (ChangedLines): what an existing file already holds never refuses a
+// write. A file that already runs processes gets checkProcessUse on top. The cleanup rule
+// triggers on a create/factory call in a checked line and is satisfied by a cleanup.add( anywhere
+// in the file.
 func CheckSource(rel, content string, old *string, allowedHosts []string) error {
+	checked := checkedLines(old, content)
 	for _, fb := range forbidden {
-		if fb.re.MatchString(content) {
+		if matchesChecked(fb.re, content, checked) {
 			return fmt.Errorf("%s: the file %s", rel, fb.why)
 		}
 	}
-	if dynImportRe.MatchString(content) {
+	if old != nil {
+		if err := checkProcessUse(rel, content, *old, checked); err != nil {
+			return err
+		}
+	}
+	if matchesChecked(dynImportRe, content, checked) {
 		return fmt.Errorf("%s: dynamic import and require are not allowed", rel)
 	}
 	if allowedHosts != nil {
@@ -1160,22 +1201,13 @@ func CheckSource(rel, content string, old *string, allowedHosts []string) error 
 		for _, h := range allowedHosts {
 			hosts[strings.ToLower(h)] = true
 		}
-		for _, m := range hostRe.FindAllStringSubmatch(content, -1) {
-			if !hosts[strings.ToLower(m[1])] {
-				return fmt.Errorf("%s: the file names the host %q, which is not the product's staging host", rel, Clip(m[1], 60))
+		for _, m := range hostRe.FindAllStringSubmatchIndex(content, -1) {
+			if h := content[m[2]:m[3]]; !hosts[strings.ToLower(h)] && anyLine(content, m[0], m[1], checked) {
+				return fmt.Errorf("%s: the file names the host %q, which is not the product's staging host", rel, Clip(h, 60))
 			}
 		}
 	}
 	lines := strings.Split(content, "\n")
-	var checked []bool
-	if old == nil {
-		checked = make([]bool, len(lines))
-		for i := range checked {
-			checked[i] = true
-		}
-	} else {
-		checked = ChangedLines(*old, content)
-	}
 	kind := FileKindOf(rel)
 	webSpec := strings.HasPrefix(rel, "tests/web/")
 	var inLoaded []bool
@@ -1187,6 +1219,9 @@ func CheckSource(rel, content string, old *string, allowedHosts []string) error 
 			continue
 		}
 		at := fmt.Sprintf("%s:%d", rel, i+1)
+		if testSkipRe.MatchString(l) || (kind == FileKindSpec && skipRe.MatchString(l)) {
+			return fmt.Errorf("%s: uses .only/.skip/.fixme/.fail/.slow", at)
+		}
 		for _, row := range everyFileRows {
 			if row.re.MatchString(l) {
 				return fmt.Errorf("%s: %s", at, row.why)

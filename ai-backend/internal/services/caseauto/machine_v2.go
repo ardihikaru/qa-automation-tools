@@ -11,7 +11,7 @@ package caseauto
 //	                   |        +-----------------------+                               |
 //	                   +- [API] ----------------------------------------------------------+
 //	                                                                                     v
-//	        spec - check - run - pass - catalog - check - approval - push - pr - done
+//	        spec - check - [spec review] - run - pass - catalog - check - approval - push - pr - done
 //
 // The spec role's turns use the v1 step names generate/repair/write/run (the learning loop
 // reads them); the new steps are context, slice, review, check, catalog and blocked. v1
@@ -216,6 +216,7 @@ type ApprovalCard struct {
 	EpicFile    string              `json:"epic_file"`
 	Handoff     *HandoffSummary     `json:"handoff,omitempty"`
 	Review      *ReviewRecord       `json:"review,omitempty"`
+	SpecReview  *ReviewRecord       `json:"spec_review,omitempty"`
 	Check       *CheckRecord        `json:"check,omitempty"`
 	Passed      string              `json:"passed"`
 	DiffStat    string              `json:"diff_stat"`
@@ -235,13 +236,15 @@ type V2State struct {
 	EpicFile      string           `json:"epic_file"`
 	BaseSHA       string           `json:"base_sha"`
 	RunVerdict    *RunVerdict      `json:"run_verdict"`
+	// SpecReview is the last spec review (specreview.go); nil without a coding policy.
+	SpecReview *SpecReviewRecord `json:"spec_review"`
 }
 
 // V2StateFromPayload reads the v2 keys of a job payload (decoded JSON or values this process
 // set). Unreadable keys are left empty.
 func V2StateFromPayload(p map[string]interface{}) *V2State {
 	st := &V2State{}
-	keys := []string{"agent_sources", "read_roots", "files", "handoffs", "review", "check_baseline", "check", "repeat_each", "counters", "epic_file", "base_sha", "run_verdict"}
+	keys := []string{"agent_sources", "read_roots", "files", "handoffs", "review", "check_baseline", "check", "repeat_each", "counters", "epic_file", "base_sha", "run_verdict", "spec_review"}
 	sub := map[string]interface{}{}
 	for _, k := range keys {
 		if v, ok := p[k]; ok {
@@ -276,7 +279,12 @@ type roleConv struct {
 	ref  ai.ConvRef
 	// splitRequired stays true after an oversize file was refused in this conversation.
 	splitRequired bool
+	// optional are the served files of the first prompt that may be left out when it is too large
+	// (open): the role can NEED them. Only context, never a file the role changes or judges.
+	optional []optionalBlock
 }
+
+type optionalBlock struct{ text, short string }
 
 type origEntry struct {
 	data []byte
@@ -314,8 +322,13 @@ type v2 struct {
 	created  map[string]bool
 	orig     map[string]origEntry
 
-	counters  Counters
-	handoffs  []SliceHandoff
+	counters    Counters
+	handoffs    []SliceHandoff
+	policy      *PolicyIndex // nil = the manifest names no coding policy
+	policyRec   PolicyRecord
+	specRev     *SpecReviewRecord
+	specReviews int
+
 	review    *Review
 	reviewRec *ReviewRecord
 	checkRec  *CheckRecord
@@ -382,7 +395,7 @@ func (m *Machine) runV2(ctx context.Context, job Job) (*Outcome, error) {
 	}
 	defer v.cleanup(ctx)
 	// A retried job starts from scratch: what an earlier attempt recorded is not this run's.
-	for _, k := range []string{"files", "handoffs", "review", "check", "approval_card", "run_verdict"} {
+	for _, k := range []string{"files", "handoffs", "review", "check", "approval_card", "run_verdict", "spec_review", "coding_policy"} {
 		m.setPayload(ctx, job, k, nil)
 	}
 	m.setPayload(ctx, job, "epic_file", "")
@@ -449,7 +462,7 @@ func (m *Machine) resumeV2(ctx context.Context, job Job) (*Outcome, error) {
 	v.baseSHA = st.BaseSHA
 	v.epicFile = st.EpicFile
 	v.handoffs = st.Handoffs
-	v.reviewRec, v.checkRec, v.verdict = st.Review, st.Check, st.RunVerdict
+	v.reviewRec, v.checkRec, v.verdict, v.specRev = st.Review, st.Check, st.RunVerdict, st.SpecReview
 	if st.Counters != nil {
 		v.counters = *st.Counters
 	}
@@ -494,6 +507,24 @@ func (m *Machine) resumeV2(ctx context.Context, job Job) (*Outcome, error) {
 		return nil, m.fail(ctx, job, StepApproval, "cannot resume: the job wrote no spec")
 	}
 	m.ev(ctx, job, "info", StepApproval, "resuming after a backend restart")
+	// The files on disk must be the ones the spec review approved; else they are reviewed now.
+	if !v.specReviewed() {
+		feedback, err := v.reviewSpec(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if feedback != "" {
+			if err := v.reopenSpec(ctx); err != nil {
+				return nil, err
+			}
+			if err := v.specRound(ctx, feedback); err != nil {
+				return nil, err
+			}
+			if err := v.catalog(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return v.finish(ctx)
 }
 
@@ -648,6 +679,9 @@ func (v *v2) context(ctx context.Context, resume bool) error {
 	if err := v.loadPrompts(ctx); err != nil {
 		return err
 	}
+	if err := v.loadPolicy(ctx); err != nil {
+		return err
+	}
 
 	// The typecheck baseline on the untouched worktree.
 	if !resume {
@@ -791,6 +825,57 @@ func (v *v2) loadPrompts(ctx context.Context) error {
 		v.prompts[role] = parts
 	}
 	return nil
+}
+
+// loadPolicy reads the coding policy the manifest names from its pinned checkout and checks that
+// every role's block can be rendered. A policy that is configured but unreadable, empty or too
+// large fails the job here, before any LLM call.
+func (v *v2) loadPolicy(ctx context.Context) error {
+	if v.man.CodingPolicy == "" {
+		return nil
+	}
+	rp, err := ParseRepoPath(v.man.CodingPolicy)
+	if err != nil {
+		return v.fail(ctx, StepContext, "manifest: coding_policy: %v", err)
+	}
+	data, refusal := v.backendSession().readConfined(rp)
+	if refusal != "" {
+		return v.fail(ctx, StepContext, "cannot read the coding policy %s: %s", rp, refusal)
+	}
+	ix, err := ParsePolicyIndex(data)
+	if err != nil {
+		return v.fail(ctx, StepContext, "the coding policy %s cannot be used: %v", rp, err)
+	}
+	v.policy = ix
+	v.policyRec = PolicyRecord{Repo: v.man.Repos[rp.Repo], Path: rp.Path, SHA: v.sha(rp.Repo), Rules: len(ix.Rules)}
+	v.addSource(rp)
+	for _, subject := range []string{policySubjectSlice, policySubjectSpec} {
+		if subject == policySubjectSlice && !v.web && !v.contract {
+			continue
+		}
+		_, short, err := v.policyBlock(subject)
+		if err != nil {
+			return v.fail(ctx, StepContext, "%v", err)
+		}
+		if len(short) > 0 {
+			v.ev(ctx, "warn", StepContext, fmt.Sprintf("the coding policy of the %s work shows only the title of %d should-fix rule(s) to fit: %s", subject, len(short), strings.Join(short, ", ")))
+		}
+	}
+	v.set(ctx, "coding_policy", v.policyRec)
+	v.ev(ctx, "info", StepContext, fmt.Sprintf("coding policy: %d active rule(s) of %s at %.12s", len(ix.Rules), rp, v.sha(rp.Repo)))
+	return nil
+}
+
+// policyBlock is the policy text for the files of subject ("" without a policy).
+func (v *v2) policyBlock(subject string) (string, []string, error) {
+	if v.policy == nil {
+		return "", nil, nil
+	}
+	rules := v.policy.ForPaths(v.job.AutomationRepo, policyPaths(subject, v.guard))
+	if len(rules) == 0 {
+		return "", nil, fmt.Errorf("the coding policy has no rule for the %s work of %s: check the scopes of its index", subject, v.job.AutomationRepo)
+	}
+	return RenderPolicy(rules, fmt.Sprintf("%s@%.12s", v.policyRec.Repo, v.policyRec.SHA), MaxPolicyBytes)
 }
 
 // loadSpecContext gathers v1's spec context: example specs (and their imports), the fixture
@@ -981,12 +1066,35 @@ func (v *v2) newConv(role, refSuffix string) *roleConv {
 		ProductID: v.job.ProductID, Title: v.code() + " · " + role}}
 }
 
-// open assembles the role's first prompt (§7.1 order) with rest as part 3.
+// open assembles the role's first prompt (§7.1 order) with rest as part 3; the coding policy goes
+// in front of it. With a policy the first prompt stays under 3/4 of the call cap, so the
+// conversation has room to grow: optional files are replaced by a NEED hint, the last one first.
 func (v *v2) open(ctx context.Context, rc *roleConv, step, rest string) error {
-	parts := v.prompts[rc.role]
-	ap, err := AssembleRolePrompt(parts.files, parts.always, rest)
+	parts, subject := v.prompts[rc.role], policySubjectSlice
+	switch rc.role {
+	case RoleSpec:
+		subject = policySubjectSpec
+	case RoleSpecReviewer:
+		// The spec role's rules, without its role prompt: it judges, it does not write.
+		parts, subject = roleParts{always: v.prompts[RoleSpec].always}, policySubjectSpec
+	}
+	policy, _, err := v.policyBlock(subject)
+	if err != nil {
+		return v.fail(ctx, step, "%v", err)
+	}
+	ap, err := AssembleRolePrompt(parts.files, parts.always, policy+rest)
 	if err != nil {
 		return v.fail(ctx, step, "role prompt too large (%s)", rc.role)
+	}
+	if policy != "" {
+		left := 0
+		for i := len(rc.optional) - 1; i >= 0 && len(ap.Text) > v.m.maxCall()*3/4; i-- {
+			ap.Text = strings.Replace(ap.Text, rc.optional[i].text, rc.optional[i].short, 1)
+			left++
+		}
+		if left > 0 {
+			v.ev(ctx, "info", step, fmt.Sprintf("%d context file(s) left out of the %s prompt to save room (it can request them)", left, rc.role))
+		}
 	}
 	rc.msgs = []models.Message{{Role: "user", Content: v.m.Redact.Redact(ap.Text), Kind: "prompt"}}
 	return nil
@@ -1003,7 +1111,7 @@ func replyKind(role string) func(string) string {
 			return "read_request"
 		}
 		switch {
-		case role == RoleReviewer && strings.Contains(reply, "REVIEW:"):
+		case (role == RoleReviewer || role == RoleSpecReviewer) && strings.Contains(reply, "REVIEW:"):
 			return "review"
 		case strings.Contains(reply, "HANDOFF:"):
 			return "handoff"
@@ -1032,8 +1140,8 @@ func (v *v2) reset(ctx context.Context, name string) {
 	v.saveCounters(ctx)
 }
 
-// call is one ChatMessages call of a role: llm_calls, the per-call cap (oldest read results
-// dropped first), then ai.Service (ai-manager, claude-ardi: the only LLM path).
+// call is one ChatMessages call of a role: llm_calls, the per-call cap (FitMessages: superseded
+// files and old messages dropped first), then ai.Service (ai-manager, claude-ardi: the only LLM path).
 func (v *v2) call(ctx context.Context, rc *roleConv, step string) (string, error) {
 	if err := v.inc(ctx, step, CounterLLMCalls, ""); err != nil {
 		return "", err
@@ -1044,7 +1152,7 @@ func (v *v2) call(ctx context.Context, rc *roleConv, step string) (string, error
 	}
 	if len(dropped) > 0 {
 		rc.msgs = msgs
-		v.ev(ctx, "warn", step, fmt.Sprintf("%d older read result(s) dropped to fit the call", len(dropped)))
+		v.ev(ctx, "warn", step, fmt.Sprintf("%d older message part(s) dropped to fit the call", len(dropped)))
 	}
 	v.ev(ctx, "info", step, fmt.Sprintf("asking %s (%s, call %d)", UpstreamName(v.m.LLM), rc.role, v.counters.LLMCalls))
 	ref := rc.ref
@@ -1086,7 +1194,7 @@ func (v *v2) turn(ctx context.Context, rc *roleConv, step string) (*RoleReply, s
 			rc.msgs = append(rc.msgs, models.Message{Role: "user", Content: ans.Text, Stored: ans.Stub, Kind: MessageKindReadResult})
 			continue
 		}
-		rr, perr := ParseRoleReply(rc.role, reply, v.code(), v.job.Kind)
+		rr, perr := ParseRoleReply(parseRole(rc.role), reply, v.code(), v.job.Kind)
 		rc.add("assistant", red, replyKind(rc.role)(reply))
 		if perr != nil {
 			return nil, perr.Error(), nil
@@ -1097,6 +1205,14 @@ func (v *v2) turn(ctx context.Context, rc *roleConv, step string) (*RoleReply, s
 		}
 		return rr, "", nil
 	}
+}
+
+// parseRole is the reply format of a role: the spec reviewer answers like the reviewer.
+func parseRole(role string) string {
+	if role == RoleSpecReviewer {
+		return RoleReviewer
+	}
+	return role
 }
 
 func refusalMsg(why, what string) string {
@@ -1168,12 +1284,17 @@ func (v *v2) imports(kind, rel string) map[string]bool {
 			for k := range v.apiSpecAliases() {
 				out[k] = true
 			}
+		} else {
+			v.shared(out, "src/api/rest", "src/api/graphql", "src/data", "src/web/"+v.app, "tests/web/"+v.app)
 		}
+		v.shared(out, "src/api/core", "src/utils")
 	case FileKindPageObject:
 		for k := range v.poImports {
 			out[k] = true
 		}
+		v.shared(out, "src/web/"+v.app, "src/utils")
 	case FileKindHelper:
+		v.shared(out, "src/api/core", "src/api/rest", "src/api/graphql", "src/data", "src/utils")
 		for k := range v.areaImports(rel) {
 			out[k] = true
 		}
@@ -1199,9 +1320,62 @@ func (v *v2) imports(kind, rel string) map[string]bool {
 	return out
 }
 
+// unsafeModuleRe finds a module that reaches a process, the file system, the network, the
+// environment, a database or credentials: a role may not start importing it by its alias (an
+// import the repo's own specs already have stays allowed by the sibling rules).
+var unsafeModuleRe = regexp.MustCompile(`['"](?:node:)?(?:child_process|fs|fs/promises|net|tls|http|https|worker_threads|vm|dgram)['"]|\bprocess\s*\.\s*env\b|@config/env|config/env['"]|['"][^'"]*(?:credential[\w-]*|\.db)['"]|['"](?:pg|mysql2?|mongodb|ioredis|redis)(?:/[^'"]*)?['"]`)
+
+// shared adds to out the import aliases of the project's shared files under dirs, as they were at
+// prepare or as this job wrote them, without the import deny floor and without the unsafe modules.
+func (v *v2) shared(out map[string]bool, dirs ...string) {
+	for _, dir := range dirs {
+		key := "shared:" + dir
+		m, ok := v.areaImps[key]
+		if !ok {
+			m = map[string]bool{}
+			v.walkTS(dir, 3000, func(rel string, data []byte) {
+				if strings.HasPrefix(dir, "tests/") { // what the app's existing specs import
+					if strings.HasSuffix(rel, ".spec.ts") {
+						for k := range AllowedImportsFrom(string(data)) {
+							m[k] = true
+						}
+					}
+					return
+				}
+				if a := sharedAlias(rel); a != "" && !unsafeModuleRe.Match(data) {
+					m[a] = true
+				}
+			})
+			v.areaImps[key] = m
+		}
+		for k := range m {
+			out[k] = true
+		}
+		for _, f := range v.files { // the write rules judged the job's own files already
+			if strings.HasPrefix(f.Path, dir+"/") {
+				if a := sharedAlias(f.Path); a != "" {
+					out[a] = true
+				}
+			}
+		}
+	}
+}
+
+// sharedAlias is the import alias of a shared source file ("" = none, or on the deny floor).
+func sharedAlias(rel string) string {
+	a := aliasFor("x.ts", "./"+rel)
+	if a == "" || a == "@fixtures" {
+		return ""
+	}
+	if _, denied := ImportDenied(a, ""); denied {
+		return ""
+	}
+	return a
+}
+
 func (v *v2) writeContext(role string, sess *ReadSession) WriteContext {
 	return WriteContext{Role: role, Guard: v.guard, Original: v.original, Created: v.created, ServedFull: sess.ServedFullPaths(),
-		Imports: v.imports, Validate: ValidateOptions{AllowedHosts: v.job.AllowedHosts, Fixtures: v.fixtures}}
+		Imports: v.imports, Policy: v.policy, Validate: ValidateOptions{AllowedHosts: v.job.AllowedHosts, Fixtures: v.fixtures}}
 }
 
 // checkReply runs CheckReply for one conversation and remembers that a split became mandatory.
@@ -1373,7 +1547,7 @@ Reply with EITHER read requests OR your result, never both in one reply:
 Rules:
 - Write only src/web/<app>/**/*.ts of the case's app. An existing file may be modified only after this conversation was served it in full (it was given to you in full below, or NEED it); files over 20 KiB are read-only.
 - At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
-- In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env or credential/DB helpers.
+- In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, Node built-ins (except import { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'), @config/env or credential/DB helpers.
 - Protected files (config, fixtures, docs, .claude, package files, ...) are never written: if you need one, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - To delete an existing page object file (e.g. a duplicate the reviewer asked you to remove), list it in the HANDOFF's "deleted" (at most 4): only .ts files under src/web/<app>/ that existed before this job and that no other file imports (fix the importers first). Never answer BLOCKED because a file must be deleted.
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
@@ -1394,8 +1568,8 @@ Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<f
 - Or exactly one "HANDOFF:" line with one fenced JSON block: {"status":"NEEDS_PAGE_OBJECT","reason":"<what page object or method is missing>"} (web), {"status":"NEEDS_CONTRACT","reason":"<what operation, schema, client method, factory or kit is missing>"} (API, when an APPROVED API CONTRACT LAYER is given below) or {"status":"BLOCKED","blocked_reason":"<why a human must decide, e.g. an application defect>"}.
 Rules:
 - Every test(...) title starts with the case code, a space and a short description. No test.only/skip/fixme/fail/slow.
-- A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). An API spec (REST or GraphQL) calls the service only through the API clients of src/api/** (a host fixture, or a client constructed with the request fixture like the example specs) and their methods: never raw request.get/post. Import clients, kits and factories by their @api/... or @data/... alias. GraphQL: assert the status/message envelope or errors[0].extensions.code, never only HTTP 200.
-- No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins, no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
+- A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). An API spec (REST or GraphQL) calls the service only through the API clients of src/api/** (a host fixture, or a client constructed with the request fixture like the example specs) and their methods: never raw request.get/post. Import shared files by their alias (@api/..., @data/..., @web/..., @utils/...), never by a relative path. GraphQL: assert the status/message envelope or errors[0].extensions.code, never only HTTP 200.
+- No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins (except import { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'), no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
 - A test that creates data must register its removal with cleanup.add(...).
 - You may create helpers under tests/web/<APP>/ (web) or the case spec's folder (API), and, unless an APPROVED API CONTRACT LAYER is given below, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
 - Exception (insert-only): src/fixtures/api.fixtures.ts may be extended to expose a contract client on its host fixture (AGENTS.md 5.11), e.g. an import line, a type field and the client in the role's return object. NEED it in full first and send the whole file: you may only ADD lines; every existing line must stay exactly as it is and in the same order.
@@ -1406,15 +1580,15 @@ const apiSliceRules = `You are the CONTRACT SLICE role (API contract slice, SOP 
 Reply with EITHER read requests OR your result, never both in one reply:
 - Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
 - Result: zero or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file, then exactly one "HANDOFF:" line followed by one fenced JSON block:
-  {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<service or GraphQL endpoint, e.g. his-backend>","route":"<GraphQL operation(s) or REST method + route>","frontend_sources":["frontend:<path>", ...],"sources":["<repo>:<path>", ...],"changed":[<exactly the FILE paths>],"coverage":[{"case":"<CASE_CODE>","interaction":"<operation or route + the response shape asserted: envelope / errors[] / HTTP code>","page_object":"<client method / operation constant / schema / factory / kit used>","available":true}],"assumptions":["..."],"blocked_reason":"..."}
+  {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<service or GraphQL endpoint, the folder name under src/api/<lane>/>","route":"<GraphQL operation(s) or REST method + route>","frontend_sources":["frontend:<path>", ...],"sources":["<repo>:<path>", ...],"changed":[<exactly the FILE paths>],"coverage":[{"case":"<CASE_CODE>","interaction":"<operation or route + the response shape asserted: envelope / errors[] / HTTP code>","page_object":"<client method / operation constant / schema / factory / kit used>","available":true}],"assumptions":["..."],"blocked_reason":"..."}
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing contract layer already covers the case).
 Rules:
 - Read the contract from its source, never guess: the GraphQL documents the frontend sends (GREP the frontend repo for the operation name), the schema/resolver when a repo holding them is readable, and the existing contract files. List what you read in "sources"/"frontend_sources". If the operation's arguments or fields cannot be read from any source, answer BLOCKED and name what is missing.
 - Search before you create (reuse -> extend -> share -> create): GREP src/api for the operation/field name and route first; never copy an operation into a second file or make a second client for the same host + module. Extend an existing file in place (NEED it in full first).
-- GraphQL: <module>.operations.ts with one defineOperation<TData, TVars>('Name', ...) constant per operation (from @api/core/graphql-client), selecting only the fields the case asserts; <module>.schemas.ts with strict zod schemas (no z.any(), no .passthrough() for asserted fields); an optional <module>.client.ts extending the module client pattern of the existing modules (e.g. src/api/graphql/his-backend/user/). REST: <service>.client.ts methods returning APIResponse (no status assertions in the client) and <service>.schemas.ts for success and error bodies.
+- GraphQL: <module>.operations.ts with one defineOperation<TData, TVars>('Name', ...) constant per operation (from @api/core/graphql-client), selecting only the fields the case asserts; <module>.schemas.ts with strict zod schemas (no z.any(), no .passthrough() for asserted fields); an optional <module>.client.ts extending the module client pattern of the existing modules (see src/api/graphql/<endpoint>/<module>/). REST: <service>.client.ts methods returning APIResponse (no status assertions in the client) and <service>.schemas.ts for success and error bodies.
 - No business assertions in clients or kits. Factories give valid unique data (uniqueId). Kits follow docs/kits-catalog.md and key teardown on the literal ids they created.
 - Write only src/api/<rest|graphql>/<service or endpoint>/**/*.ts of the case's lane (CONTRACT FOLDER below) and src/data/**/*.ts. An existing file may be modified only after this conversation was served it in full; files over 20 KiB are read-only. You delete no files.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, Node built-ins, @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, Node built-ins (except import { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'), @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 - Protected files (src/fixtures/**, src/api/core/**, config, docs, .claude, package files, *.db.ts, ...) are never written: wiring a client into a host fixture is not needed when the spec can construct the client with the request fixture (as the example specs do). If a protected change is truly required, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
 `
@@ -1697,7 +1871,11 @@ func formatFindings(fs []Finding) string {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "- %s:%d [%s] %s", f.File, f.Line, Clip(f.Rule, 200), Clip(f.Fix, 600))
+		rule := Clip(f.Rule, 200)
+		if f.Policy != "" && !strings.Contains(rule, f.Policy) {
+			rule = f.Policy + ": " + rule
+		}
+		fmt.Fprintf(&b, "- %s:%d [%s] %s", f.File, f.Line, rule, Clip(f.Fix, 600))
 	}
 	return Clip(b.String(), 3500)
 }
@@ -1988,10 +2166,10 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 	rc := v.newConv(RoleReviewer, fmt.Sprintf("%s-%d", RoleReviewer, v.reviews))
 	var sb strings.Builder
 	if v.web {
-		sb.WriteString(reviewerRules)
+		sb.WriteString(reviewerRules + v.findingNote())
 		fmt.Fprintf(&sb, "\nCASE_CODE: %s\nSCENARIO:\n%s\nAPP: %s\n", v.code(), Clip(v.job.Case.Scenario, 4000), v.app)
 	} else {
-		sb.WriteString(apiReviewerRules)
+		sb.WriteString(apiReviewerRules + v.findingNote())
 		fmt.Fprintf(&sb, "\nCASE_CODE: %s\nLEVEL: %s\nSCENARIO:\n%s\nCONTRACT FOLDER: src/api/%s/\n", v.code(), v.job.Case.Level, Clip(v.job.Case.Scenario, 4000), v.lane)
 	}
 	hj, _ := json.MarshalIndent(h, "", "  ")
@@ -2011,7 +2189,11 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 		if !full {
 			state = "clipped"
 		}
-		fmt.Fprintf(&sb, "\n%s %s (%s):\n```\n%s\n```\n", label, rp, state, strings.TrimRight(text, "\n"))
+		block := fmt.Sprintf("\n%s %s (%s):\n```\n%s\n```\n", label, rp, state, strings.TrimRight(text, "\n"))
+		sb.WriteString(block)
+		if label != "CHANGED FILE" {
+			rc.optional = append(rc.optional, optionalBlock{block, fmt.Sprintf("\n%s %s: [not included to save room: NEED it]\n", label, rp)})
+		}
 	}
 	for _, p := range h.Changed {
 		serve(RepoPath{Repo: RepoAutomation, Path: p}, "CHANGED FILE")
@@ -2047,32 +2229,29 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 	if err := v.open(ctx, rc, StepReview, sb.String()); err != nil {
 		return nil, err
 	}
-	for {
-		rr, refusal, err := v.turn(ctx, rc, StepReview)
-		if err != nil {
-			return nil, err
-		}
-		if refusal != "" {
-			v.ev(ctx, "warn", StepReview, PrefixRefusedEvent+refusal)
-			if err := v.inc(ctx, StepReview, CounterReviewerRefusals, ""); err != nil {
-				return nil, err
-			}
-			example := "automation:src/web/<app>/<file>.page.ts"
-			if !v.web {
-				example = "automation:src/api/" + v.lane + "/<service or endpoint>/<module>/<file>.ts"
-			}
-			rc.add("user", refusalMsg(refusal, `Answer with read requests ("NEED: <repo>:<path>" lines only, e.g. "NEED: `+example+`") OR exactly one REVIEW block.`), "refusal")
-			continue
-		}
-		rv := rr.Review
-		v.review = rv
-		v.reviewRec = &ReviewRecord{Status: rv.Status, Changes: v.counters.ReviewChanges, FindingsCount: len(rv.Findings)}
-		v.set(ctx, "review", v.reviewRec)
-		if rv.Status == StatusBlocked {
-			return nil, v.blocked(ctx, RoleReviewer, rv.BlockedReason)
-		}
-		return rv, nil
+	example := "automation:src/web/<app>/<file>.page.ts"
+	if !v.web {
+		example = "automation:src/api/" + v.lane + "/<service or endpoint>/<module>/<file>.ts"
 	}
+	rv, err := v.askReview(ctx, rc, example)
+	if err != nil {
+		return nil, err
+	}
+	v.review = rv
+	v.reviewRec = &ReviewRecord{Status: rv.Status, Changes: v.counters.ReviewChanges, FindingsCount: len(rv.Findings)}
+	v.set(ctx, "review", v.reviewRec)
+	if rv.Status == StatusBlocked {
+		return nil, v.blocked(ctx, RoleReviewer, rv.BlockedReason)
+	}
+	return rv, nil
+}
+
+// findingNote tells a reviewer how to cite the coding policy ("" without one).
+func (v *v2) findingNote() string {
+	if v.policy == nil {
+		return ""
+	}
+	return policyFindingNote
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2128,7 +2307,9 @@ func (v *v2) pageObjectBlock(rc *roleConv) string {
 		if err != nil {
 			continue
 		}
-		fmt.Fprintf(&sb, "\n// automation:%s\n```ts\n%s\n```\n", p, strings.TrimRight(text, "\n"))
+		block := fmt.Sprintf("\n// automation:%s\n```ts\n%s\n```\n", p, strings.TrimRight(text, "\n"))
+		sb.WriteString(block)
+		rc.optional = append(rc.optional, optionalBlock{block, fmt.Sprintf("\n// automation:%s [not included to save room: NEED it]\n", p)})
 	}
 	if v.review != nil {
 		rj, _ := json.Marshal(v.review)
@@ -2137,7 +2318,8 @@ func (v *v2) pageObjectBlock(rc *roleConv) string {
 	return sb.String()
 }
 
-// specRound runs one spec round (spec_repairs reset): spec -> check -> run until the spec passes;
+// specRound runs one spec round (spec_repairs reset): spec -> check -> spec review (with a coding
+// policy) -> run until the spec passes;
 // NEEDS_PAGE_OBJECT goes through slice -> check -> review and back.
 func (v *v2) specRound(ctx context.Context, feedback string) error {
 	step := StepGenerate
@@ -2233,6 +2415,17 @@ func (v *v2) specRound(ctx context.Context, feedback string) error {
 			}
 			v.spec.add("user", v.m.Redact.Redact("The static check (typecheck, lint, format) found new errors in the files:\n"+fresh+
 				"\n\nFix them. Return the complete corrected files in the required format."), "run_result")
+			step = StepRepair
+			continue
+		}
+		changes, err := v.reviewSpec(ctx)
+		if err != nil {
+			return err
+		}
+		if changes != "" {
+			// Bounded by spec_review_changes; the fixes get their own repair budget.
+			v.reset(ctx, CounterSpecRepairs)
+			v.spec.add("user", v.m.Redact.Redact(changes), "feedback")
 			step = StepRepair
 			continue
 		}
@@ -2371,6 +2564,9 @@ func (v *v2) passedText() string {
 func (v *v2) card(stat string) ApprovalCard {
 	c := ApprovalCard{FilesByRole: v.filesByRole(), EpicFile: v.epicFile, Review: v.reviewRec, Check: v.checkRec,
 		Passed: v.passedText(), DiffStat: Clip(stat, 1500)}
+	if r := v.specRev; r != nil {
+		c.SpecReview = &ReviewRecord{Status: r.Status, Changes: r.Changes, FindingsCount: r.FindingsCount}
+	}
 	if n := len(v.handoffs); n > 0 {
 		h := v.handoffs[n-1]
 		c.Handoff = &HandoffSummary{Status: h.Status, App: h.App, Route: h.Route, Changed: h.Changed, Deleted: v.deletedPaths(), Assumptions: h.Assumptions}
@@ -2396,6 +2592,9 @@ func (v *v2) cardText(c ApprovalCard) string {
 	}
 	if c.Review != nil {
 		fmt.Fprintf(&b, "review: %s (%d finding(s), %d change round(s))\n", c.Review.Status, c.Review.FindingsCount, c.Review.Changes)
+	}
+	if c.SpecReview != nil {
+		fmt.Fprintf(&b, "spec review: %s (%d finding(s), %d change round(s))\n", c.SpecReview.Status, c.SpecReview.FindingsCount, c.SpecReview.Changes)
 	}
 	if c.Check != nil {
 		state := "green"
@@ -2486,21 +2685,8 @@ func (v *v2) finish(ctx context.Context) (*Outcome, error) {
 				return nil, err
 			}
 			v.ev(ctx, "info", StepApproval, "changes requested"+byText(ap))
-			if v.spec == nil {
-				// A resumed job: the spec conversation starts again with the files it wrote.
-				if err := v.startSpec(ctx); err != nil {
-					return nil, err
-				}
-				var files strings.Builder
-				for _, f := range v.files {
-					if f.Role != RoleSpec {
-						continue
-					}
-					if b, err := v.m.Repo.ReadFile(v.ws, f.Path); err == nil {
-						files.WriteString(render(GeneratedFile{Path: f.Path, Content: string(b)}) + "\n")
-					}
-				}
-				v.spec.add("assistant", v.m.Redact.Redact(files.String()), "reply")
+			if err := v.reopenSpec(ctx); err != nil {
+				return nil, err
 			}
 			if err := v.specRound(ctx, "A reviewer asked for changes:\n"+Clip(ap.Text, 1000)+
 				"\n\nReturn the complete corrected files in the same format (or a HANDOFF with NEEDS_PAGE_OBJECT)."); err != nil {
@@ -2515,6 +2701,24 @@ func (v *v2) finish(ctx context.Context) (*Outcome, error) {
 	}
 }
 
+// reopenSpec starts the spec conversation of a resumed job again, with the files it wrote.
+func (v *v2) reopenSpec(ctx context.Context) error {
+	if v.spec != nil {
+		return nil
+	}
+	if err := v.startSpec(ctx); err != nil {
+		return err
+	}
+	var files strings.Builder
+	for _, p := range v.specFiles() {
+		if b, err := v.m.Repo.ReadFile(v.ws, p); err == nil {
+			files.WriteString(render(GeneratedFile{Path: p, Content: string(b)}) + "\n")
+		}
+	}
+	v.spec.add("assistant", v.m.Redact.Redact(files.String()), "reply")
+	return nil
+}
+
 // evidenceBlock is the SOP §10 evidence of the PR body.
 func (v *v2) evidenceBlock() string {
 	tests := 0
@@ -2525,28 +2729,13 @@ func (v *v2) evidenceBlock() string {
 		v.specPath(), v.code(), v.repeat, v.passedText(), tests)
 }
 
-func (v *v2) prBody(ap *Approval) string {
-	job := v.job
-	var b strings.Builder
-	if p := v.man.PRTemplatePath(); p != "" {
-		if t, err := v.m.Repo.ReadFile(v.ws, p); err == nil {
-			b.WriteString(strings.TrimRight(Clip(string(t), 8000), "\n") + "\n\n---\n\n")
-		} else {
-			v.ev(context.Background(), "warn", StepPR, "the PR template "+p+" could not be read; using the default body")
-		}
-	}
-	fmt.Fprintf(&b, "Automates **%s** (product %s), following the automation repo's web E2E SOP (page object slice, independent review, spec, static check, repeated run, catalog).\n\n%s\n\n",
-		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500))
-	b.WriteString(v.cardText(v.card("")))
-	fmt.Fprintf(&b, "\nApproved%s.\nJob: %s\n\n### Evidence\n\n%s\n\n%s Not auto-merged: a person merges it.",
-		byText(ap), job.JobURL, v.evidenceBlock(), reviewNote(ap))
-	return v.m.Redact.Redact(b.String())
-}
-
 // publish commits exactly the job's files and the epic file, pushes, opens the pull request and
 // records auto_merge = refused:multi-file (decision 9).
 func (v *v2) publish(ctx context.Context, ap *Approval) (*Outcome, error) {
 	job := v.job
+	if !v.specReviewed() {
+		return nil, v.fail(ctx, StepReview, "the spec changed after its review; it is not published")
+	}
 	spec := v.specPath()
 	content := ""
 	if b, err := v.m.Repo.ReadFile(v.ws, spec); err == nil {

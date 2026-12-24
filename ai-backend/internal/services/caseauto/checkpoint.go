@@ -132,6 +132,7 @@ func (m *Machine) checkpoint(ctx context.Context, job Job, label string, rels []
 		m.setPayload(ctx, job, "pr_state", PRStateDraft)
 	}
 	m.ev(ctx, job, "info", StepPR, "draft pull request opened: "+url)
+	m.labelAssisted(ctx, job, cp.ws, url)
 	return nil
 }
 

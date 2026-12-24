@@ -14,6 +14,8 @@ import (
 const (
 	// ReadyLabel is the label of a case-automation pull request that is ready.
 	ReadyLabel = "qa-auto:ready"
+	// AssistedLabel marks every pull request the job opens as written by an AI.
+	AssistedLabel = "ai-assisted"
 	// ReadyTitlePrefix starts the title of a ready pull request (repopool strips it at auto-merge).
 	ReadyTitlePrefix = "[READY] "
 	// PRStateDraft and PRStateReady are the values of payload.pr_state.
@@ -33,7 +35,7 @@ var (
 // PRLabeler is optional on RepoOps. Without it no label is added and a reused pull request is not
 // turned back into a draft.
 type PRLabeler interface {
-	// LabelPR creates label when it is missing and adds it to the pull request.
+	// LabelPR adds label to the pull request, creating it when the repository does not have it.
 	LabelPR(ctx context.Context, ws Workspace, prURL, label string) error
 	UnlabelPR(ctx context.Context, ws Workspace, prURL, label string) error
 	// DraftPR turns the pull request back into a draft and sets its title.
@@ -76,7 +78,7 @@ func readyComment(job Job, result string) string {
 }
 
 // readySignals runs after finalPR reported a ready pull request and before pr_url is recorded:
-// pr_state, then the label, then the comment. Label and comment are best effort.
+// pr_state, then the labels, then the comment. Labels and comment are best effort.
 func (m *Machine) readySignals(ctx context.Context, job Job, ws Workspace, url, result string) {
 	m.setPayload(ctx, job, "pr_state", PRStateReady)
 	if l, ok := m.Repo.(PRLabeler); ok {
@@ -86,9 +88,19 @@ func (m *Machine) readySignals(ctx context.Context, job Job, ws Workspace, url, 
 			m.ev(ctx, job, "info", StepPR, "label "+ReadyLabel+" added")
 		}
 	}
+	m.labelAssisted(ctx, job, ws, url)
 	if d, ok := m.Repo.(PRDrafter); ok {
 		if err := d.CommentPR(ctx, ws, url, m.Redact.Redact(readyComment(job, result))); err != nil {
 			m.prWarn(ctx, job, "the ready comment could not be added", err)
+		}
+	}
+}
+
+// labelAssisted adds the ai-assisted label (best effort; adding it twice changes nothing).
+func (m *Machine) labelAssisted(ctx context.Context, job Job, ws Workspace, url string) {
+	if l, ok := m.Repo.(PRLabeler); ok {
+		if err := l.LabelPR(ctx, ws, url, AssistedLabel); err != nil {
+			m.prWarn(ctx, job, "the "+AssistedLabel+" label could not be added", err)
 		}
 	}
 }

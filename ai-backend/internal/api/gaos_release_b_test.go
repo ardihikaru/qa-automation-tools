@@ -89,3 +89,48 @@ func TestAutoMergeIsAnAutomationRepoWrite(t *testing.T) {
 		t.Error("an automation repository may not auto-merge")
 	}
 }
+
+// GAOS_RELEASE_B.md §3.4: the repository lock of create and update.
+func TestGAOSRepositoryLock(t *testing.T) {
+	r, d := gaosAutomationFixture(t)
+	bearer := "Bearer " + inboundTok
+	must(t, d, `UPDATE product_repos SET repo_url = 'https://github.com/Acme/Auto-Repo.git' WHERE product_id = 1 AND is_automation = 1`)
+	call := func(mode, extra string) (int, string) {
+		w := inboundCall(r, "POST", gaosAutomationPath, bearer, `{"product":"p-6","caseCode":"TC-AUTH-001","mode":"`+mode+`","note":"n"`+extra+`}`)
+		return w.Code, w.Body.String()
+	}
+	jobs := func() (n int) {
+		if err := d.QueryRow(context.Background(), `SELECT COUNT(*) FROM job_runs`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := jobs()
+	for _, mode := range []string{"create", "update"} {
+		for _, other := range []string{"acme/other", "other/auto-repo", "acme/auto-repo/x"} {
+			code, body := call(mode, `,"repository":"`+other+`"`)
+			if code != http.StatusConflict || !strings.Contains(body, `"code":"repository-mismatch"`) || !strings.Contains(body, `"error"`) {
+				t.Errorf("%s %s: %d %s", mode, other, code, body)
+			}
+		}
+		for _, bad := range []string{`""`, `"acme"`, `"https://github.com/acme/auto-repo"`, `"acme/auto-repo.git"`, `"acme/../x"`, `"a b/c"`, `7`, `["acme/auto-repo"]`} {
+			if code, body := call(mode, `,"repository":`+bad); code != http.StatusBadRequest {
+				t.Errorf("%s %s: %d %s", mode, bad, code, body)
+			}
+		}
+	}
+	if n := jobs(); n != before {
+		t.Fatalf("a refused request created a job (%d, before %d)", n, before)
+	}
+	// Match, another case, null and absent all reach the shared path and answer the same.
+	wantCode, wantBody := call("update", "")
+	for _, ok := range []string{`"Acme/Auto-Repo"`, `"acme/AUTO-repo"`, `null`} {
+		if code, body := call("update", `,"repository":`+ok); code != wantCode || body != wantBody {
+			t.Errorf("%s: %d %s, without the field %d %s", ok, code, body, wantCode, wantBody)
+		}
+	}
+	must(t, d, `UPDATE product_repos SET is_automation = 0 WHERE product_id = 1`)
+	if code, body := call("create", `,"repository":"acme/auto-repo"`); code != http.StatusConflict || !strings.Contains(body, "repository-mismatch") {
+		t.Errorf("no automation repository: %d %s", code, body)
+	}
+}

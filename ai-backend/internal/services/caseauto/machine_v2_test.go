@@ -957,7 +957,7 @@ func TestV2NoAppAndV1Adapters(t *testing.T) {
 }
 
 func TestV2BudgetsAndCallCap(t *testing.T) {
-	// llm_calls: 40 calls at most.
+	// llm_calls: 50 calls at most.
 	var replies []string
 	for i := 0; i < 50; i++ {
 		replies = append(replies, "NEED: automation:AGENTS.md\n")
@@ -971,7 +971,7 @@ func TestV2BudgetsAndCallCap(t *testing.T) {
 	if !strings.Contains(r.ev.all(), "read budget spent") {
 		t.Errorf("events\n%s", r.ev.all())
 	}
-	c := Counters{LLMCalls: 39}
+	c := Counters{LLMCalls: 49}
 	if e := c.Inc(CounterLLMCalls, ""); e != nil {
 		t.Fatal(e)
 	}

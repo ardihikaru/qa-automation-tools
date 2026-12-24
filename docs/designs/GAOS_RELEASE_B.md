@@ -29,6 +29,7 @@ Added to `IsGAOSInboundPath` (`gaos_inbound.go`), so it has the guard of every G
 | Capability | Listed when |
 |---|---|
 | `kind` | always |
+| `repository` | always (§3.4) |
 | `auto-merge` | `QA_SPEC_AUTO_MERGE=on` (read from the environment at each call; default off) |
 
 An older build answers **401** (the path falls through to session auth), which GAOS treats as "nothing listed": it then sends today's body.
@@ -54,6 +55,18 @@ GAOS never sends `fullstack` for an `API` case: its create cards take the kind o
 | `auto_merge` | a create job has opened its pull request | `enabled`, `off`, `pending` (gh was called; a cancel or restart froze the record), `refused:<token>` (§4), or `refused:restarted` (the job ended between opening the pull request and the step) |
 
 GAOS compares `pushed_sha` with the merged pull request's **head** (`head.sha`), not with the squash commit.
+
+### 3.4 `POST /api/v1/gaos/automation`: the repository lock (amendment, 2026-12-25)
+
+Optional field `repository`, a string `"owner/name"`, for `create` and `update` (a `run` ignores a well-formed value). Absent or `null` = no lock, as before. GAOS sends it so that the builder can only work on the repository GAOS has marked for automation.
+
+| Case | Answer |
+|---|---|
+| equals the owner and name of the product's automation repository (from its git URL, without `.git`, ignoring case) | the request goes on |
+| another repository, or the product has no automation repository | **409** `{"error":"…","code":"repository-mismatch"}`, before any job is created or an active one is returned |
+| not a string, or not `owner/name` (a URL, a `.git` suffix, an empty string) | **400** `{"error":"repository must be owner/name","code":"invalid-repository"}`, checked right after `kind` |
+
+`owner/name` may have more segments for a repository on an allowed GitLab host (`group/sub/name`). Send it only when `GET /api/v1/gaos/capabilities` lists `repository`: an older build ignores the field.
 
 ## 4. The auto-merge step
 

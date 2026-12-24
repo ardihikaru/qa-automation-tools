@@ -488,6 +488,20 @@ func (s *ReadSession) readFile(rp RepoPath) ([]byte, string) {
 	if !s.inRoot(rp.Repo, rp.Path) && !s.isReadFile(rp) {
 		return nil, "[refused: not in a read root or read_files]"
 	}
+	b, refusal := s.readConfined(rp)
+	if refusal != "" {
+		return nil, refusal
+	}
+	if r := servableText(b); r != "" {
+		return nil, r
+	}
+	return b, ""
+}
+
+// readConfined reads a regular file of a pinned checkout (confined, deny list, no symlink, at
+// most 512 KiB) without the secret screen. Only for a file the backend parses itself and never
+// serves as it is: the coding policy index, whose rule texts are screened by ParsePolicyIndex.
+func (s *ReadSession) readConfined(rp RepoPath) ([]byte, string) {
 	abs, refusal := s.resolve(rp, false)
 	if refusal != "" {
 		return nil, refusal
@@ -502,9 +516,6 @@ func (s *ReadSession) readFile(rp RepoPath) ([]byte, string) {
 	b, err := os.ReadFile(abs)
 	if err != nil {
 		return nil, "[refused: unreadable]"
-	}
-	if r := servableText(b); r != "" {
-		return nil, r
 	}
 	return b, ""
 }

@@ -17,6 +17,7 @@ const COUNTER_LABEL: Record<string, string> = {
   spec_repairs: 'Spec repairs',
   po_requests: 'Page object requests',
   change_rounds: 'Needs-changes rounds',
+  spec_review_changes: 'Spec review change rounds',
 };
 
 interface TreeNode {
@@ -210,6 +211,11 @@ export function AgentApprovalDetails({ card, autoMerge }: { card: AgentApprovalC
             <ReviewLine review={card.review} />
           </Row>
         )}
+        {card.spec_review && (
+          <Row label="Spec review">
+            <ReviewLine review={card.spec_review} />
+          </Row>
+        )}
         {h && (
           <Row label="Slice handoff">
             <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -278,6 +284,28 @@ export function AgentCard({ agent }: { agent: JobAgent }) {
           {agent.review && (
             <Row label="Last review">
               <ReviewLine review={agent.review} />
+            </Row>
+          )}
+          {agent.spec_review && (
+            <Row label="Spec review">
+              <ReviewLine review={agent.spec_review} />
+              {(agent.spec_review.findings ?? []).length > 0 && (
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 text-gray-700">
+                  {(agent.spec_review.findings ?? []).slice(0, 10).map((f, i) => (
+                    <li key={i} className="break-words [overflow-wrap:anywhere]">
+                      {f.policy ? <span className="font-mono text-xs">{f.policy} </span> : null}
+                      {f.rule}: {f.fix}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Row>
+          )}
+          {agent.coding_policy && (
+            <Row label="Coding policy">
+              <span className="break-all">
+                {agent.coding_policy.repo}@<span className="font-mono">{shortSha(agent.coding_policy.sha)}</span>, {agent.coding_policy.rules} active rule(s)
+              </span>
             </Row>
           )}
           {agent.check && (

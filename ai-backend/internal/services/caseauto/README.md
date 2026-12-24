@@ -45,8 +45,16 @@ Pure, unit-tested pieces of the role-based v2 machine (`machine_v2.go`, below).
 - `manifest.go` (§4): `ParseManifest` (strict JSON, version 1) and `Manifest.Check(productRepos, automationRepo)` for `.qa-tool/case-agent.json`; `ParseRepoPath` (`<key>:<path>`), `CleanRel`; `ExtractSections(markdown, prefixes)` (heading-prefix sections, fenced headings ignored, unmatched prefix is an error).
 - `secretscreen.go` + `readproto.go` (§5): `ClassifyReply` (requests vs result; mixing refused), `ReadSession` over pinned checkouts (`Answer` for NEED/LIST/GREP with confinement, no symlinks, deny list `DeniedPath`, 512 KiB/UTF-8, secret screen `LooksSecret`, 12 KiB clip or 20 KiB in write scope with `ServedFull`, LIST/GREP caps, per-turn budgets, data preface, `Redactor`, event `Log` and stored `Stub` per request; `ReadForPrompt` for backend-assembled prompts).
 - `rules_v2.go` (§6): `ParseRoleReply` (slice/reviewer/spec shapes, strict HANDOFF/REVIEW JSON), `CheckReply` (write table, protected floor, no blind rewrites, limits, imports, source checks incl. changed lines only via `ChangedLines`), `WriteGuard` (stateless table + floor for the repo adapter), `CheckImports`/`ImportDenied`/`AllowedImportsFrom`, `CheckSource`, `IsProtected`.
-- `counters.go` (§7.1): `Counters.Inc/Reset` with the built-in limits and failure texts; `AssembleRolePrompt` (24 KiB per prompt file, 64 KiB parts 1-2, always sections cut last-first) and `FitMessages` (160 KiB call cap, oldest read results dropped first).
+- `counters.go` (§7.1): `Counters.Inc/Reset` with the built-in limits and failure texts; `AssembleRolePrompt` (24 KiB per prompt file, 64 KiB parts 1-2, always sections cut last-first) and `FitMessages` (160 KiB call cap: superseded files, then read results, then old feedback, then old replies; never the first prompt, the last message or the last reply with files).
 - `repeat.go` (§7.2 run): `RepeatVerdict(report, code, n)` / `RepeatVerdictFromResult`: every test titled with the code must have exactly n results, all `passed`.
+
+## Coding policy (CASE_AUTOMATION_AGENT.md §17)
+Only when the manifest names `coding_policy`; without it the machine behaves as before.
+- `policy.go`: `ParsePolicyIndex` (active rules, checked ids and texts), `ForPaths` (rules whose scope covers what a role writes on the lane), `RenderPolicy` (≤ 30 KiB; **a blocker is never cut**, an index whose blockers do not fit is an error), `CheckFindings` (**a policy id that is not in the index is never shown**; the finding stays).
+- `specreview.go`: the spec review between `check` and `run`. The approval is bound to the digest of the spec role's files: a repaired spec is reviewed again, and `publish` refuses content that was not approved. Counter `spec_review_changes` (3).
+- `sourcegates.go`: the policy gates on changed lines, the safe `node:crypto` names, and `checkProcessUse` for files that already run processes.
+- `prbody.go`: the pull request body; fills the `{{slots}}` of the manifest's `pr_template` (CASE_AUTO_PR.md §3.5). It states only what the job recorded and always lists what was not verified.
+- An unusable policy fails the job at `context`, before any LLM call. The policy text is reference data: write guard, imports and reply formats are code and do not depend on it.
 
 ## v2 machine (`machine_v2.go`, CASE_AUTOMATION_AGENT.md §7, PR C)
 
