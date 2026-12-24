@@ -82,3 +82,35 @@ func TestPublishWithoutHooksRecordsNeither(t *testing.T) {
 		t.Error("a malformed HEAD was recorded")
 	}
 }
+
+// rebasingHeadRepo is a draft repo whose rebase before ready (CASE_AUTO_PR.md §3.3) moves HEAD.
+type rebasingHeadRepo struct {
+	*draftRepo
+	sha string
+}
+
+// HeadSHA returns the current fake HEAD.
+func (h *rebasingHeadRepo) HeadSHA(context.Context, Workspace) (string, error) { return h.sha, nil }
+
+// RebaseOnBase moves the fake HEAD, as a real rebase + force-push would.
+func (h *rebasingHeadRepo) RebaseOnBase(context.Context, Workspace) (bool, error) {
+	h.sha = rebasedSHA
+	return true, nil
+}
+
+const rebasedSHA = "fedcba9876543210fedcba9876543210fedcba98"
+
+// Regression: pushed_sha and the auto-merge pin are the commit after the rebase, not before it;
+// a pin on the pre-rebase commit makes `gh pr merge --match-head-commit` refuse.
+func TestPushedSHAIsReadAfterTheRebase(t *testing.T) {
+	r, d := newDraftRig([]string{reply(specPath, goodSpec(""))}, []RunResult{pass})
+	r.m.Repo = &rebasingHeadRepo{draftRepo: d, sha: pushedSHA}
+	fm := &fakeMerger{outcome: AutoMergeEnabled}
+	r.m.AutoMerge = fm
+	if _, err := r.m.Run(context.Background(), testJob()); err != nil {
+		t.Fatalf("%v\n%s", err, r.ev.all())
+	}
+	if r.st.kv["pushed_sha"] != rebasedSHA || fm.gotSHA != rebasedSHA {
+		t.Fatalf("pushed_sha %v, auto-merge pin %q; want the rebased %s", r.st.kv["pushed_sha"], fm.gotSHA, rebasedSHA)
+	}
+}

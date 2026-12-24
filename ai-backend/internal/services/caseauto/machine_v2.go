@@ -2579,14 +2579,15 @@ func (v *v2) publish(ctx context.Context, ap *Approval) (*Outcome, error) {
 			return nil, v.fail(ctx, StepPush, "push failed: %v", err)
 		}
 	}
+	url, ready, err := v.m.finalPR(ctx, job, v.ws, readyTitle(msg), v.prBody(ap))
+	if err != nil {
+		return nil, v.fail(ctx, StepPR, "opening the pull request failed: %v", err)
+	}
+	// Read after finalPR: its rebase onto the base (CASE_AUTO_PR.md §3.3) may have rewritten HEAD.
 	if hr, ok := v.m.Repo.(HeadReader); ok {
 		if sha, err := hr.HeadSHA(ctx, v.ws); err == nil && shaRe.MatchString(sha) {
 			v.set(ctx, "pushed_sha", sha)
 		}
-	}
-	url, ready, err := v.m.finalPR(ctx, job, v.ws, readyTitle(msg), v.prBody(ap))
-	if err != nil {
-		return nil, v.fail(ctx, StepPR, "opening the pull request failed: %v", err)
 	}
 	if ready {
 		v.m.readySignals(ctx, job, v.ws, url, "Run on staging: "+v.passedText()+".")
