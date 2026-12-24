@@ -166,7 +166,7 @@ func TestWriteGuardTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A case spec outside the app folder names the path that would run.
-	if err := WriteGuard(RoleSpec, "tests/web/admin/TC-APP-001.spec.ts", 10, g); err == nil || !strings.Contains(err.Error(), "tests/web/app/TC-APP-001.spec.ts") {
+	if err := WriteGuard(RoleSpec, "tests/web/admin/TC-APP-001.spec.ts", 10, g); err == nil || !strings.Contains(err.Error(), "tests/web/app/<feature>/TC-APP-001.spec.ts") {
 		t.Errorf("spec in a feature folder: %v", err)
 	}
 	if isCaseSpec("tests/web/admin/TC-APP-001.spec.ts", g) || !isCaseSpec(v2Spec, g) {

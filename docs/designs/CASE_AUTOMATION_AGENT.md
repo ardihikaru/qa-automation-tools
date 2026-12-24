@@ -329,3 +329,7 @@ With a policy a first prompt stays under 3/4 of the call cap: files served only 
 ### 17.4 Gates
 
 Only what a line can decide without guessing, only on added or changed lines, comments and string contents masked where they could mislead: the type `any`, `@ts-ignore`/`@ts-nocheck`/`@ts-expect-error`, `z.any()`, `console.log`, `networkidle`; in `tests/**` also raw string tags, a tag in the title, a relative import that has an alias, `test`/`expect` from `@playwright/test`, and `Tag.destructive` without `skipUnlessDestructiveAllowed(`. The refusal names the rule id only when the loaded index has it. Everything else is the reviewers' work.
+
+### 17.5 Where the case spec goes
+
+A web spec is `tests/web/<app>/<feature>/<CASE_CODE>.spec.ts`, in the feature folder that mirrors the page object. The file name stays the case code: one spec file per case is how the tool finds, runs and updates it, whatever the policy says about spec file names. With a policy a new web spec directly in the app folder is refused; without one it is still accepted. Once written the spec keeps its path (`WriteContext.SpecPath`), also in a job that continues an earlier pull request, because a moved spec would leave the old one behind. The spec reviewer is told that the path is not its concern: in the first live job it asked for another file name, which the reply rules refuse.

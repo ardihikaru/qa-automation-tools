@@ -64,9 +64,10 @@ func ParseReply(reply string) (GeneratedFile, error) {
 	return GeneratedFile{Path: files[0][1], Content: blocks[0][1] + "\n"}, nil
 }
 
-// PathRe returns the only path pattern a generated spec may have for code.
+// PathRe returns the only path pattern a generated spec may have for code. A web spec may sit in a
+// feature folder below its app (tests/web/<app>/<feature>/).
 func PathRe(code string) *regexp.Regexp {
-	return regexp.MustCompile(`^tests/(?:web|api/rest|api/graphql/[a-z0-9][a-z0-9_-]{0,40})/[a-z0-9][a-z0-9_-]{0,40}/` + regexp.QuoteMeta(code) + `\.spec\.ts$`)
+	return regexp.MustCompile(`^tests/(?:web(?:/[a-z0-9][a-z0-9_-]{0,40})?|api/rest|api/graphql/[a-z0-9][a-z0-9_-]{0,40})/[a-z0-9][a-z0-9_-]{0,40}/` + regexp.QuoteMeta(code) + `\.spec\.ts$`)
 }
 
 // ValidateOptions are the facts a generated file is checked against.

@@ -352,7 +352,7 @@ const (
 
 // caseSpecPathHint is the case spec path the guard accepts, for error messages and prompts.
 func caseSpecPathHint(g GuardScope) string {
-	web := "tests/web/" + webAppOrPlaceholder(g.App) + "/" + g.Code + ".spec.ts"
+	web := "tests/web/" + webAppOrPlaceholder(g.App) + "/<feature>/" + g.Code + ".spec.ts"
 	rest := restSpecHint + g.Code + ".spec.ts"
 	gql := gqlSpecHint + g.Code + ".spec.ts"
 	switch g.Lane {
@@ -404,9 +404,9 @@ func kindFolder(kind string) string {
 	case "be":
 		return "<api/rest/<service>|api/graphql/<endpoint>/<module>>"
 	case "fullstack":
-		return "web/<app>"
+		return "web/<app>/<feature>"
 	}
-	return "<web/<app>|api/rest/<service>|api/graphql/<endpoint>/<module>>"
+	return "<web/<app>/<feature>|api/rest/<service>|api/graphql/<endpoint>/<module>>"
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -863,6 +863,9 @@ type WriteContext struct {
 	// Policy is the loaded coding policy: it turns on the policy gates (checkPolicyGates). nil =
 	// the job has no policy.
 	Policy *PolicyIndex
+	// SpecPath is where this job's case spec is already ("" = not written yet). A later reply must
+	// keep it: a moved spec would leave the old one behind.
+	SpecPath string
 }
 
 // CheckReply applies §6.2-§6.4 to every file of one reply: ≤ 6 files and ≤ 60 KiB in total,
@@ -896,6 +899,14 @@ func CheckReply(files []GeneratedFile, wc WriteContext) error {
 func checkOne(f GeneratedFile, wc WriteContext) error {
 	if err := WriteGuard(wc.Role, f.Path, len(f.Content), wc.Guard); err != nil {
 		return err
+	}
+	if wc.Role == RoleSpec && isCaseSpec(f.Path, wc.Guard) {
+		switch {
+		case wc.SpecPath != "" && f.Path != wc.SpecPath:
+			return fmt.Errorf("%s: the case spec is already at %s and stays there: return it at that path", f.Path, wc.SpecPath)
+		case wc.SpecPath == "" && wc.Policy != nil && strings.HasPrefix(f.Path, "tests/web/") && strings.Count(f.Path, "/") == 3:
+			return fmt.Errorf("%s: put the web spec in the feature folder that mirrors its page object (src/web/<app>/pages/<feature>/): %s", f.Path, caseSpecPathHint(wc.Guard))
+		}
 	}
 	c := f.Content
 	if strings.TrimSpace(c) == "" {

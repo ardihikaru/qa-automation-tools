@@ -33,6 +33,7 @@ Check, besides the policy:
 - the setup matches the case, and everything the test creates is removed again (cleanup.add) even when an assertion fails;
 - a negative case asserts the error's code or type, not only its text or the HTTP status; the tags fit the case and what the test does;
 - no unused import, variable or helper, and no copy of a helper, factory or client that already exists (GREP before you say so).
+The path and the file name of the case spec are set by the pipeline (one spec file per case, named by its code, whatever the policy says about spec file names): never ask to move, rename, split or merge it.
 List EVERY problem in this one review. Ask for changes for a broken [blocker] rule, a correctness problem, or a [should-fix] rule with a clear fix. The spec role can change only the files under review: a problem elsewhere is a note in an APPROVED review with rule "out-of-scope (note)". The static check (typecheck, lint, format) is green already: do not report formatting.
 `
 

@@ -1373,9 +1373,28 @@ func sharedAlias(rel string) string {
 	return a
 }
 
+// writtenSpec is the path of the case spec on the job's branch: this job's own, or the one of the
+// earlier job whose pull request it continues ("" = none yet).
+func (v *v2) writtenSpec() string {
+	if p := v.specPath(); p != "" {
+		return p
+	}
+	var found []string
+	for p, ok := range v.created {
+		if ok && isCaseSpec(p, v.guard) {
+			found = append(found, p)
+		}
+	}
+	sort.Strings(found)
+	if len(found) == 0 {
+		return ""
+	}
+	return found[0]
+}
+
 func (v *v2) writeContext(role string, sess *ReadSession) WriteContext {
 	return WriteContext{Role: role, Guard: v.guard, Original: v.original, Created: v.created, ServedFull: sess.ServedFullPaths(),
-		Imports: v.imports, Policy: v.policy, Validate: ValidateOptions{AllowedHosts: v.job.AllowedHosts, Fixtures: v.fixtures}}
+		Imports: v.imports, Policy: v.policy, SpecPath: v.writtenSpec(), Validate: ValidateOptions{AllowedHosts: v.job.AllowedHosts, Fixtures: v.fixtures}}
 }
 
 // checkReply runs CheckReply for one conversation and remembers that a split became mandatory.
@@ -1564,7 +1583,7 @@ Scope: judge only the files the slice changed and the page objects this case use
 
 const specRulesV2 = `You are the SPEC role (SOP phase 4-5): you write ONE Playwright test file (TypeScript, @playwright/test) that automates a single manual test case of SUT, plus at most a few helpers it needs.
 Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" for a line range of a clipped file, "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" lines only) OR your result, never both:
-- Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at the SPEC PATH given below (browser UI: tests/web/<APP>/<CASE_CODE>.spec.ts, the APP folder exactly, never a feature or menu name such as admin; REST: tests/api/rest/<service>/<CASE_CODE>.spec.ts; GraphQL: tests/api/graphql/<endpoint>/<module>/<CASE_CODE>.spec.ts, mirroring src/api/graphql/<endpoint>/<module>/; folders lower case). Playwright runs web specs only in tests/web/<APP>/, REST specs only in tests/api/rest/ and GraphQL specs only in tests/api/graphql/: a spec in any other folder is never found.
+- Files: one or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file. Exactly one of them is the case's spec at the SPEC PATH given below (browser UI: tests/web/<APP>/<feature>/<CASE_CODE>.spec.ts, the APP folder exactly, then the feature folder of the page object used, src/web/<APP>/pages/<feature>/; REST: tests/api/rest/<service>/<CASE_CODE>.spec.ts; GraphQL: tests/api/graphql/<endpoint>/<module>/<CASE_CODE>.spec.ts, mirroring src/api/graphql/<endpoint>/<module>/; folders lower case). Playwright runs web specs only in tests/web/<APP>/, REST specs only in tests/api/rest/ and GraphQL specs only in tests/api/graphql/: a spec in any other folder is never found.
 - Or exactly one "HANDOFF:" line with one fenced JSON block: {"status":"NEEDS_PAGE_OBJECT","reason":"<what page object or method is missing>"} (web), {"status":"NEEDS_CONTRACT","reason":"<what operation, schema, client method, factory or kit is missing>"} (API, when an APPROVED API CONTRACT LAYER is given below) or {"status":"BLOCKED","blocked_reason":"<why a human must decide, e.g. an application defect>"}.
 Rules:
 - Every test(...) title starts with the case code, a space and a short description. No test.only/skip/fixme/fail/slow.
@@ -1573,6 +1592,7 @@ Rules:
 - A test that creates data must register its removal with cleanup.add(...).
 - You may create helpers under tests/web/<APP>/ (web) or the case spec's folder (API), and, unless an APPROVED API CONTRACT LAYER is given below, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
 - Exception (insert-only): src/fixtures/api.fixtures.ts may be extended to expose a contract client on its host fixture (AGENTS.md 5.11), e.g. an import line, a type field and the client in the role's return object. NEED it in full first and send the whole file: you may only ADD lines; every existing line must stay exactly as it is and in the same order.
+- Once written, the spec keeps its path. Comments explain the test to a later reader: never mention a review, this conversation or the pipeline.
 - At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 `
 
