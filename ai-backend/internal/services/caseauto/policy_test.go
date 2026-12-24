@@ -149,10 +149,34 @@ func TestPolicyGates(t *testing.T) {
 		{spec, "import { a } from '../../../../src/api/rest/a/a.client';", `use "@api/rest/a/a.client"`},
 		{spec, "import { test } from '@playwright/test';", "@fixtures"},
 		{spec, "test('TC-ABC-001 a', { tag: [Tag.destructive] }, async () => {});", "skipUnlessDestructiveAllowed"},
+		{spec, "import type { Page } from '@playwright/test';", "import { type X }"},
+		{"src/api/rest/a/a.client.ts", "export interface CreateThingVariables {", "type alias"},
+		{"src/data/factories/a.factory.ts", "interface ThingPayload {", "type alias"},
+		{spec, "const r = await request.get(url);", "raw HTTP request"},
+		{spec, "const r = await page.request.post(url);", "raw HTTP request"},
+		{spec, "const r = await fetch(url);", "raw HTTP request"},
+		{spec, "test.describe.serial('a', () => {});", "describe.serial"},
+		{spec, "test.describe.configure({ mode: 'serial' });", "serial mode"},
+		{spec, "test.describe.configure({ retries: 2 });", "retries"},
+		{spec, "const Op = defineOperation<A, B>('x', `query x { y }`);", "GraphQL operation in a spec"},
+		{"src/api/rest/a/a.schemas.ts", "const s = z.object({}).passthrough();", "loosens"},
+		{"src/web/app/pages/a/a.page.ts", "import { T } from '../../components/t.component';", `use "@web/app/components/t.component"`},
+		{spec, "/* eslint-disable */", "linter off for the file"},
+		{spec, "// eslint-disable-next-line", "without naming the rule"},
+		{spec, "// eslint-disable-next-line playwright/no-nth-methods", "without naming the rule and a reason"},
+		{spec, "foo(); // eslint-disable-line @typescript-eslint/no-floating-promises -- fine here", "lint rule of the coding policy"},
+		{spec, "expect(result.data, result.message).not.toBeNull();\nconst d = result.data!;", "result.data!"},
+		{spec, "import {\n  a,\n  b,\n} from '../../../../src/api/rest/a/a.client';", `use "@api/rest/a/a.client"`},
 		// No false refusals.
+		{spec, "// eslint-disable-next-line playwright/no-nth-methods -- the earlier toasts stay on screen", ""},
+		{spec, "expect(result.data).not.toBeNull();\nexpect(result.data).toBeDefined();\nconst d = result.data!;", ""},
+		{spec, "expect(a.data).not.toBeNull();\nconst d = b.data!;\nif (a.data != null) {}", ""},
+		{spec, "const c = new ThingClient(request); await prefetch(a); await client.fetch(b); // fetch(x)", ""},
+		{"src/api/rest/a/a.client.ts", "export interface ThingResult<TData> {\n// interface ThingInput\nawait this.request.get(url);", ""},
+		{"src/web/app/pages/a/a.page.ts", "import { T } from './t.component';", ""},
 		{spec, "// any reader: any of them\nconst s = 'x: any'; // see @ts-ignore docs", ""},
 		{spec, "const re = /a/.exec(b); expect(anything).toBe(company);", ""},
-		{spec, "import type { Page } from '@playwright/test';\nimport { type APIRequestContext } from '@playwright/test';", ""},
+		{spec, "import { type Page } from '@playwright/test';\nimport { type APIRequestContext } from '@playwright/test';", ""},
 		{spec, "import { helper } from './helper';", ""},
 		{spec, "test('TC-ABC-001 a', { tag: [Tag.destructive] }, async () => { skipUnlessDestructiveAllowed(); });", "test.describe"},
 		{spec, "test('TC-ABC-001 a', async () => {}); // test.describe", "test.describe"},
@@ -281,5 +305,50 @@ func TestFitMessagesDropsSupersededReplies(t *testing.T) {
 	}
 	if _, _, err := FitMessages(msgs, 500); err != ErrPromptTooLarge {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestGatesReportEveryViolationOnce(t *testing.T) {
+	wc := WriteContext{Role: RoleSlice, Guard: GuardScope{Code: code, Kind: "be", Lane: LaneGraphQL, Contract: true}, Policy: testIndex(t)}
+	files := []GeneratedFile{
+		{Path: "src/api/graphql/sut/a/a.operations.ts", Content: "import type { A } from './a.schemas';\nexport interface AVariables {\n  id: string;\n}\n"},
+		{Path: "src/api/graphql/sut/a/a.schemas.ts", Content: "import { z } from 'zod';\nexport const A = z.object({ a: z.any() });\nexport type A = z.infer<typeof A>;\n"},
+	}
+	wc.Imports = func(string, string) map[string]bool { return map[string]bool{"zod": true} }
+	err := CheckReply(files, wc)
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	for _, want := range []string{"a.operations.ts:1: uses import type", "a.operations.ts:2: declares a request shape", "a.schemas.ts:2: uses z.any()"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q is missing in %v", want, err)
+		}
+	}
+	// The same lines in a file from before the job are not this job's.
+	old := files[0].Content
+	wc.Original = func(rel string) ([]byte, bool) { return []byte(old), rel == files[0].Path }
+	wc.ServedFull = map[string]bool{files[0].Path: true}
+	if err := CheckReply([]GeneratedFile{{Path: files[0].Path, Content: old + "export const b = 1;\n"}}, wc); err != nil {
+		t.Errorf("an existing violation was judged: %v", err)
+	}
+}
+
+func TestImportSpecsAcrossLines(t *testing.T) {
+	src := "import 'side';\nimport a, { b } from 'one';\nimport * as c from \"two\";\nimport {\n  type D, // it's } used\n  e,\n} from 'three';\nexport {\n  f,\n} from 'four';\nexport * from 'five';\nexport const g = { h: 1 };\nconst s = Array.from('no');\nimport{i}from'six';\nexport const j = 'no';\n"
+	got := map[string]bool{}
+	for _, s := range ImportSpecs(src) {
+		got[s] = true
+	}
+	for _, want := range []string{"side", "one", "two", "three", "four", "five", "six"} {
+		if !got[want] {
+			t.Errorf("%s was not read: %v", want, got)
+		}
+	}
+	if len(got) != 7 {
+		t.Errorf("%v", got)
+	}
+	// The deny floor holds for an import that Prettier broke over lines.
+	if err := CheckImports("src/data/a.ts", "import {\n  env,\n  isLocal,\n} from '@config/env';\n", FileKindHelper, nil, nil); err == nil {
+		t.Error("a multi-line import of the env configuration was accepted")
 	}
 }

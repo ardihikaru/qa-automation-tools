@@ -31,6 +31,7 @@ CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops t
 Check, besides the policy:
 - every expected result of the case is really asserted, on a value the application produced: no assertion that cannot fail, none that only repeats the test's own input, no branch or catch that lets the test pass without asserting;
 - the setup matches the case, and everything the test creates is removed again (cleanup.add) even when an assertion fails;
+- an API spec gets its client from the host fixture of the service (src/fixtures/api.fixtures.ts, which the spec role may extend by adding lines), not from a client it constructs or signs in itself; only a host without a fixture is an exception;
 - a negative case asserts the error's code or type, not only its text or the HTTP status; the tags fit the case and what the test does;
 - no unused import, variable or helper, and no copy of a helper, factory or client that already exists (GREP before you say so).
 The path and the file name of the case spec are set by the pipeline (one spec file per case, named by its code, whatever the policy says about spec file names): never ask to move, rename, split or merge it.

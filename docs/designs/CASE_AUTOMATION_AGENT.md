@@ -330,6 +330,16 @@ With a policy a first prompt stays under 3/4 of the call cap: files served only 
 
 Only what a line can decide without guessing, only on added or changed lines, comments and string contents masked where they could mislead: the type `any`, `@ts-ignore`/`@ts-nocheck`/`@ts-expect-error`, `z.any()`, `console.log`, `networkidle`; in `tests/**` also raw string tags, a tag in the title, a relative import that has an alias, `test`/`expect` from `@playwright/test`, and `Tag.destructive` without `skipUnlessDestructiveAllowed(`. The refusal names the rule id only when the loaded index has it. Everything else is the reviewers' work.
 
+Added after reading the first generated pull requests, which the spec reviewer had approved with rule violations in them:
+
+* Refused on added or changed lines: a request shape declared as an `interface` (AT-204), `import type { … }` (AT-205), a raw `request.*`/`fetch` in a spec (AT-302), serial mode (AT-305), the credential and data rules a line can show (AT-503, AT-505), a retry setting in a spec (AT-702), `x!` after an assertion that also passes for `undefined` (AT-201), and a relative import with an alias in `src/web/**` (AT-401).
+* A lint-disable comment names its rule and a reason, and may not switch off a rule that enforces the policy.
+* One refusal lists every violation of the reply (at most 12). Before, each cost a repair round, and there are three.
+* Imports that span several lines are read. Before, breaking an import over lines hid it from the import floor.
+* Files an earlier job left on a reused branch are judged too, unless the job rewrites them.
+* A v1 job (GAOS mode `update`) gets the policy in its prompt and the same gates. It still has no static check and no spec review, and its pull request says so.
+* A read that finds the job's checkout gone fails the job. In a live job the reviewer had seven of seven reads refused and approved the contract layer.
+
 ### 17.5 Where the case spec goes
 
 A web spec is `tests/web/<app>/<feature>/<CASE_CODE>.spec.ts`, in the feature folder that mirrors the page object. The file name stays the case code: one spec file per case is how the tool finds, runs and updates it, whatever the policy says about spec file names. With a policy a new web spec directly in the app folder is refused; without one it is still accepted. Once written the spec keeps its path (`WriteContext.SpecPath`), also in a job that continues an earlier pull request, because a moved spec would leave the old one behind. The spec reviewer is told that the path is not its concern: in the first live job it asked for another file name, which the reply rules refuse.

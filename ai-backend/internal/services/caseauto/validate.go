@@ -26,7 +26,8 @@ var (
 	fileLineRe  = regexp.MustCompile(`(?m)^[ \t]*FILE:[ \t]*(\S+)[ \t]*\r?$`)
 	fenceRe     = regexp.MustCompile("(?s)```[A-Za-z]*[ \t]*\r?\n(.*?)\r?\n[ \t]*```")
 	fenceMarkRe = regexp.MustCompile("(?m)^[ \t]*```")
-	importRe    = regexp.MustCompile(`(?m)^[ \t]*(?:import|export)\s+(?:[^'"\n;]*?\s+from\s*)?['"]([^'"]+)['"]`)
+	// The braces of an import or re-export may span lines (Prettier breaks a long one).
+	importRe    = regexp.MustCompile(`(?m)^[ \t]*(?:import|export)\s*(?:(?:[^'"\n;{]*\{[^}]*\}|\s[^'"\n;]*?\s)\s*from\s*)?['"]([^'"]+)['"]`)
 	dynImportRe = regexp.MustCompile(`\b(?:import|require)\s*\(`)
 	hostRe      = regexp.MustCompile(`(?i)\b(?:https?|wss?)://([^/\s'"` + "`" + `:?#\\)]+)`)
 	testTitleRe = regexp.MustCompile(`\btest\s*\(\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|` + "`" + `((?:\\.|[^` + "`" + `\\])*)` + "`" + `)`)
@@ -174,11 +175,19 @@ func checkFixtures(c string, known map[string]bool) error {
 	return nil
 }
 
-// ImportSpecs lists the module specifiers imported by TypeScript source.
+// ImportSpecs lists the module specifiers imported by TypeScript source, an import that spans
+// lines included. The source is read twice, as it is and with comments and string contents blanked
+// (same offsets), so that a comment inside the braces cannot hide an import.
 func ImportSpecs(src string) []string {
 	var out []string
-	for _, m := range importRe.FindAllStringSubmatch(src, -1) {
-		out = append(out, m[1])
+	seen := map[int]bool{}
+	for _, text := range []string{src, maskSource(src)} {
+		for _, m := range importRe.FindAllStringSubmatchIndex(text, -1) {
+			if !seen[m[2]] {
+				seen[m[2]] = true
+				out = append(out, src[m[2]:m[3]])
+			}
+		}
 	}
 	return out
 }

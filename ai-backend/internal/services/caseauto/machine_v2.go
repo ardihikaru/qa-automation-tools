@@ -1191,6 +1191,13 @@ func (v *v2) turn(ctx context.Context, rc *roleConv, step string) (*RoleReply, s
 			for _, it := range ans.Items {
 				v.ev(ctx, "info", step, it.Log)
 			}
+			// A checkout that is gone makes every read a refusal, and a reviewer that can read nothing
+			// may still approve: stop here instead.
+			for _, it := range ans.Items {
+				if it.Text == readRefusedCheckout {
+					return nil, "", v.fail(ctx, step, "the %s checkout of this job is gone (its worktree was removed while the job was running); start a new job", it.Request.Target.Repo)
+				}
+			}
 			if ans.BudgetSpent {
 				v.ev(ctx, "info", step, "read budget spent: the role must return its result now")
 			}
@@ -1642,12 +1649,30 @@ CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops t
 Check: operation names, arguments, types and nullability match the source (frontend documents / schema); fields selected are exactly those the case asserts; zod schemas are strict (no z.any()/z.unknown()/.passthrough() for asserted fields); no duplicate of an existing operation, schema or client (re-run the GREP); the error shape per negative case (status/message envelope vs errors[] vs HTTP code) is recorded; factories/kits are valid, unique and tear down by literal id; no business assertions in clients/kits; no secrets, tokens or hosts. A problem in a file the case neither changed nor uses is no CHANGES_REQUIRED finding: note it in an APPROVED review with rule "out-of-scope (note)". The slice can write contract files only, nothing else.
 `
 
+// The two sentences about how a spec gets its API client, and what replaces them in a job with a
+// coding policy: one public fixture per backend host, which the spec role may extend (InsertOnlyFiles).
+const (
+	specClientRule   = `(a host fixture, or a client constructed with the request fixture like the example specs)`
+	specClientPolicy = `(the host fixture of the service, named after it in camelCase, called with a role, or with null for a caller without a token; when it does not serve the client this case needs yet, add the client to it with the insert-only exception below. Construct a client in the spec only when no fixture exists for the host, whatever the example specs do)`
+
+	sliceClientRule   = `wiring a client into a host fixture is not needed when the spec can construct the client with the request fixture (as the example specs do).`
+	sliceClientPolicy = `the spec role wires a new client into its host fixture; export the client class with a constructor that takes the request fixture and a token, and name the wiring it needs in "assumptions".`
+)
+
+// hostFixtureRules is rules as a job with a coding policy gets them.
+func (v *v2) hostFixtureRules(rules string) string {
+	if v.policy == nil {
+		return rules
+	}
+	return strings.NewReplacer(specClientRule, specClientPolicy, sliceClientRule, sliceClientPolicy).Replace(rules)
+}
+
 // startContractSlice opens the contract slice conversation of an API lane: the role prompt, the
 // case, the lane's contract folder listing and the fixtures the spec may use.
 func (v *v2) startContractSlice(ctx context.Context) error {
 	rc := v.newConv(RoleSlice, RoleSlice)
 	var sb strings.Builder
-	sb.WriteString(apiSliceRules)
+	sb.WriteString(v.hostFixtureRules(apiSliceRules))
 	fmt.Fprintf(&sb, "\nCASE_CODE: %s\nLEVEL: %s\nSCENARIO:\n%s\n", v.code(), v.job.Case.Level, Clip(v.job.Case.Scenario, 4000))
 	if v.job.Case.StoryCode != "" || v.job.Case.StoryText != "" {
 		fmt.Fprintf(&sb, "USER STORY %s: %s\n", v.job.Case.StoryCode, Clip(v.job.Case.StoryText, 1500))
@@ -2144,6 +2169,8 @@ func (v *v2) sliceTurn(ctx context.Context, feedback string) (*SliceHandoff, err
 				refusal = err.Error()
 			} else if err := v.checkDeletes(h.Deleted); err != nil {
 				refusal = err.Error()
+			} else if err := v.checkInherited(RoleSlice, rr.Files, h.Deleted); err != nil {
+				refusal = err.Error()
 			}
 		}
 		if refusal != "" {
@@ -2292,7 +2319,7 @@ func (v *v2) findingNote() string {
 func (v *v2) startSpec(ctx context.Context) error {
 	rc := v.newConv(RoleSpec, RoleSpec)
 	var sb strings.Builder
-	sb.WriteString(specRulesV2)
+	sb.WriteString(v.hostFixtureRules(specRulesV2))
 	sb.WriteString("\n" + v.specRest)
 	switch {
 	case v.web:
@@ -2420,6 +2447,8 @@ func (v *v2) specRound(ctx context.Context, feedback string) error {
 		}
 		if refusal == "" {
 			if err := v.checkReply(RoleSpec, v.spec, rr.Files); err != nil {
+				refusal = err.Error()
+			} else if err := v.checkInherited(RoleSpec, rr.Files, nil); err != nil {
 				refusal = err.Error()
 			}
 		}

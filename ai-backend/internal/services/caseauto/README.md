@@ -52,9 +52,11 @@ Pure, unit-tested pieces of the role-based v2 machine (`machine_v2.go`, below).
 Only when the manifest names `coding_policy`; without it the machine behaves as before.
 - `policy.go`: `ParsePolicyIndex` (active rules, checked ids and texts), `ForPaths` (rules whose scope covers what a role writes on the lane), `RenderPolicy` (≤ 30 KiB; **a blocker is never cut**, an index whose blockers do not fit is an error), `CheckFindings` (**a policy id that is not in the index is never shown**; the finding stays).
 - `specreview.go`: the spec review between `check` and `run`. The approval is bound to the digest of the spec role's files: a repaired spec is reviewed again, and `publish` refuses content that was not approved. Counter `spec_review_changes` (3).
-- `sourcegates.go`: the policy gates on changed lines, the safe `node:crypto` names, and `checkProcessUse` for files that already run processes.
+- `policy_v1.go`: a v1 job (GAOS mode `update`) gets the same rules in its prompt and the same line gates; it has no static check and no spec review, and its pull request says so.
+- A job with a policy tells the slice and spec roles to use the host fixture of a service instead of constructing a client (AT-105); the spec reviewer checks it.
+- `sourcegates.go`: the policy gates on changed lines (`policyViolations` reports every violation of a reply in one refusal, at most 12), the lint-disable gate (a disable comment names its rule and a reason, and never switches off a rule that enforces the policy), the gates on files an earlier job left on a reused branch (`checkInherited`), the safe `node:crypto` names, and `checkProcessUse` for files that already run processes.
 - `prbody.go`: the pull request body; fills the `{{slots}}` of the manifest's `pr_template` (CASE_AUTO_PR.md §3.5). It states only what the job recorded and always lists what was not verified.
-- An unusable policy fails the job at `context`, before any LLM call. The policy text is reference data: write guard, imports and reply formats are code and do not depend on it.
+- An unusable policy fails the job at `context` (v1: `generate`), before any LLM call. A read that finds the job's checkout gone also fails the job: a reviewer that can read nothing must not approve. The policy text is reference data: write guard, imports and reply formats are code and do not depend on it.
 
 ## v2 machine (`machine_v2.go`, CASE_AUTOMATION_AGENT.md §7, PR C)
 
