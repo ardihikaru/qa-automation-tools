@@ -84,7 +84,7 @@ type ValidateOptions struct {
 	// UpdatePath is set on an update: the file must be returned at exactly this existing path
 	// (which may be any runnable spec folder, e.g. tests/api/graphql/), instead of PathRe's.
 	UpdatePath string
-	// WebApps are the app folders under tests/web/ (his-frontend, apem-frontend, ...): the
+	// WebApps are the app folders under tests/web/ (sut-frontend, apem-frontend, ...): the
 	// automation repo's Playwright web projects only run tests/web/<app>/, so a web spec in any
 	// other folder (a feature name such as tests/web/admin/) is never found. Empty = not checked.
 	WebApps []string
