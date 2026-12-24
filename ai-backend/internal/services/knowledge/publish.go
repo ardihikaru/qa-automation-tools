@@ -603,6 +603,11 @@ func (s *Syncer) rekey(ctx context.Context, tx *sql.Tx, pid int, et, from, to st
 			return err
 		}
 	}
+	if et == TypeTestCase {
+		if err := s.rekeyFlows(ctx, tx, pid, from, to); err != nil {
+			return err
+		}
+	}
 	if et == TypeStory {
 		// KNOWLEDGE_AUTHORING.md: the description, flow and extra case links follow the story.
 		if err := exec(`UPDATE kb_stories t JOIN kb_stories f ON f.product_id = t.product_id AND f.code = ?
@@ -624,4 +629,33 @@ WHERE t.product_id = ? AND t.code = ?`, from, pid, to); err != nil {
 		}
 	}
 	return exec(fmt.Sprintf("DELETE FROM %s WHERE product_id = ? AND code = ? AND origin = 'local'", tables[et].name), pid, from)
+}
+
+// rekeyFlows replaces a published case's draft code in the testing flows that name it.
+func (s *Syncer) rekeyFlows(ctx context.Context, tx *sql.Tx, pid int, from, to string) error {
+	rs, err := tx.QueryContext(ctx, `SELECT code, flow_mermaid FROM kb_stories WHERE product_id = ? AND flow_mermaid LIKE ?`, pid, "%"+likeEscape(from)+"%")
+	if err != nil {
+		return err
+	}
+	flows := map[string]string{}
+	for rs.Next() {
+		var c, f string
+		if err := rs.Scan(&c, &f); err != nil {
+			rs.Close()
+			return err
+		}
+		if n := replaceCodes(f, map[string]string{from: to}); n != f {
+			flows[c] = n
+		}
+	}
+	rs.Close()
+	if err := rs.Err(); err != nil {
+		return err
+	}
+	for c, f := range flows {
+		if _, err := tx.ExecContext(ctx, `UPDATE kb_stories SET flow_mermaid = ? WHERE product_id = ? AND code = ?`, f, pid, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }

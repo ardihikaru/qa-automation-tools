@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 // composeChat answers the composer with a fixed reply and records what it was sent.
 type composeChat struct {
 	reply string
+	next  []string // replies before `reply`
+	err   error    // returned once next is used up
 	sent  []models.Message
 }
 
@@ -22,7 +25,12 @@ func (c *composeChat) Configured() bool         { return true }
 func (c *composeChat) LastUsage() ai.ChatResult { return ai.ChatResult{} }
 func (c *composeChat) ChatMessages(_ context.Context, m []models.Message, _ ai.ChatOpts) (string, error) {
 	c.sent = m
-	return c.reply, nil
+	if len(c.next) > 0 {
+		r := c.next[0]
+		c.next = c.next[1:]
+		return r, nil
+	}
+	return c.reply, c.err
 }
 
 // TestStoryAuthoringDB: compose (context from the DB), submit (story + case drafts + links), details
@@ -59,6 +67,26 @@ func TestStoryAuthoringDB(t *testing.T) {
 		t.Fatal("the epic's cases were not sent")
 	}
 
+	// Failures: a timeout, an unusable reply twice, and a reply that only lacks a valid flow.
+	req := ComposeRequest{EpicCode: "OUT", Text: "x"}
+	var ce *ComposeError
+	bad := &composeChat{err: context.DeadlineExceeded}
+	s.SetComposer(bad)
+	if _, err := s.ComposeStory(ctx, pid, req); !errors.As(err, &ce) || !ce.Timeout {
+		t.Fatalf("timeout: %v", err)
+	}
+	s.SetComposer(&composeChat{reply: `{"story_text": "cut`})
+	if _, err := s.ComposeStory(ctx, pid, req); !errors.As(err, &ce) || !ce.BadReply {
+		t.Fatalf("bad reply: %v", err)
+	}
+	noFlow := strings.Replace(chat.reply, "flowchart TD", "sequenceDiagram", 1)
+	bad = &composeChat{next: []string{noFlow}, err: context.DeadlineExceeded}
+	s.SetComposer(bad)
+	if r, err := s.ComposeStory(ctx, pid, req); err != nil || r.FlowMermaid != "" || len(r.Notes) != 1 || len(r.NewCases) != 1 {
+		t.Fatalf("a proposal without a valid flow must be kept: %+v %v", r, err)
+	}
+
+	res.FlowMermaid += "\nB-->C[\"NEW-1\"]"
 	story, err := s.SubmitComposedStory(ctx, pid, "", ComposeSubmit{EpicCode: "OUT", Text: res.StoryText, FeatureCodes: []string{"A01.01"},
 		Description: res.Description, FlowMermaid: res.FlowMermaid, Links: []ComposeLink{{Code: "TC-OUT-001", Reason: "reuse"}}, NewCases: res.NewCases})
 	if err != nil {
@@ -73,6 +101,10 @@ func TestStoryAuthoringDB(t *testing.T) {
 	}
 	if tcs := story["test_cases"].([]Item); len(tcs) != 1 || tcs[0]["status"] != "planned" {
 		t.Fatalf("new cases: %+v", story["test_cases"])
+	}
+	draftCase := story["test_cases"].([]Item)[0]["code"].(string)
+	if f := story["flow_mermaid"].(string); !strings.Contains(f, `C["`+draftCase+`"]`) || strings.Contains(f, "NEW-1") {
+		t.Fatalf("the flow must name the draft case: %s", f)
 	}
 	tc, err := s.Entity(ctx, pid, TypeTestCase, "TC-OUT-001")
 	if err != nil {
@@ -105,6 +137,14 @@ func TestStoryAuthoringDB(t *testing.T) {
 	}
 	if pub["description"] != "Search, then open." || len(pub["linked_cases"].([]Item)) != 1 {
 		t.Fatalf("rekeyed: %+v", pub)
+	}
+
+	// Publishing the case puts its repo code in the flow.
+	if err := d.WithTx(ctx, func(tx *sql.Tx) error { return s.rekey(ctx, tx, pid, TypeTestCase, draftCase, "TC-OUT-002") }); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err = s.Entity(ctx, pid, TypeStory, "US-OUT-01"); err != nil || !strings.Contains(pub["flow_mermaid"].(string), `C["TC-OUT-002"]`) {
+		t.Fatalf("flow after publish: %v %v", pub["flow_mermaid"], err)
 	}
 
 	// Deleting a case draft removes its links; the translator plan sees the description.

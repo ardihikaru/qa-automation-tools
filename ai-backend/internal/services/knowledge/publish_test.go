@@ -197,6 +197,76 @@ func TestSaveDraftConversionFailures(t *testing.T) {
 	}
 }
 
+// Declared English is saved as typed when the model fails; checks run before the model is asked; an
+// unchanged text is not converted again.
+func TestSaveDraftAsksTheModelOnlyWhenNeeded(t *testing.T) {
+	e := newPubEnv(t, "claude-haiku-5-5")
+	ctx := context.Background()
+	e.chat.reply = func(string, int) (string, error) { return "", errors.New("ai-manager is down") }
+	it, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "", "", story("L-S1", "As a patient I want x", "en"))
+	if err != nil || it["text"] != "As a patient I want x" {
+		t.Fatalf("English must save while the model is down: %v", err)
+	}
+
+	e.chat.calls = 0
+	var ce *ConflictError
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "", "", story("L-S1", "Sebagai pasien", "id")); !errors.As(err, &ce) {
+		t.Fatalf("duplicate code: %v", err)
+	}
+	var in *InputError
+	for name, b := range map[string]*TestCaseBody{
+		"unknown story":  tcase("L-C1", "US-OUT-99", "Given pasien", "id"),
+		"empty skeleton": tcase("L-C1", "US-OUT-01", "Given \nWhen \nThen ", "id"),
+		"bad code":       tcase("X-1", "US-OUT-01", "Given pasien", "id"),
+	} {
+		if _, err := e.s.SaveDraft(ctx, e.pid, TypeTestCase, "", "", b); !errors.As(err, &in) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "US-OUT-01", "", story("", "Sebagai pasien", "id")); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "managed by repo") {
+		t.Fatalf("synced row: %v", err)
+	}
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "L-NOPE", "", story("", "Sebagai pasien", "id")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing row: %v", err)
+	}
+	if e.chat.calls != 0 {
+		t.Fatalf("refused saves called the model %d times", e.chat.calls)
+	}
+
+	// Only the features change; the text goes back in its stored English form.
+	b := story("", "As a patient I want x", "id")
+	b.FeatureCodes = nil
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "L-S1", "", b); err != nil || e.chat.calls != 0 {
+		t.Fatalf("unchanged text: %v calls %d", err, e.chat.calls)
+	}
+}
+
+// Moving a draft story to another epic takes its draft cases along, so they stay publishable.
+func TestMoveDraftStoryMovesItsCases(t *testing.T) {
+	e := newPubEnv(t, "")
+	ctx := context.Background()
+	e.exec(t, `INSERT INTO kb_epics (product_id, code, title, origin, content_hash) VALUES (?, 'OTHER', 'o', 'local', 'x')`, e.pid)
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "", "", story("L-S1", "draft", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeTestCase, "", "", tcase("L-C1", "L-S1", "scenario", "")); err != nil {
+		t.Fatal(err)
+	}
+	b := story("", "draft", "")
+	b.EpicCode = "OTHER"
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "L-S1", "", b); err != nil {
+		t.Fatal(err)
+	}
+	set, err := e.s.CollectDrafts(ctx, e.pid, "OTHER")
+	if err != nil || len(set.Stories) != 1 || len(set.Cases) != 1 || len(set.Blockers) != 0 {
+		t.Fatalf("set: %+v %v", set, err)
+	}
+	var ce *ConflictError
+	if err := e.s.DeleteDraft(ctx, e.pid, TypeStory, "L-S1"); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "1 test case(s)") {
+		t.Fatalf("delete: %v", err)
+	}
+}
+
 func TestSaveDraftNoConversion(t *testing.T) {
 	e := newPubEnv(t, "claude-haiku-5-5")
 	ctx := context.Background()
@@ -268,9 +338,14 @@ func TestPublicationLifecycleAndReconcile(t *testing.T) {
 	if _, err := e.s.SaveDraft(ctx, e.pid, TypeStory, "", "", other); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.SaveDraft(ctx, e.pid, TypeTestCase, "", "", tcase("L-C3", "L-SO", "on another epic's draft story", "")); err != nil {
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeTestCase, "", "", tcase("L-C3", "L-SO", "on another epic's draft story", "")); err == nil || !strings.Contains(err.Error(), "belongs to epic OTHER") {
+		t.Fatalf("a story of another epic must be refused: %v", err)
+	}
+	// Rows written before that check may still have one.
+	if _, err := e.s.SaveDraft(ctx, e.pid, TypeTestCase, "", "", tcase("L-C3", "", "on another epic's draft story", "")); err != nil {
 		t.Fatal(err)
 	}
+	e.exec(t, `UPDATE kb_test_cases SET story_code = 'L-SO' WHERE product_id = ? AND code = 'L-C3'`, e.pid)
 	set, err := e.s.CollectDrafts(ctx, e.pid, "OUT")
 	if err != nil {
 		t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -928,9 +929,12 @@ type TestCaseBody struct {
 	ReasonDetail   string   `json:"reason_detail"`
 }
 
-func (s *Syncer) activeExists(ctx context.Context, q interface {
+// rowQueryer is what the draft checks read through: a transaction, or the pool (queryRower) before one.
+type rowQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, pid int, et, code string) bool {
+}
+
+func (s *Syncer) activeExists(ctx context.Context, q rowQueryer, pid int, et, code string) bool {
 	var x int
 	return q.QueryRowContext(ctx, fmt.Sprintf("SELECT 1 FROM %s WHERE product_id = ? AND code = ? AND removed_at IS NULL", tables[et].name), pid, code).Scan(&x) == nil
 }
@@ -955,7 +959,7 @@ func isDup(err error) bool {
 	return errors.As(err, &me) && me.Number == 1062
 }
 
-func (s *Syncer) validateStory(ctx context.Context, tx *sql.Tx, pid int, b *StoryBody) error {
+func (s *Syncer) validateStory(ctx context.Context, tx rowQueryer, pid int, b *StoryBody) error {
 	b.Text = strings.TrimSpace(b.Text)
 	if b.Text == "" || len(b.Text) > maxText {
 		return badInput("text is required (at most %d bytes)", maxText)
@@ -985,7 +989,7 @@ func (s *Syncer) writeStory(ctx context.Context, tx *sql.Tx, pid int, b StoryBod
 		if _, err := tx.ExecContext(ctx, `INSERT INTO kb_stories (product_id, code, epic_code, text, unmapped_reason, origin, content_hash, created_by) VALUES (?, ?, ?, ?, NULL, 'local', ?, ?)`,
 			pid, b.Code, b.EpicCode, b.Text, r.hash(), nullIfEmpty(userID)); err != nil {
 			if isDup(err) {
-				return &ConflictError{Msg: "a story with this code already exists"}
+				return dupCode(TypeStory)
 			}
 			return err
 		}
@@ -1004,8 +1008,14 @@ func (s *Syncer) writeStory(ctx context.Context, tx *sql.Tx, pid int, b StoryBod
 	return nil
 }
 
+// emptyScenarioRe matches the untouched "Given / When / Then" skeleton of the forms.
+var emptyScenarioRe = regexp.MustCompile(`(?i)^(?:(?:given|when|then|and|but)\b|<br\s*/?>|[\s.,:;…-])*$`)
+
 func validateCase(b *TestCaseBody) error {
 	b.Scenario = strings.TrimSpace(b.Scenario)
+	if b.Scenario != "" && emptyScenarioRe.MatchString(b.Scenario) {
+		return badInput("scenario is empty: write what follows Given, When and Then")
+	}
 	if b.Scenario == "" || len(b.Scenario) > maxText {
 		return badInput("scenario is required (at most %d bytes)", maxText)
 	}
@@ -1044,12 +1054,32 @@ func validateCase(b *TestCaseBody) error {
 	return nil
 }
 
-func (s *Syncer) writeCase(ctx context.Context, tx *sql.Tx, pid int, b TestCaseBody, userID string, insert bool) error {
-	if !s.activeExists(ctx, tx, pid, TypeEpic, b.EpicCode) {
+// checkCaseRefs checks a draft case's epic, and that its story is an active story of that epic (the
+// catalog keeps a case in its story's epic file).
+func (s *Syncer) checkCaseRefs(ctx context.Context, q rowQueryer, pid int, b *TestCaseBody) error {
+	if !s.activeExists(ctx, q, pid, TypeEpic, b.EpicCode) {
 		return badInput("epic_code %q is not an active epic of this product", b.EpicCode)
 	}
-	if b.StoryCode != "" && !s.activeExists(ctx, tx, pid, TypeStory, b.StoryCode) {
+	if b.StoryCode == "" {
+		return nil
+	}
+	var epic string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(epic_code, '') FROM kb_stories WHERE product_id = ? AND code = ? AND removed_at IS NULL`, pid, b.StoryCode).Scan(&epic)
+	if errors.Is(err, sql.ErrNoRows) {
 		return badInput("story_code %q is not an active story of this product", b.StoryCode)
+	}
+	if err != nil {
+		return err
+	}
+	if epic != b.EpicCode {
+		return badInput("story %s belongs to epic %s, not %s; pick a story of the same epic", b.StoryCode, epic, b.EpicCode)
+	}
+	return nil
+}
+
+func (s *Syncer) writeCase(ctx context.Context, tx *sql.Tx, pid int, b TestCaseBody, userID string, insert bool) error {
+	if err := s.checkCaseRefs(ctx, tx, pid, &b); err != nil {
+		return err
 	}
 	r := testCaseRow(TestCase{Code: b.Code, EpicCode: b.EpicCode, StoryCode: b.StoryCode, Scenario: b.Scenario, Polarity: b.Polarity, Level: b.Level,
 		Priority: b.Priority, Status: b.Status, Automated: b.Status == "automated", SpecPaths: b.SpecPaths, ReasonCategory: b.ReasonCategory, ReasonDetail: strings.TrimSpace(b.ReasonDetail)})
@@ -1059,7 +1089,7 @@ func (s *Syncer) writeCase(ctx context.Context, tx *sql.Tx, pid int, b TestCaseB
 		_, err := tx.ExecContext(ctx, `INSERT INTO kb_test_cases (product_id, code, epic_code, story_code, scenario, polarity, level, priority, status, automated, spec_paths, reason_category, reason_detail, origin, content_hash, created_by)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', ?, ?)`, args...)
 		if isDup(err) {
-			return &ConflictError{Msg: "a test case with this code already exists"}
+			return dupCode(TypeTestCase)
 		}
 		return err
 	}
@@ -1068,6 +1098,101 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', ?, ?)`, args...)
 	_, err := tx.ExecContext(ctx, `UPDATE kb_test_cases SET epic_code = ?, story_code = ?, scenario = ?, polarity = ?, level = ?, priority = ?, status = ?, automated = ?, spec_paths = ?, reason_category = ?, reason_detail = ?, content_hash = ?
 WHERE product_id = ? AND code = ? AND origin = 'local'`, args...)
 	return err
+}
+
+// precheckDraft runs the checks of a save before the model is asked to convert its text, so a bad
+// form or a code that is taken is refused at once and costs no AI call. The transaction checks again.
+// unchanged is true when an update carries the stored English text: there is nothing to convert.
+func (s *Syncer) precheckDraft(ctx context.Context, pid int, et, pathCode string, raw any) (unchanged bool, err error) {
+	q := queryRower{s.DB}
+	insert := pathCode == ""
+	col := "text"
+	if et == TypeTestCase {
+		col = "scenario"
+	}
+	var stored, origin string
+	load := func(code string) error {
+		return q.QueryRowContext(ctx, fmt.Sprintf("SELECT COALESCE(%s, ''), origin FROM %s WHERE product_id = ? AND code = ?", col, tables[et].name), pid, code).Scan(&stored, &origin)
+	}
+	if !insert {
+		if !CodeRe.MatchString(pathCode) {
+			return false, ErrNotFound
+		}
+		if err := load(pathCode); errors.Is(err, sql.ErrNoRows) {
+			return false, ErrNotFound
+		} else if err != nil {
+			return false, err
+		}
+		if origin != "local" {
+			return false, s.managedByRepo(ctx, pid)
+		}
+	}
+	var code, text string
+	switch b := raw.(type) {
+	case *StoryBody:
+		if err := s.validateStory(ctx, q, pid, b); err != nil {
+			return false, err
+		}
+		code, text = b.Code, b.Text
+	case *TestCaseBody:
+		if err := validateCase(b); err != nil {
+			return false, err
+		}
+		if err := s.checkCaseRefs(ctx, q, pid, b); err != nil {
+			return false, err
+		}
+		code, text = b.Code, b.Scenario
+	default:
+		return false, badInput("unsupported entity")
+	}
+	if !insert {
+		return strings.TrimSpace(stored) == text, nil
+	}
+	if !LocalCodeRe.MatchString(code) {
+		return false, badInput(`code must match ^L-[A-Z0-9-]{1,30}$`)
+	}
+	switch err := load(code); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return false, dupCode(et)
+}
+
+func dupCode(et string) error {
+	if et == TypeStory {
+		return &ConflictError{Msg: "a story with this code already exists"}
+	}
+	return &ConflictError{Msg: "a test case with this code already exists"}
+}
+
+// moveStoryCases moves the draft cases of a draft story to the epic the story moved to. Left behind,
+// they could not be published ("its story is a draft that is not published with this epic").
+func (s *Syncer) moveStoryCases(ctx context.Context, tx *sql.Tx, pid int, story, epic string) error {
+	rs, err := tx.QueryContext(ctx, `SELECT code FROM kb_test_cases WHERE product_id = ? AND story_code = ? AND origin = 'local' AND epic_code <> ?`, pid, story, epic)
+	if err != nil {
+		return err
+	}
+	var codes []string
+	for rs.Next() {
+		var c string
+		if err := rs.Scan(&c); err != nil {
+			rs.Close()
+			return err
+		}
+		codes = append(codes, c)
+	}
+	rs.Close()
+	if err := rs.Err(); err != nil {
+		return err
+	}
+	for _, c := range codes {
+		if err := s.setCaseStory(ctx, tx, pid, c, story, epic); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SaveDraft creates (code from body) or updates (code from path) a local story or test case.
@@ -1081,9 +1206,15 @@ func (s *Syncer) SaveDraft(ctx context.Context, pid int, et, pathCode, userID st
 			return nil, err
 		}
 	}
-	orig, err := s.convertDraft(ctx, pid, raw)
+	unchanged, err := s.precheckDraft(ctx, pid, et, pathCode, raw)
 	if err != nil {
 		return nil, err
+	}
+	var orig *draftOriginal
+	if !unchanged {
+		if orig, err = s.convertDraft(ctx, pid, raw); err != nil {
+			return nil, err
+		}
 	}
 	err = s.DB.WithTx(ctx, func(tx *sql.Tx) error {
 		switch b := raw.(type) {
@@ -1104,6 +1235,11 @@ func (s *Syncer) SaveDraft(ctx context.Context, pid int, et, pathCode, userID st
 			pathCode = b.Code
 			if err := s.writeStory(ctx, tx, pid, *b, userID, insert); err != nil {
 				return err
+			}
+			if !insert {
+				if err := s.moveStoryCases(ctx, tx, pid, b.Code, b.EpicCode); err != nil {
+					return err
+				}
 			}
 			if orig != nil {
 				return s.storeDraftOriginal(ctx, tx, pid, et, b.Code, b.Text, orig)
@@ -1186,7 +1322,7 @@ func (s *Syncer) DeleteDraft(ctx context.Context, pid int, et, code string) erro
 				return err
 			}
 			if n > 0 {
-				return &ConflictError{Msg: "local test cases still reference this story"}
+				return &ConflictError{Msg: fmt.Sprintf("%d test case(s) still belong to this story; delete them or move them to another story first", n)}
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM kb_story_features WHERE product_id = ? AND story_code = ? AND origin = 'local'`, pid, code); err != nil {
 				return err

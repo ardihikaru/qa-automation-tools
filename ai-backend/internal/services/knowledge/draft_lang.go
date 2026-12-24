@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -150,7 +151,8 @@ type draftOriginal struct {
 // convertDraft runs the conversion for a body that carries a language hint (`lang` en or id; an
 // empty hint is a machine caller and is never sent to the model). On id or mixed text the body is
 // rewritten to English and the original is returned. The text is never converted when translation
-// is off: `lang=id` then fails with ErrTranslationDisabled and English saves as typed.
+// is off: `lang=id` then fails with ErrTranslationDisabled and English saves as typed. A failed
+// conversion fails the save for `lang=id` only; text declared English is saved as typed.
 func (s *Syncer) convertDraft(ctx context.Context, pid int, raw any) (*draftOriginal, error) {
 	lang, text, field := draftText(raw)
 	if text == nil || lang == "" {
@@ -173,6 +175,12 @@ func (s *Syncer) convertDraft(ctx context.Context, pid int, raw any) (*draftOrig
 	defer cancel()
 	en, src, err := s.drafts.draftToEnglish(cctx, pid, trimmed, lang)
 	if err != nil {
+		// Declared English: the call only checks the language, so a model that is down or slow must
+		// not block the save. (A caller that went away still gets its context error from the write.)
+		if lang == LangEN {
+			log.Printf("knowledge: product %d: draft declared English saved as typed: %v", pid, err)
+			return nil, nil
+		}
 		return nil, err
 	}
 	if src == "en" {
