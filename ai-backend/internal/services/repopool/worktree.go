@@ -22,6 +22,21 @@ import (
 // AutoBranchPrefix is the namespace of every branch the case automation creates.
 const AutoBranchPrefix = "qa-auto/"
 
+// AutoWorktreeKeep is how long after its last commit or checkout SyncBranches leaves an automation
+// worktree alone: longer than a job can wait for its product (72 h) and then for an approval.
+const AutoWorktreeKeep = 7 * 24 * time.Hour
+
+// usedSince reports whether the worktree's HEAD moved after t (its reflog is written when the
+// worktree is added and at every commit). When that cannot be told, the worktree counts as used.
+func usedSince(ctx context.Context, clone, wt string, t time.Time) bool {
+	out, err := run(ctx, wt, []string{clone, wt}, 10*time.Second, "git", "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+	if err != nil {
+		return true
+	}
+	fi, err := os.Stat(strings.TrimSpace(out))
+	return err != nil || fi.ModTime().After(t)
+}
+
 var (
 	prURLRe      = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
 	authStatusRe = regexp.MustCompile(`returned error: 40[13]`)
