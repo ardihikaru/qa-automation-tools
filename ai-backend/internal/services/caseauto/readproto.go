@@ -435,6 +435,27 @@ func (s *ReadSession) inRoot(repo, rel string) bool {
 	return false
 }
 
+// outsideRoots is the refusal of a path outside the read roots. It names the readable folders: a
+// role told only "not in a read root" took the whole repo for closed and guessed the contract.
+func (s *ReadSession) outsideRoots(repo string) string {
+	dirs := rootDirs(s.cfg.Roots, repo)
+	if len(dirs) == 0 {
+		return "[refused: no folder of this repo is readable]"
+	}
+	return "[refused: not in a read root; readable folders of " + repo + ": " + strings.Join(dirs, ", ") + "]"
+}
+
+// rootDirs lists the read roots of repo in manifest order.
+func rootDirs(roots []ManifestRoot, repo string) []string {
+	var out []string
+	for _, r := range roots {
+		if r.Repo == repo {
+			out = append(out, r.Dir)
+		}
+	}
+	return out
+}
+
 func (s *ReadSession) isReadFile(rp RepoPath) bool {
 	for _, f := range s.cfg.Files {
 		if f == rp {
@@ -486,7 +507,7 @@ func (s *ReadSession) resolve(rp RepoPath, allowDot bool) (string, string) {
 // readFile returns the bytes of a readable file or a refusal text.
 func (s *ReadSession) readFile(rp RepoPath) ([]byte, string) {
 	if !s.inRoot(rp.Repo, rp.Path) && !s.isReadFile(rp) {
-		return nil, "[refused: not in a read root or read_files]"
+		return nil, s.outsideRoots(rp.Repo)
 	}
 	b, refusal := s.readConfined(rp)
 	if refusal != "" {
@@ -522,7 +543,7 @@ func (s *ReadSession) readConfined(rp RepoPath) ([]byte, string) {
 
 func (s *ReadSession) dir(req ReadRequest) (string, string) {
 	if !s.inRoot(req.Target.Repo, req.Target.Path) {
-		return "", "[refused: not in a read root]"
+		return "", s.outsideRoots(req.Target.Repo)
 	}
 	abs, refusal := s.resolve(req.Target, true)
 	if refusal != "" {
