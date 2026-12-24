@@ -47,6 +47,16 @@ func userDisplayName(req *http.Request) string {
 	return ""
 }
 
+// reviewerName is userDisplayName plus the account really signed in, so a review
+// that the AI service stores while acting as a person does not read as theirs.
+func reviewerName(req *http.Request) string {
+	name := userDisplayName(req)
+	if u, ok := auth.GetUser(req.Context()); ok && u.Impersonator != nil {
+		name += " (via " + u.Impersonator.Username + ")"
+	}
+	return name
+}
+
 // writeKnowledgeError maps knowledge errors to HTTP statuses.
 func writeKnowledgeError(w http.ResponseWriter, err error) {
 	var in *knowledge.InputError
@@ -261,7 +271,7 @@ func (r *Router) handleKnowledge(w http.ResponseWriter, req *http.Request, pid i
 		if !decodeStrictJSON(w, req, 1<<20, &body) {
 			return
 		}
-		out, err := s.PutAutomationReviews(ctx, pid, userID(req), userDisplayName(req), body)
+		out, err := s.PutAutomationReviews(ctx, pid, userID(req), reviewerName(req), body)
 		respond(w, out, err)
 
 	case seg == "test-cases" && len(rest) == 3 && rest[2] == "automation-review":
@@ -276,7 +286,7 @@ func (r *Router) handleKnowledge(w http.ResponseWriter, req *http.Request, pid i
 		if !decodeStrictJSON(w, req, 1<<14, &body) {
 			return
 		}
-		out, err := s.PutAutomationReview(ctx, pid, rest[1], userID(req), userDisplayName(req), body)
+		out, err := s.PutAutomationReview(ctx, pid, rest[1], userID(req), reviewerName(req), body)
 		respond(w, out, err)
 
 	case seg == "test-cases" && len(rest) == 3 && rest[2] == "verification":

@@ -235,10 +235,10 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                 <th className="px-3 py-2 font-medium">Automation</th>
                 <th className="px-3 py-2 font-medium">Verified</th>
                 <th className="px-3 py-2 font-medium">Verified by</th>
-                <th className="px-3 py-2 font-medium">
+                <th className="px-3 py-2 font-medium lg:sticky lg:right-[3rem] bg-gray-50">
                   {canWrite ? 'Action' : <span className="sr-only">Action</span>}
                 </th>
-                <th className="px-1 py-2 font-medium">
+                <th className="px-1 py-2 font-medium lg:sticky lg:right-0 bg-gray-50">
                   <span className="sr-only">Quick peek</span>
                 </th>
               </tr>
@@ -294,7 +294,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                     <td className="px-3 py-1.5">
                       <VerifiedBy v={c.verification} tz={tz} />
                     </td>
-                    <td className="px-3 py-1.5">
+                    <td className={`px-3 py-1.5 lg:sticky lg:right-[3rem] ${selected === c.code ? 'bg-primary-50' : 'bg-white'}`}>
                       {canWrite && !removed && (
                         <div className="flex items-center gap-1">
                           {c.origin !== 'local' ? (
@@ -309,7 +309,7 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
                         </div>
                       )}
                     </td>
-                    <td className="px-1 py-1">
+                    <td className={`px-1 py-1 lg:sticky lg:right-0 ${selected === c.code ? 'bg-primary-50' : 'bg-white'}`}>
                       <PeekButton label={`Quick peek at test case ${c.code}`} active={selected === c.code} onClick={() => onOpen({ type: 'test_case', code: c.code })} />
                     </td>
                   </tr>
