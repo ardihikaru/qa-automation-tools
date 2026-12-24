@@ -468,14 +468,14 @@ export function StoryDetailsModal({ pid, code, onClose, onSaved }: { pid: number
   );
 }
 
-/** "Edit details" button for writers; the dialog renders in a portal (rows may hide actions with opacity). */
+/** "Edit flow and links" button for writers; the dialog renders in a portal (rows may hide actions with opacity). */
 export function StoryDetailsAction({ pid, code, onSaved, className = 'btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8' }: { pid: number; code: string; onSaved: (s: StoryDetail) => void; className?: string }) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   return (
     <>
       <button ref={btn} type="button" className={className} onClick={() => setOpen(true)}>
-        <Workflow className="w-4 h-4" aria-hidden="true" /> Edit details
+        <Workflow className="w-4 h-4" aria-hidden="true" /> Edit flow and links
       </button>
       {open &&
         createPortal(
