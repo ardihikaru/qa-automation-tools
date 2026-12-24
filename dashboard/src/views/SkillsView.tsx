@@ -4,7 +4,7 @@ import { usePageHeader } from '../components/pageHeader';
 import { Zap, BarChart3, History, Search, Play, CheckCircle, XCircle, Clock } from 'lucide-react';
 import AssistantList from './assistants/AssistantList';
 import { parseProductParam, useProducts } from './assistants/api';
-import { ProductSelect, Segmented } from './assistants/ui';
+import { ProductSelect } from './assistants/ui';
 
 interface Skill {
   id: number;
@@ -81,8 +81,9 @@ export default function SkillsView() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { products, error: productsError } = useProducts();
 
-  // `?view=repo` shows the skills synced from automation repos; anything else shows the QA checks.
-  const mode: SkillsMode = searchParams.get('view') === 'repo' ? 'repo' : 'checks';
+  // The skills synced from automation repos. The crawler-era QA checks are not run by anything
+  // in this repo, so they have no switch here; `?view=checks` still opens them.
+  const mode: SkillsMode = searchParams.get('view') === 'checks' ? 'checks' : 'repo';
   // `?product=`: '' = all, 'global' = global QA checks only, or a product id.
   const productRaw = searchParams.get('product') ?? '';
   const productId = parseProductParam(productRaw);
@@ -96,7 +97,7 @@ export default function SkillsView() {
   const pageParam = Number(searchParams.get('page') || '1');
 
   // Sub-views get their own title under a "Skills" crumb; the QA checks list keeps the nav title.
-  const subTitle = mode === 'repo' ? 'Repo skills' : activeTab === 'stats' ? 'Statistics' : activeTab === 'logs' ? 'Execution logs' : null;
+  const subTitle = mode === 'repo' ? null : activeTab === 'stats' ? 'Statistics' : activeTab === 'logs' ? 'Execution logs' : 'QA checks';
   usePageHeader(subTitle ? { title: subTitle, crumbs: [{ label: 'Skills', to: '/skills' }] } : null);
 
   const [searchInput, setSearchInput] = useState(searchParam);
@@ -261,15 +262,6 @@ export default function SkillsView() {
     updateParams({ tab, page: '1' });
   };
 
-  const setMode = (m: SkillsMode) => {
-    // Each view keeps its own search and paging; the product filter carries over.
-    const next = new URLSearchParams();
-    if (m === 'repo') next.set('view', 'repo');
-    if (productId) next.set('product', String(productId));
-    else if (m === 'checks' && productParam === 'global') next.set('product', 'global');
-    setSearchParams(next);
-  };
-
   const setProduct = (v: string) => updateParams({ product: v, page: '' });
 
   const productSelect = (
@@ -292,15 +284,6 @@ export default function SkillsView() {
               : 'Claude skills defined in each product\u2019s automation repo (.claude/skills), refreshed by the product sync.'}
           </p>
         </div>
-        <Segmented<SkillsMode>
-          label="Skill source"
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: 'checks', label: 'QA checks' },
-            { value: 'repo', label: 'Repo skills' },
-          ]}
-        />
       </div>
 
       {mode === 'repo' ? (

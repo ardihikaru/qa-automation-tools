@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, FilePlus2, Film, Play } from 'lucide-react';
+import { FilePlus2, Film, Play } from 'lucide-react';
+import DropdownMenu from '../../components/DropdownMenu';
 import SubmitButton from '../../components/SubmitButton';
 import { useToast } from '../../components/Toast';
 import { CaseJob, createAutomation, errorText, getJobEvents, isTerminalJob, listCaseJobs, runCase } from './api';
@@ -66,21 +67,11 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
   const aiOn = useAiEnabled();
   const [last, setLast] = useState<CaseJob | null>(null);
   const [busy, setBusy] = useState<'run' | 'create' | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [watchingEvidenceJob, setWatchingEvidenceJob] = useState<string | number | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const splitRef = useRef<HTMLDivElement>(null);
   const hasSpec = !!specPaths?.length;
   const hasWebSpec = !!specPaths?.some((p) => p.startsWith('tests/web/'));
   const draft = !RUNNABLE_CASE_CODE.test(code);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [menuOpen]);
 
   useEffect(() => {
     setLast(null);
@@ -119,7 +110,6 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
 
   const start = async (kind: 'run' | 'create', recordVideo = false) => {
     if (busy) return;
-    setMenuOpen(false);
     setBusy(kind);
     try {
       const r = await (kind === 'run' ? runCase(pid, code, { record_video: recordVideo }) : createAutomation(pid, code));
@@ -161,7 +151,7 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
         </span>
       )}
       {canRun && (
-        <div ref={menuRef} className="relative inline-flex">
+        <div ref={splitRef} className="inline-flex">
           <SubmitButton
             loading={busy === 'run'}
             loadingLabel={compact ? <span className="sr-only">Starting run</span> : 'Starting…'}
@@ -175,52 +165,30 @@ export default function CaseAutomation({ pid, code, specPaths, hasRepo, canWrite
             Run
           </SubmitButton>
           {!compact && (
-            <>
-              <button
-                type="button"
-                disabled={jobActive || busy !== null}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                aria-label="Run options"
-                onClick={() => setMenuOpen((o) => !o)}
-                className="btn btn-secondary h-8 px-1.5 rounded-l-none border-l border-gray-300"
-              >
-                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-              {menuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 top-full mt-1 z-30 w-64 rounded-lg border border-gray-200 bg-white shadow-lg py-1 text-sm"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => start('run', false)}
-                    className="w-full px-3 py-2 text-left hover:bg-gray-50 flex items-start gap-2"
-                  >
-                    <Play className="w-4 h-4 text-gray-600 mt-0.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      <span className="block font-medium text-gray-900">Run without evidence</span>
-                      <span className="block text-xs text-gray-500">Default · retains video only on failure</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={!hasWebSpec}
-                    title={!hasWebSpec ? 'Video evidence is only available for web (tests/web/) specs' : undefined}
-                    onClick={() => start('run', true)}
-                    className="w-full px-3 py-2 text-left hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-start gap-2 border-t border-gray-100"
-                  >
-                    <Film className="w-4 h-4 text-primary-600 mt-0.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      <span className="block font-medium text-gray-900">Run with evidence</span>
-                      <span className="block text-xs text-gray-500">Records .webm video (keeps last 3 · 7d TTL)</span>
-                    </span>
-                  </button>
-                </div>
-              )}
-            </>
+            <DropdownMenu
+              label="Run options"
+              anchorRef={splitRef}
+              disabled={jobActive || busy !== null}
+              className="btn btn-secondary h-8 px-1.5 rounded-l-none border-l border-gray-300"
+              options={[
+                {
+                  key: 'plain',
+                  label: 'Run without evidence',
+                  hint: 'Default · retains video only on failure',
+                  icon: <Play className="w-4 h-4 text-gray-600" />,
+                  onSelect: () => void start('run', false),
+                },
+                {
+                  key: 'evidence',
+                  label: 'Run with evidence',
+                  hint: 'Records .webm video (keeps last 3 · 7d TTL)',
+                  icon: <Film className="w-4 h-4 text-primary-600" />,
+                  disabled: !hasWebSpec,
+                  title: hasWebSpec ? undefined : 'Video evidence is only available for web (tests/web/) specs',
+                  onSelect: () => void start('run', true),
+                },
+              ]}
+            />
           )}
         </div>
       )}
