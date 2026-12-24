@@ -42,7 +42,9 @@ The body is strictly decoded (unknown fields refused), at most 256 KiB. A malfor
 1. **Drafts, not the repository.** Synced cases are managed by the automation repository and read-only here; the draft path already exists, is reviewed by a person and is promoted by them. GAOS writes nothing a person did not see.
 2. **Positional codes.** Retrying GAOS's test planner reruns a model, which rephrases titles; a content hash would add a second set of drafts. A shorter retried plan leaves the higher-index drafts in place (accepted).
 3. **Text is stored plain.** The dashboard renders through React, which escapes; no field is rendered as HTML.
-4. **No session user.** Drafts are created with `created_by` NULL.
+4. **Any language in, English out.** The endpoint declares no language and never waits for the model, so a proposal is not lost while the model is down. Indonesian text (GAOS has sent Indonesian titles with English scenarios) is converted to English in the background, the text as sent is kept as the Indonesian original, and the draft cannot be published before that.
+5. **A draft in an open pull request is refused** (`outcome: refused`, the reason names the pull request) instead of taking an update that the merge would drop.
+6. **No session user.** Drafts are created with `created_by` NULL.
 
 ## 4. Target files
 

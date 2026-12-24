@@ -1238,7 +1238,7 @@ func (s *Syncer) SaveDraft(ctx context.Context, pid int, et, pathCode, userID st
 				}
 			} else {
 				b.Code = pathCode
-				if err := s.checkLocal(ctx, tx, pid, et, pathCode); err != nil {
+				if err := s.lockDraft(ctx, tx, pid, et, pathCode); err != nil {
 					return err
 				}
 			}
@@ -1265,7 +1265,7 @@ func (s *Syncer) SaveDraft(ctx context.Context, pid int, et, pathCode, userID st
 				}
 			} else {
 				b.Code = pathCode
-				if err := s.checkLocal(ctx, tx, pid, et, pathCode); err != nil {
+				if err := s.lockDraft(ctx, tx, pid, et, pathCode); err != nil {
 					return err
 				}
 			}
@@ -1326,7 +1326,7 @@ func (s *Syncer) DeleteDraft(ctx context.Context, pid int, et, code string) erro
 		return err
 	}
 	err := s.DB.WithTx(ctx, func(tx *sql.Tx) error {
-		if err := s.checkLocal(ctx, tx, pid, et, code); err != nil {
+		if err := s.lockDraft(ctx, tx, pid, et, code); err != nil {
 			return err
 		}
 		if et == TypeStory {

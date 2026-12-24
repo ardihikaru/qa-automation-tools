@@ -170,7 +170,9 @@ func (r *Router) gaosCaseProposals(w http.ResponseWriter, req *http.Request) {
 }
 
 // gaosProposeCreate upserts the local draft of one proposed case. An input the knowledge service
-// refuses (an inactive epic, a bad enum) refuses this item only.
+// refuses (an inactive epic, a bad enum) refuses this item only. No language is declared, so a
+// proposal is never lost to a model that is down: Indonesian text is stored as it came, converted to
+// English in the background, and cannot be published before that (knowledge/english.go).
 func (r *Router) gaosProposeCreate(ctx context.Context, pid int, b *gaosProposalsBody, i int, c gaosProposalCase) (gaosProposalResult, error) {
 	refuse := func(why string) (gaosProposalResult, error) {
 		return gaosProposalResult{Index: i, Outcome: "refused", Reason: why}, nil
@@ -210,6 +212,9 @@ func (r *Router) gaosProposeCreate(ctx context.Context, pid int, b *gaosProposal
 	case errors.As(err, &in):
 		return refuse(in.Msg)
 	case errors.As(err, &conflict):
+		if conflict.Msg != "" {
+			return refuse(conflict.Msg) // e.g. the draft is in an open pull request
+		}
 		return refuse("the code is held by a case that is not a local draft")
 	case errors.Is(err, knowledge.ErrNotFound), errors.Is(err, knowledge.ErrProductNotFound):
 		return refuse("not found")

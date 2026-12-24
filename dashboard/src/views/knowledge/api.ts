@@ -1334,6 +1334,8 @@ export interface ComposeProposal {
   notes: string[];
 }
 export interface ComposeSubmitBody {
+  /** One random id per composer: a retry with it returns the story of the first attempt. */
+  submit_key: string;
   epic_code: string;
   text: string;
   feature_codes: string[];

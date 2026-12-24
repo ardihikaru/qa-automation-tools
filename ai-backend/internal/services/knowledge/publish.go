@@ -116,6 +116,9 @@ func (s *Syncer) collectDrafts(ctx context.Context, pid int, epic, jobID string)
 		case strings.TrimSpace(st.Text) == "":
 			set.Blockers = append(set.Blockers, Blocker{TypeStory, st.LocalCode, "the story has no English text"})
 			continue
+		case looksIndonesian(st.Text):
+			set.Blockers = append(set.Blockers, Blocker{TypeStory, st.LocalCode, "the story text" + notEnglishMsg})
+			continue
 		}
 		set.Stories = append(set.Stories, st)
 		okStory[st.LocalCode] = true
@@ -177,6 +180,9 @@ COALESCE(reason_category, ''), COALESCE(reason_detail, '') FROM kb_test_cases WH
 			continue
 		case strings.TrimSpace(c.Scenario) == "":
 			block("the test case has no English scenario")
+			continue
+		case looksIndonesian(c.Scenario):
+			block("the scenario" + notEnglishMsg)
 			continue
 		case c.StoryRef == "":
 			block("the test case has no story; the catalog needs one")
@@ -277,10 +283,18 @@ func (s *Syncer) LatestSyncCommit(ctx context.Context, pid int) (string, error) 
 	return sha.String, err
 }
 
-// QueuePublication records the drafts of set as one queued publication under jobID.
+// QueuePublication records the drafts of set as one queued publication under jobID. It locks each
+// draft row first, as every edit does: an edit is either committed before (and rendered by the job,
+// which reads the drafts again) or refused after.
 func (s *Syncer) QueuePublication(ctx context.Context, pid int, jobID, userID string, set *DraftSet) error {
 	return s.DB.WithTx(ctx, func(tx *sql.Tx) error {
 		ins := func(et, code string) error {
+			switch origin, err := s.originOf(ctx, tx, pid, et, code); {
+			case errors.Is(err, ErrNotFound) || (err == nil && origin != "local"):
+				return nil // deleted or moved since it was collected
+			case err != nil:
+				return err
+			}
 			_, err := tx.ExecContext(ctx, `INSERT INTO kb_publications (product_id, job_id, entity_type, local_code, epic_code, state, created_by) VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
 				pid, jobID, et, code, set.Epic, nullIfEmpty(userID))
 			return err
@@ -332,19 +346,60 @@ func (s *Syncer) PublicationFailed(ctx context.Context, jobID, reason string) er
 	return err
 }
 
-// checkNotPublishing returns a ConflictError when the draft is in a queued or running publication.
-func (s *Syncer) checkNotPublishing(ctx context.Context, pid int, et, code string) error {
-	if et != TypeStory && et != TypeTestCase {
-		return nil
+// openPublication returns the state and pull request of the draft's open publication ("" = none).
+func openPublication(ctx context.Context, q rowQueryer, pid int, et, code string) (state, prURL string, err error) {
+	err = q.QueryRowContext(ctx, `SELECT state, pr_url FROM kb_publications WHERE product_id = ? AND entity_type = ? AND local_code = ? AND state IN (`+openStates+`) ORDER BY id DESC LIMIT 1`, pid, et, code).Scan(&state, &prURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
 	}
-	var n int
-	if err := s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM kb_publications WHERE product_id = ? AND entity_type = ? AND local_code = ? AND state IN ('queued','running')`, pid, et, code).Scan(&n); err != nil {
+	return state, prURL, err
+}
+
+// publicationLock is the ConflictError of a draft in an open publication, else nil. The pull request
+// holds a copy of the draft and its merge replaces the draft with that copy, so a change made here in
+// between would be lost.
+func publicationLock(ctx context.Context, q rowQueryer, pid int, et, code string) error {
+	state, prURL, err := openPublication(ctx, q, pid, et, code)
+	switch {
+	case err != nil || state == "":
+		return err
+	case state == PubPROpen:
+		return &ConflictError{Msg: "this draft is in an open pull request (" + prURL + "); change it there, or close the pull request to edit it here"}
+	}
+	return &ConflictError{Msg: "this draft is being published; it cannot be changed or deleted until the publish ends"}
+}
+
+// checkNotPublishing is the early check of an edit or delete (lockDraft repeats it under the row
+// lock). A draft held by a pull request asks the host first, so one that was just closed is free at
+// once instead of after the next sync.
+func (s *Syncer) checkNotPublishing(ctx context.Context, pid int, et, code string) error {
+	q := queryRower{s.DB}
+	state, prURL, err := openPublication(ctx, q, pid, et, code)
+	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return &ConflictError{Msg: "this draft is being published; it cannot be changed or deleted until the publish ends"}
+	if state == PubPROpen && prURL != "" && s.PRs != nil {
+		if root := s.automationRoot(ctx, pid); root != "" {
+			s.reconcilePR(ctx, pid, root, prURL, s.PRs)
+		}
 	}
-	return nil
+	return publicationLock(ctx, q, pid, et, code)
+}
+
+// lockDraft locks a local draft's row and refuses it while a publication holds it. Every change of a
+// draft's published content goes through it (or originOf, in QueuePublication) before reading anything
+// else in its transaction.
+func (s *Syncer) lockDraft(ctx context.Context, tx *sql.Tx, pid int, et, code string) error {
+	if err := s.checkLocal(ctx, tx, pid, et, code); err != nil {
+		return err
+	}
+	return publicationLock(ctx, tx, pid, et, code)
+}
+
+func (s *Syncer) automationRoot(ctx context.Context, pid int) string {
+	var root sql.NullString
+	_ = s.DB.QueryRow(ctx, `SELECT root_dir FROM product_repos WHERE product_id = ? AND is_automation = 1`, pid).Scan(&root)
+	return root.String
 }
 
 // Publication is one publish (the rows of one job) as the API serves it.
@@ -482,8 +537,8 @@ func (s *Syncer) ReconcilePublications(ctx context.Context, pid int, pr PRChecke
 	if s == nil || pr == nil {
 		return
 	}
-	var root sql.NullString
-	if err := s.DB.QueryRow(ctx, `SELECT root_dir FROM product_repos WHERE product_id = ? AND is_automation = 1`, pid).Scan(&root); err != nil || root.String == "" {
+	root := s.automationRoot(ctx, pid)
+	if root == "" {
 		return
 	}
 	rs, err := s.DB.Query(ctx, `SELECT DISTINCT pr_url FROM kb_publications WHERE product_id = ? AND state = 'pr_open' AND pr_url <> ''`, pid)
@@ -500,27 +555,57 @@ func (s *Syncer) ReconcilePublications(ctx context.Context, pid int, pr PRChecke
 	}
 	rs.Close()
 	for _, u := range urls {
-		cctx, cancel := context.WithTimeout(ctx, time.Minute)
-		st, err := pr.PRStatus(cctx, root.String, u)
-		cancel()
-		if err != nil {
-			log.Printf("knowledge: reconcile publications (product %d): pr status: %v", pid, err)
-			continue
+		s.reconcilePR(ctx, pid, root, u, pr)
+	}
+}
+
+// reconcilePR settles one pull request (ReconcilePublications).
+func (s *Syncer) reconcilePR(ctx context.Context, pid int, root, prURL string, pr PRChecker) {
+	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	st, err := pr.PRStatus(cctx, root, prURL)
+	cancel()
+	if err != nil {
+		log.Printf("knowledge: reconcile publications (product %d): pr status: %v", pid, err)
+		return
+	}
+	switch st.State {
+	case "CLOSED":
+		if _, err := s.DB.Exec(ctx, `UPDATE kb_publications SET state = 'failed', error = 'the pull request was closed without merging', repo_code = NULL WHERE product_id = ? AND pr_url = ? AND state = 'pr_open'`, pid, prURL); err != nil {
+			log.Printf("knowledge: reconcile publications (product %d): %v", pid, err)
 		}
-		switch st.State {
-		case "CLOSED":
-			if _, err := s.DB.Exec(ctx, `UPDATE kb_publications SET state = 'failed', error = 'the pull request was closed without merging', repo_code = NULL WHERE product_id = ? AND pr_url = ? AND state = 'pr_open'`, pid, u); err != nil {
-				log.Printf("knowledge: reconcile publications (product %d): %v", pid, err)
-			}
-		case "MERGED":
-			n, err := s.reconcileMerged(ctx, pid, u)
-			if err != nil {
-				log.Printf("knowledge: reconcile publications (product %d): %v", pid, err)
-			} else if n > 0 {
-				log.Printf("knowledge: product %d: %d published draft(s) moved to their repo codes", pid, n)
-			}
+	case "MERGED":
+		n, err := s.reconcileMerged(ctx, pid, prURL)
+		if err != nil {
+			log.Printf("knowledge: reconcile publications (product %d): %v", pid, err)
+			return
+		}
+		if n > 0 {
+			log.Printf("knowledge: product %d: %d published draft(s) moved to their repo codes", pid, n)
+		}
+		if err := s.releaseDropped(ctx, pid, prURL, st.MergedAt); err != nil {
+			log.Printf("knowledge: reconcile publications (product %d): %v", pid, err)
 		}
 	}
+}
+
+// releaseDropped frees the drafts a reviewer took out of the pull request (or renumbered) before the
+// merge: a sync that started after the merge has read the repo and their codes are not in it, so
+// they would stay locked for ever.
+func (s *Syncer) releaseDropped(ctx context.Context, pid int, prURL, mergedAt string) error {
+	at, err := time.Parse(time.RFC3339, mergedAt)
+	if err != nil {
+		return nil // unknown merge time: keep waiting
+	}
+	res, err := s.DB.Exec(ctx, `UPDATE kb_publications SET state = 'failed', error = 'the merged pull request does not contain this draft', repo_code = NULL
+WHERE product_id = ? AND pr_url = ? AND state = 'pr_open'
+AND EXISTS (SELECT 1 FROM kb_syncs y WHERE y.product_id = ? AND y.status = 'succeeded' AND y.started_at > ?)`, pid, prURL, pid, at.UTC().Add(time.Minute))
+	if err != nil {
+		return err
+	}
+	if n := res.RowsAffected(); n > 0 {
+		log.Printf("knowledge: product %d: %d draft(s) are not in their merged pull request; they can be edited again", pid, n)
+	}
+	return nil
 }
 
 // reconcileMerged moves the drafts of one merged PR whose repo code has been synced. The rest stay

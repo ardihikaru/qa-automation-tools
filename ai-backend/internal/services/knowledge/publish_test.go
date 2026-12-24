@@ -306,8 +306,9 @@ func TestSaveDraftNoConversion(t *testing.T) {
 // ---------------------------------------------------------------- item 9: publications
 
 type fakePR struct {
-	state map[string]string
-	calls int
+	state    map[string]string
+	mergedAt string
+	calls    int
 }
 
 func (f *fakePR) PRStatus(_ context.Context, _ string, url string) (repopool.PRState, error) {
@@ -316,7 +317,7 @@ func (f *fakePR) PRStatus(_ context.Context, _ string, url string) (repopool.PRS
 	if !ok {
 		return repopool.PRState{}, errors.New("unknown pr")
 	}
-	return repopool.PRState{State: st}, nil
+	return repopool.PRState{State: st, MergedAt: f.mergedAt}, nil
 }
 
 func TestPublicationLifecycleAndReconcile(t *testing.T) {
@@ -405,7 +406,7 @@ func TestPublicationLifecycleAndReconcile(t *testing.T) {
 	if id, _ := e.s.ActivePublishJob(ctx, e.pid); id != "" {
 		t.Fatalf("pr_open is not active: %q", id)
 	}
-	// Edits are allowed again (pr_open) but the drafts are not offered for another publish.
+	// The drafts are not offered for another publish.
 	if again, _ := e.s.CollectDrafts(ctx, e.pid, "OUT"); !again.Empty() {
 		t.Fatal("drafts of an open PR offered again")
 	}

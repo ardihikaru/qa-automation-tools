@@ -32,6 +32,9 @@ import type { KbLang } from './lang';
 import { AI_OFF_HINT, useAiEnabled } from '../../lib/ai';
 import { confirmDiscard } from '../../lib/confirmDiscard';
 
+/** A random id. Not crypto.randomUUID: that is missing when the page is opened over plain http. */
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
+
 interface Props {
   pid: number;
   epics: Epic[];
@@ -100,6 +103,8 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
   const [composeError, setComposeError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   // step 2
+  // The same for every attempt of this composer, so submitting again after a lost answer makes no second story.
+  const [submitKey] = useState(randomId);
   const [proposal, setProposal] = useState<ComposeProposal | null>(null);
   const [edited, setEdited] = useState(false);
   const [storyText, setStoryText] = useState('');
@@ -180,6 +185,7 @@ export default function StoryComposer({ pid, epics, features, onClose, onCreated
     setSubmitError(null);
     try {
       const s = await submitComposedStory(pid, {
+        submit_key: submitKey,
         epic_code: epic,
         text: storyText.trim(),
         feature_codes: featureCodes,
