@@ -2,6 +2,7 @@ package caseauto
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -195,5 +196,56 @@ func TestV2CheckpointsPerWrite(t *testing.T) {
 	}
 	if n := len(r.repo.prBodies); n != 1 || !strings.Contains(r.repo.prBodies[0], "Work in progress") {
 		t.Fatalf("PRs %d %v", n, r.repo.prBodies)
+	}
+}
+
+// rebaseRepo is draftRepo with BaseRebaser (CASE_AUTO_PR.md §3.3).
+type rebaseRepo struct {
+	*draftRepo
+	rebases int
+	readyAt int // len(readied) when RebaseOnBase ran
+	rewrote bool
+	err     error
+}
+
+func (b *rebaseRepo) RebaseOnBase(_ context.Context, _ Workspace) (bool, error) {
+	b.rebases++
+	b.readyAt = len(b.readied)
+	return b.rewrote, b.err
+}
+
+// The branch is rebased onto origin/<base> and force-pushed before the pull request is marked ready.
+func TestRebaseBeforeReady(t *testing.T) {
+	r, d := newDraftRig([]string{reply(specPath, goodSpec(""))}, []RunResult{pass})
+	b := &rebaseRepo{draftRepo: d, rewrote: true}
+	r.m.Repo = b
+	if _, err := r.m.Run(context.Background(), testJob()); err != nil {
+		t.Fatalf("%v\n%s", err, r.ev.all())
+	}
+	if b.rebases != 1 || b.readyAt != 0 || len(d.readied) != 1 {
+		t.Fatalf("rebases %d readyAt %d readied %d", b.rebases, b.readyAt, len(d.readied))
+	}
+	if all := r.ev.all(); !strings.Contains(all, "and force-pushed") {
+		t.Errorf("no force-push event:\n%s", all)
+	}
+	if r.st.kv["pr_state"] == PRStateDraft {
+		t.Errorf("pr_state %v", r.st.kv["pr_state"])
+	}
+}
+
+// A failed rebase (conflict) keeps the pull request a draft: ReadyPR is never called.
+func TestRebaseFailureStaysDraft(t *testing.T) {
+	r, d := newDraftRig([]string{reply(specPath, goodSpec(""))}, []RunResult{pass})
+	b := &rebaseRepo{draftRepo: d, err: errors.New("the job's commits conflict with origin/staging")}
+	r.m.Repo = b
+	_, _ = r.m.Run(context.Background(), testJob())
+	if b.rebases != 1 || len(d.readied) != 0 {
+		t.Fatalf("rebases %d readied %v", b.rebases, d.readied)
+	}
+	if r.st.kv["pr_state"] != PRStateDraft {
+		t.Errorf("pr_state %v", r.st.kv["pr_state"])
+	}
+	if all := r.ev.all(); !strings.Contains(all, "stays a draft") {
+		t.Errorf("no draft warning:\n%s", all)
 	}
 }

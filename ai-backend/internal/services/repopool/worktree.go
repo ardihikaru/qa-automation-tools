@@ -491,6 +491,73 @@ func syncWithOrigin(ctx context.Context, wt, branch string) error {
 	return nil
 }
 
+// RebaseOnBase replays the job branch's commits onto the latest origin/<base> and force-pushes the
+// branch with a lease, so a pull request is marked ready only on top of the current base
+// (CASE_AUTO_PR.md §3.3). It first takes in what others pushed to the pull request's branch
+// (syncWithOrigin). It reports whether it rewrote and pushed the branch: false when origin/<base>
+// is already in HEAD. A rebase conflict is aborted and returned, leaving the branch as it was.
+// GitHub and local origins only: on GitLab it does nothing (false, nil). WRITE-CLASS: the caller
+// must have passed repoWriteAllowed(RepoOpPush).
+func (p *Pool) RebaseOnBase(ctx context.Context, wt, branch, base string) (bool, error) {
+	// Validate the job branch (qa-auto/...) and the base branch name before running git.
+	if err := validAutoBranch(branch); err != nil {
+		return false, err
+	}
+	if err := ValidateBranch(base); err != nil {
+		return false, err
+	}
+	// The worktree must be one of the pool's own worktrees.
+	if err := p.checkWorktree(wt); err != nil {
+		return false, err
+	}
+	// Only GitHub and local origins are rebased; GitLab pushes need the write-token path.
+	kind, host, err := originKindOf(wt)
+	if err != nil {
+		return false, wrapHost(err, host, branch, 0)
+	}
+	switch kind {
+	case originRefused:
+		return false, ErrNotGitHub
+	case originGitLab:
+		return false, nil
+	}
+	sd := []string{wt}
+	// Take in commits others pushed to the pull request's branch, so the lease below holds.
+	if err := syncWithOrigin(ctx, wt, branch); err != nil {
+		return false, err
+	}
+	// Refresh origin/<base>: the rebase target.
+	if _, err := run(ctx, wt, sd, 90*time.Second, "git", "fetch", "origin",
+		"+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+		return false, fmt.Errorf("fetching origin/%s failed: %w", base, err)
+	}
+	target := "refs/remotes/origin/" + base
+	// HEAD already contains origin/<base>: nothing to rewrite.
+	if _, err := run(ctx, wt, sd, 10*time.Second, "git", "merge-base", "--is-ancestor", target, "HEAD"); err == nil {
+		return false, nil
+	}
+	// The branch's tip on origin, used as the lease: the force-push fails if it moved meanwhile.
+	lease, _ := run(ctx, wt, sd, 10*time.Second, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch)
+	lease = strings.TrimSpace(lease)
+	// Replay the job's commits on the new base (hooks off, bot identity).
+	if _, err := run(ctx, wt, sd, 60*time.Second, "git",
+		"-c", "core.hooksPath=/dev/null", "-c", "user.name=qa-automation", "-c", "user.email=qa-automation@mfardiansyah.id",
+		"rebase", target); err != nil {
+		_, _ = run(ctx, wt, sd, 30*time.Second, "git", "rebase", "--abort")
+		return false, fmt.Errorf("the job's commits conflict with origin/%s: %w", base, err)
+	}
+	// Force-push only this branch, and only if origin still holds the tip we rebased from.
+	args := []string{"push"}
+	if lease != "" {
+		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
+	}
+	args = append(args, "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+	if _, err := run(ctx, wt, sd, 120*time.Second, "git", args...); err != nil {
+		return false, fmt.Errorf("force-pushing %s after the rebase failed: %w", branch, err)
+	}
+	return true, nil
+}
+
 // Push pushes branch (qa-auto/...) to origin. WRITE-CLASS: the caller must have passed
 // repoWriteAllowed(RepoOpPush). The refspec is explicit and never forced. GitHub and local origins
 // only: a GitLab push needs the product repo URL (PushRepo).

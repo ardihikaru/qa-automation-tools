@@ -74,6 +74,16 @@ A crash between 1 and 4 leaves no `pr_url`, so the orphan rule fails the job wit
 
 **Unchanged:** auto-merge decisions (`spec_auto_merge.go`), `case_run`, the learning loop and knowledge publishing.
 
+### 3.3 Rebase onto the base before ready (amendment, 2026-12-24)
+
+Before publish marks a draft pull request ready, the job branch is brought on top of the latest base, so the pull request never goes ready on a stale base (the automation repo's base is `staging`, the branch the QA tool runs from):
+
+* `finalPR` (`caseauto/checkpoint.go`) calls the optional `caseauto.BaseRebaser.RebaseOnBase(ws)` right before `ReadyPR`. `poolRepo` implements it behind `repoWriteAllowed(RepoOpPush)`.
+* `repopool.(*Pool).RebaseOnBase(wt, branch, base)`: `syncWithOrigin` (take in pushes to the pull request's branch), `git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>`, no-op when `origin/<base>` is already an ancestor of `HEAD`, otherwise `git rebase origin/<base>` (hooks off, bot identity) and `git push --force-with-lease=refs/heads/<branch>:<old tip> origin <branch>`. A conflict runs `git rebase --abort` and is returned; origin is untouched.
+* Events: `info` "rebasing … onto origin/<base>", then `info` "rebased onto origin/<base> and force-pushed …" when the branch changed. A failure logs a `warn` ("… the pull request stays a draft"), sets `pr_state=draft` and skips `ReadyPR`; `pr_url` is recorded as for any other ready failure.
+* GitLab origins are skipped (no-op): the write-token push path does not force-push.
+* The spec is not re-run after the rebase: the run result in the body is from the pre-rebase commit.
+
 ## 4. Resume and migration
 
 * Orphan rule unchanged: a job with a `push`/`pr` event is not re-run (now true from the first checkpoint); the job fails with "check the automation repo, then start a new job", and its draft PR shows what it pushed.

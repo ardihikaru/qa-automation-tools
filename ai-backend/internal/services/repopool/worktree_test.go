@@ -766,3 +766,77 @@ func TestCheckpointSyncsWithPRBranch(t *testing.T) {
 		t.Fatalf("origin history %q", log)
 	}
 }
+
+// CASE_AUTO_PR.md §3.3: before ready, the job branch is rebased onto the latest origin/<base> and
+// force-pushed with a lease; a branch already on top of the base is left alone; a conflict is
+// aborted and leaves origin untouched.
+func TestRebaseOnBase(t *testing.T) {
+	p, root := automationPool(t)
+	ctx := context.Background()
+	tmp := filepath.Dir(root)
+	originDir := filepath.Join(tmp, "origin.git")
+	seed := filepath.Join(tmp, "seed")
+	// The job's worktree off origin/main, with one pushed checkpoint.
+	if err := p.FetchOrigin(ctx, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	branch := AutoJobBranch("TC-RB-001", time.Unix(1_800_000_000, 0))
+	wt, err := p.AddWorktree(ctx, "auto", branch, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := "TC-RB-001.spec.ts"
+	if err := os.WriteFile(filepath.Join(wt, spec), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(ctx, wt, "checkpoint 1", []string{spec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Push(ctx, wt, branch); err != nil {
+		t.Fatal(err)
+	}
+	// Base unchanged: nothing to rewrite.
+	if rewrote, err := p.RebaseOnBase(ctx, wt, branch, "main"); err != nil || rewrote {
+		t.Fatalf("up to date: rewrote=%v err=%v", rewrote, err)
+	}
+	// The base moves on origin.
+	if err := os.WriteFile(filepath.Join(seed, "base.ts"), []byte("b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, seed, "add", "base.ts")
+	wtGit(t, seed, "commit", "-m", "base moved")
+	wtGit(t, seed, "push", "origin", "main")
+	rewrote, err := p.RebaseOnBase(ctx, wt, branch, "main")
+	if err != nil || !rewrote {
+		t.Fatalf("rebase: rewrote=%v err=%v", rewrote, err)
+	}
+	// origin's job branch is now checkpoint 1 on top of the moved base.
+	if log := wtGit(t, originDir, "log", "--format=%s", branch); !strings.HasPrefix(log, "checkpoint 1\nbase moved\ninit") {
+		t.Fatalf("origin history %q", log)
+	}
+	// A conflicting base change: aborted, error, origin's branch unchanged, worktree clean.
+	before := wtGit(t, originDir, "rev-parse", branch)
+	wtGit(t, seed, "pull", "-q", "origin", "main")
+	if err := os.WriteFile(filepath.Join(seed, spec), []byte("conflict\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, seed, "add", spec)
+	wtGit(t, seed, "commit", "-m", "conflicting base")
+	wtGit(t, seed, "push", "origin", "main")
+	if rewrote, err := p.RebaseOnBase(ctx, wt, branch, "main"); err == nil || rewrote {
+		t.Fatalf("conflict: rewrote=%v err=%v", rewrote, err)
+	}
+	if after := wtGit(t, originDir, "rev-parse", branch); after != before {
+		t.Fatalf("origin branch moved on a conflict: %s -> %s", before, after)
+	}
+	if st := wtGit(t, wt, "status", "--porcelain"); st != "" {
+		t.Fatalf("worktree not clean after abort: %q", st)
+	}
+	// Refusals: a non-job branch and an invalid base.
+	if _, err := p.RebaseOnBase(ctx, wt, "main", "main"); err == nil {
+		t.Error("non qa-auto branch accepted")
+	}
+	if _, err := p.RebaseOnBase(ctx, wt, branch, "-x"); err == nil {
+		t.Error("invalid base accepted")
+	}
+}
