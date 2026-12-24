@@ -292,12 +292,15 @@ type origEntry struct {
 }
 
 type v2 struct {
-	m    *Machine
-	job  Job
-	repo RepoV2
-	chk  CheckRunner
-	ws   Workspace
-	proj string
+	// inherited are the files an earlier job left on the reused branch, path -> added (false =
+	// modified). They are in the pull request although this job may not write them.
+	inherited map[string]bool
+	m         *Machine
+	job       Job
+	repo      RepoV2
+	chk       CheckRunner
+	ws        Workspace
+	proj      string
 
 	man       *Manifest
 	web       bool
@@ -2815,6 +2818,13 @@ func (v *v2) publish(ctx context.Context, ap *Approval) (*Outcome, error) {
 	return &Outcome{PRURL: url, SpecPath: spec, Repairs: v.runs - 1}, nil
 }
 
+func (v *v2) inherit(p string, added bool) {
+	if v.inherited == nil {
+		v.inherited = map[string]bool{}
+	}
+	v.inherited[p] = added
+}
+
 // adoptBranchFiles: a job that continues an earlier job's open pull request (CASE_AUTO_PR.md
 // §3.1) starts on that branch, so the files it added (the earlier spec, page objects...) are on
 // disk. They count as created by this job, not as files that existed at prepare: the spec role may
@@ -2835,6 +2845,16 @@ func (v *v2) adoptBranchFiles(ctx context.Context) error {
 	for _, f := range files {
 		v.orig[f] = origEntry{}
 		v.created[f] = true
+		v.inherit(f, true)
+	}
+	if bm, ok := v.m.Repo.(BranchModifier); ok {
+		mod, err := bm.BranchModifiedFiles(ctx, v.ws)
+		if err != nil {
+			v.ev(ctx, "warn", StepPrepare, "could not list the changed files of the reused branch: "+Clip(v.m.Redact.Redact(err.Error()), 300))
+		}
+		for _, f := range mod {
+			v.inherit(f, false)
+		}
 	}
 	if len(files) > 0 {
 		v.ev(ctx, "info", StepPrepare, fmt.Sprintf("the reused branch already adds %d file(s); this job may rewrite them", len(files)))

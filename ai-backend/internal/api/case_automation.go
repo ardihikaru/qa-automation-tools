@@ -1191,6 +1191,17 @@ func prHostErr(err error) error {
 // default branch, relative to the automation project (sub_dir) like every machine path.
 func (p *poolRepo) BranchAddedFiles(ctx context.Context, ws caseauto.Workspace) ([]string, error) {
 	files, err := p.r.repoPool.BranchAddedFiles(ctx, ws.Dir, ws.Base)
+	return p.inProject(files, err)
+}
+
+// BranchModifiedFiles implements caseauto.BranchModifier.
+func (p *poolRepo) BranchModifiedFiles(ctx context.Context, ws caseauto.Workspace) ([]string, error) {
+	files, err := p.r.repoPool.BranchModifiedFiles(ctx, ws.Dir, ws.Base)
+	return p.inProject(files, err)
+}
+
+// inProject keeps the files of the automation project (sub_dir), relative to it.
+func (p *poolRepo) inProject(files []string, err error) ([]string, error) {
 	if err != nil || p.repo.SubDir == "" {
 		return files, err
 	}

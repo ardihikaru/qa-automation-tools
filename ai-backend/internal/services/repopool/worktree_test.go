@@ -633,6 +633,9 @@ func TestContinueWorktree(t *testing.T) {
 	if files, err := p.BranchAddedFiles(ctx, wt, "main"); err != nil || len(files) != 1 || files[0] != spec {
 		t.Fatalf("added files %v %v", files, err)
 	}
+	if files, err := p.BranchModifiedFiles(ctx, wt, "main"); err != nil || len(files) != 0 {
+		t.Fatalf("modified files %v %v", files, err)
+	}
 	// Worktree gone (cleaned up): re-created from origin/<branch>, and a new commit fast-forwards.
 	if err := p.RemoveWorktree(ctx, "auto", branch); err != nil {
 		t.Fatal(err)

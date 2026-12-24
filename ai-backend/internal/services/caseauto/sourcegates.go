@@ -103,6 +103,8 @@ func aliasFor(rel, spec string) string {
 var (
 	runnerImportRe  = regexp.MustCompile(`import\s+(type\s+)?\{([^}]*)\}\s*from\s*['"]@playwright/test['"]`)
 	destructiveRe   = regexp.MustCompile(`\bTag\s*\.\s*destructive\b`)
+	testCallRe      = regexp.MustCompile(`\btest\s*\(`)
+	describeRe      = regexp.MustCompile(`\btest\s*\.\s*describe\b`)
 	destructGuardRe = regexp.MustCompile(`\bskipUnlessDestructiveAllowed\s*\(`)
 )
 
@@ -155,7 +157,21 @@ func checkPolicyGates(rel, content string, checked []bool, existing map[string]b
 	if destructiveRe.MatchString(content) && !destructGuardRe.MatchString(content) {
 		return refuse(rel, "has a Tag.destructive test without skipUnlessDestructiveAllowed()", "AT-306")
 	}
+	// Only a whole new spec: a file with a line from before the job is judged on its added lines.
+	code := strings.Join(masked, "\n")
+	if strings.HasSuffix(rel, ".spec.ts") && allTrue(checked) && testCallRe.MatchString(code) && !describeRe.MatchString(code) {
+		return refuse(rel, "has no test.describe (group the test: test.describe('<service|app> · <area>', () => { … }))", "AT-303")
+	}
 	return nil
+}
+
+func allTrue(bs []bool) bool {
+	for _, b := range bs {
+		if !b {
+			return false
+		}
+	}
+	return true
 }
 
 // anyLine reports whether a checked line lies in content[from:to].

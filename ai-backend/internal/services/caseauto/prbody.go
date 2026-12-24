@@ -76,6 +76,23 @@ func (v *v2) slots(ap *Approval) map[string]string {
 		}
 		files = append(files, fmt.Sprintf("`%s` (%s, %s)", f.Path, state, what))
 	}
+	listed := map[string]bool{v.epicFile: true}
+	for _, f := range v.files {
+		listed[f.Path] = true
+	}
+	var earlier []string
+	for p, added := range v.inherited {
+		if listed[p] || deleted[p] {
+			continue
+		}
+		state := "diubah"
+		if added {
+			state = "baru"
+		}
+		earlier = append(earlier, "`"+p+"` ("+state+", dari job sebelumnya di pull request ini)")
+	}
+	sort.Strings(earlier)
+	files = append(files, earlier...)
 	for _, p := range v.deletedPaths() {
 		files = append(files, "`"+p+"` (dihapus)")
 	}

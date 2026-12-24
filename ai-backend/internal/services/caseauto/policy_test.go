@@ -154,7 +154,9 @@ func TestPolicyGates(t *testing.T) {
 		{spec, "const re = /a/.exec(b); expect(anything).toBe(company);", ""},
 		{spec, "import type { Page } from '@playwright/test';\nimport { type APIRequestContext } from '@playwright/test';", ""},
 		{spec, "import { helper } from './helper';", ""},
-		{spec, "test('TC-ABC-001 a', { tag: [Tag.destructive] }, async () => { skipUnlessDestructiveAllowed(); });", ""},
+		{spec, "test('TC-ABC-001 a', { tag: [Tag.destructive] }, async () => { skipUnlessDestructiveAllowed(); });", "test.describe"},
+		{spec, "test('TC-ABC-001 a', async () => {}); // test.describe", "test.describe"},
+		{spec, "test.describe('a · b', () => {\n  test('TC-ABC-001 a', { tag: [Tag.destructive] }, async () => { skipUnlessDestructiveAllowed(); });\n});", ""},
 		{"src/api/rest/a/a.client.ts", "import { b } from '../../core/b';", ""},
 	} {
 		err := checkPolicyGates(tc.rel, tc.src, all(tc.src), nil, ix)
@@ -170,6 +172,11 @@ func TestPolicyGates(t *testing.T) {
 	now := old + "const b = 2;\n"
 	if err := checkPolicyGates(spec, now, checkedLines(&old, now), nil, ix); err != nil {
 		t.Errorf("an untouched line was judged: %v", err)
+	}
+	old = "test('TC-ABC-001 a', async () => {});\n"
+	now = old + "test('TC-ABC-001 b', async () => {});\n"
+	if err := checkPolicyGates(spec, now, checkedLines(&old, now), nil, ix); err != nil {
+		t.Errorf("an existing spec without a describe was refused: %v", err)
 	}
 }
 

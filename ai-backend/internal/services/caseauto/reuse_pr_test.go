@@ -54,11 +54,40 @@ func TestReuseOpenPRFailureComments(t *testing.T) {
 // branchRepoV2 is fakeRepoV2 with BranchFiler: the reused branch already adds the earlier spec.
 type branchRepoV2 struct {
 	*fakeRepoV2
-	added []string
+	added, modified []string
 }
 
 func (b *branchRepoV2) BranchAddedFiles(context.Context, Workspace) ([]string, error) {
 	return b.added, nil
+}
+
+func (b *branchRepoV2) BranchModifiedFiles(context.Context, Workspace) ([]string, error) {
+	return b.modified, nil
+}
+
+// The pull request body also lists what the earlier job left on the branch, once.
+func TestPRBodyListsFilesOfTheEarlierJob(t *testing.T) {
+	r := newV2Rig(t, nil, nil)
+	r.m.Repo = &branchRepoV2{fakeRepoV2: r.repo, added: []string{v2SpecPath, "src/web/sutfe/a.page.ts"}, modified: []string{"src/web/sutfe/sutfe.app.ts", "docs/c.md"}}
+	job := v2Job()
+	job.ReusePRURL = reusedPR
+	v := &v2{m: r.m, job: job, orig: map[string]origEntry{}, created: map[string]bool{}, epicFile: "docs/c.md",
+		files: []JobFile{{Path: v2SpecPath, Role: RoleSpec}}}
+	if err := v.adoptBranchFiles(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := v.slots(nil)["files"]
+	for _, want := range []string{"`src/web/sutfe/a.page.ts` (baru, dari job sebelumnya", "`src/web/sutfe/sutfe.app.ts` (diubah, dari job sebelumnya"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is missing:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, v2SpecPath) != 1 || strings.Count(got, "docs/c.md") != 1 {
+		t.Errorf("a file is listed twice:\n%s", got)
+	}
+	if v.created["src/web/sutfe/sutfe.app.ts"] {
+		t.Error("a modified file became the job's own")
+	}
 }
 
 // v2: the earlier job's spec is on the reused branch; the spec role may rewrite it (without the

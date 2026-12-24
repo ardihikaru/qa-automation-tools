@@ -45,6 +45,12 @@ type BranchFiler interface {
 	BranchAddedFiles(ctx context.Context, ws Workspace) ([]string, error)
 }
 
+// BranchModifier is optional on RepoOps: the existing files (project-relative) the reused branch
+// changes over the default branch. They stay foreign to the job; the pull request body lists them.
+type BranchModifier interface {
+	BranchModifiedFiles(ctx context.Context, ws Workspace) ([]string, error)
+}
+
 // startCheckpoints sets up the checkpoint state of a new job run. A job that continues an earlier
 // job's open pull request (Job.ReusePRURL, CASE_AUTO_PR.md §3.1) starts with that pull request:
 // the first checkpoint pushes onto it instead of opening a draft, and publish edits it and marks
