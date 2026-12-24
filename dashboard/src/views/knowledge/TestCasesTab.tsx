@@ -138,6 +138,15 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
           <Search className="w-4 h-4 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search code or scenario" aria-label="Search test cases" className={`${inputCls} w-full pl-8`} />
         </label>
+        {/* Draft filter: a draft is a local case (origin=local) that is not published to the automation repo yet. */}
+        <select value={origin} onChange={(e) => setOrigin(e.target.value)} aria-label="Origin" className={selectCls}>
+          {/* No origin sent: drafts and published cases together. */}
+          <option value="">Draft: all</option>
+          {/* Only cases synced from the automation repo. */}
+          <option value="sync">Not draft</option>
+          {/* Only local drafts. */}
+          <option value="local">Draft</option>
+        </select>
         {enumSelect('Status', status, setStatus, enums.status)}
         {enumSelect('Level', level, setLevel, enums.level)}
         {enumSelect('Priority', priority, setPriority, enums.priority)}
@@ -156,11 +165,6 @@ export default function TestCasesTab({ pid, paging, enums, epics, refreshKey, se
           <option value="">Automated: any</option>
           <option value="1">Automated</option>
           <option value="0">Not automated</option>
-        </select>
-        <select value={origin} onChange={(e) => setOrigin(e.target.value)} aria-label="Origin" className={selectCls}>
-          <option value="">Synced + local</option>
-          <option value="sync">Synced</option>
-          <option value="local">Local drafts</option>
         </select>
         <select value={verified} onChange={(e) => setUrlFilter('verified', e.target.value)} aria-label="Verification" className={selectCls}>
           {VERIFIED_OPTS.map(([v, l]) => (
