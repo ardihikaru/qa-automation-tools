@@ -1373,6 +1373,23 @@ func sharedAlias(rel string) string {
 	return a
 }
 
+// readableRepos tells a role which folders its read requests may name, per repo.
+func (v *v2) readableRepos() string {
+	keys := make([]string, 0, len(v.man.Repos))
+	for k := range v.man.Repos {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var sb strings.Builder
+	sb.WriteString("READABLE FOLDERS (LIST and GREP must name one of these or a folder below it; \".\" is the whole repo):\n")
+	for _, k := range keys {
+		if dirs := rootDirs(v.man.ReadRoots, k); len(dirs) > 0 {
+			fmt.Fprintf(&sb, "- %s: %s\n", k, strings.Join(dirs, ", "))
+		}
+	}
+	return sb.String()
+}
+
 // writtenSpec is the path of the case spec on the job's branch: this job's own, or the one of the
 // earlier job whose pull request it continues ("" = none yet).
 func (v *v2) writtenSpec() string {
@@ -1566,7 +1583,7 @@ Reply with EITHER read requests OR your result, never both in one reply:
 Rules:
 - Write only src/web/<app>/**/*.ts of the case's app. An existing file may be modified only after this conversation was served it in full (it was given to you in full below, or NEED it); files over 20 KiB are read-only.
 - At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
-- In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, Node built-ins (except import { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'), @config/env or credential/DB helpers.
+- In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, imports of Node modules (except { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'; the globals Buffer and URL are fine), @config/env or credential/DB helpers.
 - Protected files (config, fixtures, docs, .claude, package files, ...) are never written: if you need one, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - To delete an existing page object file (e.g. a duplicate the reviewer asked you to remove), list it in the HANDOFF's "deleted" (at most 4): only .ts files under src/web/<app>/ that existed before this job and that no other file imports (fix the importers first). Never answer BLOCKED because a file must be deleted.
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
@@ -1588,7 +1605,7 @@ Reply with EITHER read requests ("NEED: <repo>:<path>", "NEED: <repo>:<path>#L<f
 Rules:
 - Every test(...) title starts with the case code, a space and a short description. No test.only/skip/fixme/fail/slow.
 - A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). An API spec (REST or GraphQL) calls the service only through the API clients of src/api/** (a host fixture, or a client constructed with the request fixture like the example specs) and their methods: never raw request.get/post. Import shared files by their alias (@api/..., @data/..., @web/..., @utils/...), never by a relative path. GraphQL: assert the status/message envelope or errors[0].extensions.code, never only HTTP 200.
-- No process.env, no waitForTimeout, no setTimeout, no force: true, no Node built-ins (except import { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'), no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
+- No process.env, no waitForTimeout, no setTimeout, no force: true, no imports of Node modules (except { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'; the globals Buffer and URL are fine), no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
 - A test that creates data must register its removal with cleanup.add(...).
 - You may create helpers under tests/web/<APP>/ (web) or the case spec's folder (API), and, unless an APPROVED API CONTRACT LAYER is given below, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
 - Exception (insert-only): src/fixtures/api.fixtures.ts may be extended to expose a contract client on its host fixture (AGENTS.md 5.11), e.g. an import line, a type field and the client in the role's return object. NEED it in full first and send the whole file: you may only ADD lines; every existing line must stay exactly as it is and in the same order.
@@ -1608,7 +1625,7 @@ Rules:
 - GraphQL: <module>.operations.ts with one defineOperation<TData, TVars>('Name', ...) constant per operation (from @api/core/graphql-client), selecting only the fields the case asserts; <module>.schemas.ts with strict zod schemas (no z.any(), no .passthrough() for asserted fields); an optional <module>.client.ts extending the module client pattern of the existing modules (see src/api/graphql/<endpoint>/<module>/). REST: <service>.client.ts methods returning APIResponse (no status assertions in the client) and <service>.schemas.ts for success and error bodies.
 - No business assertions in clients or kits. Factories give valid unique data (uniqueId). Kits follow docs/kits-catalog.md and key teardown on the literal ids they created.
 - Write only src/api/<rest|graphql>/<service or endpoint>/**/*.ts of the case's lane (CONTRACT FOLDER below) and src/data/**/*.ts. An existing file may be modified only after this conversation was served it in full; files over 20 KiB are read-only. You delete no files.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, Node built-ins (except import { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'), @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, imports of Node modules (except { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'; the globals Buffer and URL are fine), @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 - Protected files (src/fixtures/**, src/api/core/**, config, docs, .claude, package files, *.db.ts, ...) are never written: wiring a client into a host fixture is not needed when the spec can construct the client with the request fixture (as the example specs do). If a protected change is truly required, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
 `
@@ -1634,12 +1651,7 @@ func (v *v2) startContractSlice(ctx context.Context) error {
 	}
 	dir := "src/api/" + v.lane
 	fmt.Fprintf(&sb, "\nCONTRACT FOLDER: %s/ (mirror the backend module: %s/<service or endpoint>/<module>/)\nSPEC PATH (written later by the spec role): %s\n", dir, dir, caseSpecPathHint(v.guard))
-	keys := make([]string, 0, len(v.man.Repos))
-	for k := range v.man.Repos {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	fmt.Fprintf(&sb, "READABLE REPOS: %s\n", strings.Join(keys, ", "))
+	sb.WriteString(v.readableRepos())
 	if len(v.fixtures) > 0 {
 		sb.WriteString("FIXTURES A SPEC MAY DESTRUCTURE: " + strings.Join(SortedPaths(v.fixtures), ", ") + "\n")
 	}
@@ -1817,12 +1829,7 @@ func (v *v2) startSlice(ctx context.Context) error {
 			fmt.Fprintf(&sb, "ROUTE OF THE CASE (navigation map): %s (page objects: %s)\n", r.Path, strings.Join(r.PageObjects, ", "))
 		}
 	}
-	keys := make([]string, 0, len(v.man.Repos))
-	for k := range v.man.Repos {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	fmt.Fprintf(&sb, "READABLE REPOS: %s\n", strings.Join(keys, ", "))
+	sb.WriteString(v.readableRepos())
 	list := rc.sess.Answer([]ReadRequest{{Op: ReadList, Target: RepoPath{Repo: RepoAutomation, Path: "src/web/" + v.app}}})
 	rc.sess.StartTurn() // the backend's own listing does not count against the role's budget
 	if len(list.Items) == 1 && list.Items[0].Status != ReadStatusRefused {

@@ -481,3 +481,28 @@ func TestReadLineRange(t *testing.T) {
 		t.Fatal("a range was recorded as served in full")
 	}
 }
+
+// A refused path names the folders that are readable.
+func TestReadOutsideRootsNamesTheFolders(t *testing.T) {
+	s := NewReadSession(ReadConfig{
+		Checkouts: map[string]Checkout{"backend": {Dir: t.TempDir()}, "policy": {Dir: t.TempDir()}},
+		Roots:     []ManifestRoot{{Repo: "backend", Dir: "pkg/graph"}, {Repo: "backend", Dir: "internal/service"}},
+	})
+	for req, want := range map[string]string{
+		"LIST: backend:.":      "readable folders of backend: pkg/graph, internal/service",
+		"NEED: backend:go.mod": "readable folders of backend: pkg/graph, internal/service",
+		"LIST: policy:.":       "no folder of this repo is readable",
+	} {
+		op, target, _ := strings.Cut(req, ": ")
+		repo, p, _ := strings.Cut(target, ":")
+		o := ReadList
+		if op == "NEED" {
+			o = ReadNeed
+		}
+		s.StartTurn()
+		got := s.Answer([]ReadRequest{{Op: o, Target: RepoPath{Repo: repo, Path: p}}})
+		if b := got.Text; !strings.Contains(b, want) {
+			t.Errorf("%s: %s", req, b)
+		}
+	}
+}

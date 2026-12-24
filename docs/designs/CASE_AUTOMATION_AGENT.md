@@ -333,3 +333,7 @@ Only what a line can decide without guessing, only on added or changed lines, co
 ### 17.5 Where the case spec goes
 
 A web spec is `tests/web/<app>/<feature>/<CASE_CODE>.spec.ts`, in the feature folder that mirrors the page object. The file name stays the case code: one spec file per case is how the tool finds, runs and updates it, whatever the policy says about spec file names. With a policy a new web spec directly in the app folder is refused; without one it is still accepted. Once written the spec keeps its path (`WriteContext.SpecPath`), also in a job that continues an earlier pull request, because a moved spec would leave the old one behind. The spec reviewer is told that the path is not its concern: in the first live job it asked for another file name, which the reply rules refuse.
+
+### 17.6 What a role is told about its limits
+
+A refusal or a limit names the way out. The prompts list the readable folders of each repo, not only its key, and a read outside them answers with those folders: in a live job "not in a read root" was taken as "this repo is closed", and the contract was read from the frontend instead of the backend schema. The import rule speaks of imports of Node modules and says the globals `Buffer` and `URL` are fine: "no Node built-ins" made a role write its own base64 encoder.
