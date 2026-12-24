@@ -35,7 +35,7 @@ func policyRig(t *testing.T, index string, replies []string, results []RunResult
 
 func policyWebSpec(extra string) string {
 	return "import { test } from '@fixtures';\nimport { RegistrationPage } from '@web/sutfe/registration.page';\n" +
-		"test('" + code + " check-in writes the registration number', async ({ page }) => {\n  const reg = new RegistrationPage(page);\n  await reg.open();\n  await reg.checkIn();\n" + extra + "});\n"
+		"test.describe('sutfe · registration', () => {\ntest('" + code + " check-in writes the registration number', async ({ page }) => {\n  const reg = new RegistrationPage(page);\n  await reg.open();\n  await reg.checkIn();\n" + extra + "});\n});\n"
 }
 
 func policyReview(status string, fs ...Finding) string {

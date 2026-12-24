@@ -337,3 +337,8 @@ A web spec is `tests/web/<app>/<feature>/<CASE_CODE>.spec.ts`, in the feature fo
 ### 17.6 What a role is told about its limits
 
 A refusal or a limit names the way out. The prompts list the readable folders of each repo, not only its key, and a read outside them answers with those folders: in a live job "not in a read root" was taken as "this repo is closed", and the contract was read from the frontend instead of the backend schema. The import rule speaks of imports of Node modules and says the globals `Buffer` and `URL` are fine: "no Node built-ins" made a role write its own base64 encoder.
+
+### 17.7 Two gaps found by reading the live pull requests
+
+* A new spec without `test.describe` is refused (AT-303). The spec reviewer caught it in one job and missed it in the next; a gate does not vary. An existing spec is not judged.
+* The file list of the pull request body also names what an earlier job left on a reused branch (`BranchAddedFiles`, `BranchModifiedFiles`), marked as such. An audit-only slice listed only the spec, although the pull request also held its page object.

@@ -193,13 +193,23 @@ func (p *Pool) reuseWorktree(ctx context.Context, wt, branch string) bool {
 // --diff-filter=A from the merge base), repo-relative with forward slashes. A job continuing an
 // earlier job's pull request treats them as its own (CASE_AUTO_PR.md §3.1).
 func (p *Pool) BranchAddedFiles(ctx context.Context, wt, base string) ([]string, error) {
+	return p.branchFiles(ctx, wt, base, "A")
+}
+
+// BranchModifiedFiles is BranchAddedFiles for the existing files the branch changes. They are not
+// the job's own; the pull request body names them.
+func (p *Pool) BranchModifiedFiles(ctx context.Context, wt, base string) ([]string, error) {
+	return p.branchFiles(ctx, wt, base, "M")
+}
+
+func (p *Pool) branchFiles(ctx context.Context, wt, base, filter string) ([]string, error) {
 	if err := ValidateBranch(base); err != nil {
 		return nil, err
 	}
 	if err := p.checkWorktree(wt); err != nil {
 		return nil, err
 	}
-	out, err := run(ctx, wt, []string{wt}, 20*time.Second, "git", "diff", "--name-only", "--no-renames", "--diff-filter=A", "origin/"+base+"...HEAD")
+	out, err := run(ctx, wt, []string{wt}, 20*time.Second, "git", "diff", "--name-only", "--no-renames", "--diff-filter="+filter, "origin/"+base+"...HEAD")
 	if err != nil {
 		return nil, err
 	}
