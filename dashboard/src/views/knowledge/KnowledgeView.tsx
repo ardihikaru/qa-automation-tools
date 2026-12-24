@@ -18,6 +18,7 @@ import {
   isEntityType,
   listEpics,
 } from './api';
+import DropdownMenu from '../../components/DropdownMenu';
 import Drawer from './Drawer';
 import EntityPanel, { Target } from './EntityPanel';
 import DraftModal, { DraftKind } from './DraftModal';
@@ -83,6 +84,7 @@ export default function KnowledgeView() {
   const aiOn = useAiEnabled();
   // The drawer keeps showing the last entity while it slides out.
   const [shown, setShown] = useState<Target | null>(target);
+  const newStoryRef = useRef<HTMLSpanElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
@@ -309,18 +311,28 @@ export default function KnowledgeView() {
               {canWrite && (
                 <>
                   <EditByCode pid={pid} />
-                  <span className="inline-flex items-center">
-                    <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setDraft({ kind: 'story' })}>
-                      <Plus className="w-4 h-4" aria-hidden="true" /> New story draft
+                  <span ref={newStoryRef} className="inline-flex">
+                    <button
+                      type="button"
+                      className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8 rounded-r-none border-r-0"
+                      onClick={() => (aiOn ? setComposerOpen(true) : setDraft({ kind: 'story' }))}
+                      title={aiOn ? 'Write a story with AI' : `Write a story by hand. ${AI_OFF_HINT}`}
+                    >
+                      {aiOn ? <Sparkles className="w-4 h-4" aria-hidden="true" /> : <Plus className="w-4 h-4" aria-hidden="true" />} New story
                     </button>
-                    <DraftInfoTip variant="story" />
+                    <DropdownMenu
+                      label="New story options"
+                      anchorRef={newStoryRef}
+                      className="btn btn-secondary min-h-8 px-1.5 rounded-l-none border-l border-gray-300"
+                      options={[
+                        { key: 'ai', label: 'With AI', hint: 'Drafts the story and its test cases from your text', icon: <Sparkles className="w-4 h-4 text-primary-600" />, disabled: !aiOn, title: aiOn ? undefined : AI_OFF_HINT, onSelect: () => setComposerOpen(true) },
+                        { key: 'manual', label: 'By hand', hint: 'An empty story draft', icon: <Plus className="w-4 h-4 text-gray-600" />, onSelect: () => setDraft({ kind: 'story' }) },
+                      ]}
+                    />
                   </span>
-                  <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8 disabled:opacity-50 disabled:cursor-not-allowed" onClick={() => setComposerOpen(true)} disabled={!aiOn} title={aiOn ? undefined : AI_OFF_HINT}>
-                    <Sparkles className="w-4 h-4" aria-hidden="true" /> New story (AI)
-                  </button>
                   <span className="inline-flex items-center">
                     <button type="button" className="btn btn-secondary text-sm inline-flex items-center gap-1.5 min-h-8" onClick={() => setDraft({ kind: 'test_case' })}>
-                      <Plus className="w-4 h-4" aria-hidden="true" /> New test case draft
+                      <Plus className="w-4 h-4" aria-hidden="true" /> New test case
                     </button>
                     <DraftInfoTip variant="test_case" />
                   </span>

@@ -25,6 +25,7 @@ test.describe('Archive page', () => {
   test('the nav entry opens the archive with its prune button', async ({ page }) => {
     await page.goto(`${config.dashboardUrl}/products`);
     const list = page.waitForResponse((r) => r.url().includes('/api/conversations?') && r.status() === 200);
+    await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('link', { name: 'Archive' }).click();
     await list;
     await expect(page).toHaveURL(/\/archive/);

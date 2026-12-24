@@ -893,6 +893,26 @@ func CheckReply(files []GeneratedFile, wc WriteContext) error {
 			return err
 		}
 	}
+	if wc.Policy == nil {
+		return nil
+	}
+	// The policy gates come last and report the violations of every file together: a reply that
+	// breaks three rules costs one round, not three.
+	var broken []string
+	for _, f := range files {
+		var prev *string
+		var existing map[string]bool
+		if wc.Original != nil {
+			if old, ok := wc.Original(f.Path); ok {
+				s := string(old)
+				prev, existing = &s, importSet(s)
+			}
+		}
+		broken = append(broken, policyViolations(f.Path, f.Content, checkedLines(prev, f.Content), existing, wc.Policy)...)
+	}
+	if len(broken) > 0 {
+		return joinViolations(broken)
+	}
 	return nil
 }
 
@@ -986,13 +1006,7 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 		s := string(old)
 		prev = &s
 	}
-	if err := CheckSource(f.Path, c, prev, wc.Validate.AllowedHosts); err != nil {
-		return err
-	}
-	if wc.Policy != nil {
-		return checkPolicyGates(f.Path, c, checkedLines(prev, c), existing, wc.Policy)
-	}
-	return nil
+	return CheckSource(f.Path, c, prev, wc.Validate.AllowedHosts)
 }
 
 func isCrypto(spec string) bool { return spec == "node:crypto" || spec == "crypto" }
