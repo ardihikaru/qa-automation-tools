@@ -1358,6 +1358,17 @@ ALTER TABLE ai_messages ADD COLUMN call_id CHAR(36) NULL;`,
   PRIMARY KEY (product_id, case_code),
   CONSTRAINT fk_kb_case_automation_reviews_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
+	// KNOWLEDGE_AUTHORING.md: the story each composer submit made, so a retry returns it.
+	`CREATE TABLE IF NOT EXISTS kb_compose_submits (
+  product_id INT NOT NULL,
+  submit_key VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  story_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  body_hash CHAR(64) NOT NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (product_id, submit_key),
+  CONSTRAINT fk_kb_compose_submits_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`,
 }
 
 const skipIfPrefix = "-- skip-if:"

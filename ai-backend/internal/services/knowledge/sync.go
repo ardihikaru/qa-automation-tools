@@ -42,6 +42,9 @@ type Syncer struct {
 	// (KNOWLEDGE_AUTHORING.md: the Indonesian text follows at once). It must return at once.
 	OnTextSaved func(productID int)
 
+	// PRs reads a pull request's state when a draft it holds is edited (nil = wait for the next sync).
+	PRs PRChecker
+
 	syncTimeout time.Duration
 	aiTimeout   time.Duration
 

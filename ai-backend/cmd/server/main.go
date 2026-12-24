@@ -305,6 +305,7 @@ func main() {
 			var prs knowledge.PRChecker
 			if pool != nil {
 				prs = pool
+				syncer.PRs = pool // an edit of a draft held by a pull request asks for its state first
 			}
 			prev := syncer.OnSucceeded
 			syncer.OnSucceeded = func(pid int) {
@@ -316,7 +317,16 @@ func main() {
 					tr.Trigger(pid)
 				}()
 			}
+			// Closing a pull request moves no commit, so an unchanged sync settles publications too.
+			prevSame := syncer.OnUnchanged
+			syncer.OnUnchanged = func(pid int) {
+				if prevSame != nil {
+					prevSame(pid)
+				}
+				go syncer.ReconcilePublications(serverCtx, pid, prs)
+			}
 			syncer.FailOrphanedTranslationRuns(context.Background())
+			go tr.ConvertPending(serverCtx)
 			log.Printf("   Knowledge translation: enabled=%v model=%q", tr.Enabled(), tr.Model())
 		}
 		syncer.FailOrphanedSyncs(context.Background())

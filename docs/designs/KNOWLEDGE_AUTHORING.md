@@ -78,7 +78,7 @@ Two new pieces of data are kept only in the QA tool. The sync never writes them,
   - The flow must pass `CleanMermaid`.
   - An unparseable or refused reply is retried once, with the reason it was refused. If the flow alone is still invalid, the rest of the proposal is returned without it, with a note. A failed call or a second unusable reply answers 502, and a model that does not answer in time 504; each says which it was.
 
-**`POST knowledge/stories/compose/submit`** takes `{epic_code, text, feature_codes, description, flow_mermaid, links, new_cases}`. This is the reviewed and edited proposal, in English.
+**`POST knowledge/stories/compose/submit`** takes `{submit_key, epic_code, text, feature_codes, description, flow_mermaid, links, new_cases}`. This is the reviewed and edited proposal, in English. `submit_key` is one random id per opened composer, sent with every attempt: a retry after a lost answer returns the story of the first attempt (`kb_compose_submits`), and a 409 names that story if the content was changed in between.
 - One transaction creates:
   - a story draft `L-S<hex10>` with its details and links
   - one `planned` case draft `L-C<hex10>` per new case, pointing at that story. A case sent with its `ref` replaces that `NEW-n` in the flow with its draft code

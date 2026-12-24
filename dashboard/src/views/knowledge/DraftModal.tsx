@@ -259,7 +259,7 @@ export default function DraftModal({ pid, kind, existing, preset, enums, epics, 
         </div>
         {openPR !== null && (
           <p role="status" className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-            This draft is already in an open{' '}
+            This draft is in an open{' '}
             {openPR ? (
               <a href={openPR} target="_blank" rel="noreferrer" className="underline">
                 pull request
@@ -267,7 +267,7 @@ export default function DraftModal({ pid, kind, existing, preset, enums, epics, 
             ) : (
               'pull request'
             )}
-            . Changes here do not reach it and are replaced by the repo version once it is merged. Change it in the pull request, or edit it after the merge and sync.
+            . Change it there, or edit it here after the pull request is merged and synced, or closed. Until then it cannot be saved here.
           </p>
         )}
         {baseError && (

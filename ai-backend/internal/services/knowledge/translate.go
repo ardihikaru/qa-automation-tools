@@ -59,7 +59,9 @@ type Translator struct {
 	mu      sync.Mutex
 	running map[int]bool
 	dirty   map[int]bool
-	wg      sync.WaitGroup
+	// englishFailed: when a draft's conversion to English last failed (nonEnglishDraft.key).
+	englishFailed map[string]time.Time
+	wg            sync.WaitGroup
 }
 
 // NewTranslator returns nil without a Syncer. ctx bounds every background run.
@@ -84,7 +86,7 @@ func NewTranslator(ctx context.Context, s *Syncer, ai Chatter, cfg TranslatorCon
 	}
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	return &Translator{s: s, ai: ai, cfg: cfg, ctx: ctx, sem: make(chan struct{}, cfg.Concurrency), now: time.Now,
-		running: map[int]bool{}, dirty: map[int]bool{}}
+		running: map[int]bool{}, dirty: map[int]bool{}, englishFailed: map[string]time.Time{}}
 }
 
 // Enabled reports whether translation runs: a model is set and the AI service is configured.
@@ -154,6 +156,43 @@ func (t *Translator) start(ctx context.Context, pid int, trigger string, force, 
 		delete(t.running, pid)
 		delete(t.dirty, pid)
 		t.mu.Unlock()
+	}
+	if force {
+		t.mu.Lock()
+		clear(t.englishFailed)
+		t.mu.Unlock()
+	}
+	// Indonesian drafts become English first, then the run starts over with the English text.
+	due, err := t.dueForEnglish(ctx, pid)
+	if err != nil {
+		release()
+		return 0, err
+	}
+	if len(due) > 0 && manual {
+		t.mu.Lock()
+		t.dirty[pid] = true // the caller gets its run now; the conversion follows it
+		t.mu.Unlock()
+	} else if len(due) > 0 {
+		t.wg.Add(1)
+		go func() {
+			defer t.wg.Done()
+			ok := false
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("knowledge: converting drafts of product %d panicked: %v", pid, r)
+				}
+				release()
+				if !ok || t.ctx.Err() != nil {
+					return
+				}
+				if _, err := t.start(t.ctx, pid, trigger, force, false); err != nil {
+					log.Printf("knowledge: translation run for product %d: %v", pid, err)
+				}
+			}()
+			t.toEnglish(pid, due)
+			ok = true
+		}()
+		return 0, nil
 	}
 	pl, err := t.plan(ctx, pid, force)
 	if err != nil {

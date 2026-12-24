@@ -98,6 +98,9 @@ type ComposeResult struct {
 
 // ComposeSubmit is the body of POST knowledge/stories/compose/submit (English, as reviewed).
 type ComposeSubmit struct {
+	// SubmitKey is a random id the composer makes once and sends with every attempt, so a retry after
+	// a lost answer returns the story of the first one. "" = no protection (a client older than it).
+	SubmitKey    string        `json:"submit_key"`
 	EpicCode     string        `json:"epic_code"`
 	Text         string        `json:"text"`
 	FeatureCodes []string      `json:"feature_codes"`
@@ -557,6 +560,36 @@ func (s *Syncer) ComposeStory(ctx context.Context, pid int, r ComposeRequest) (*
 	return nil, &ComposeError{Err: last, BadReply: true}
 }
 
+// submitKeyRe is the shape of ComposeSubmit.SubmitKey (the dashboard sends a UUID).
+var submitKeyRe = regexp.MustCompile(`^[A-Za-z0-9-]{16,64}$`)
+
+// errSubmitted aborts a submit whose key was used before.
+var errSubmitted = errors.New("already submitted")
+
+// submittedStory answers a repeated submit with the story the first one made, wherever it is now.
+// The same key with other content is a conflict: the person changed the form after an answer they
+// never saw, and must know the first version is saved.
+func (s *Syncer) submittedStory(ctx context.Context, pid int, key, bodyHash string) (Item, error) {
+	var code, hash string
+	if err := s.DB.QueryRow(ctx, `SELECT story_code, body_hash FROM kb_compose_submits WHERE product_id = ? AND submit_key = ?`, pid, key).Scan(&code, &hash); err != nil {
+		return nil, err
+	}
+	if to := s.MovedTo(ctx, pid, TypeStory, code); to != "" {
+		code = to
+	}
+	it, err := s.Entity(ctx, pid, TypeStory, code)
+	if errors.Is(err, ErrNotFound) {
+		return nil, &ConflictError{Msg: "this story was already saved as " + code + " and has been deleted since; close the composer and start again to create it anew"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if hash != bodyHash {
+		return nil, &ConflictError{Msg: "this story was already saved as " + code + " by your earlier attempt, without the changes you made after it; open " + code + " to add them"}
+	}
+	return it, nil
+}
+
 func localCode(prefix string) string {
 	b := make([]byte, 5)
 	_, _ = rand.Read(b)
@@ -564,7 +597,8 @@ func localCode(prefix string) string {
 }
 
 // SubmitComposedStory creates, in one transaction, the story draft with its description, flow and
-// links, and one planned draft case per new case pointing at it. It returns the story.
+// links, and one planned draft case per new case pointing at it. It returns the story. The submit
+// key is claimed in the same transaction: a second submit with that key creates nothing.
 func (s *Syncer) SubmitComposedStory(ctx context.Context, pid int, userID string, b ComposeSubmit) (Item, error) {
 	if err := s.productExists(ctx, pid); err != nil {
 		return nil, err
@@ -572,6 +606,9 @@ func (s *Syncer) SubmitComposedStory(ctx context.Context, pid int, userID string
 	flow, err := CleanMermaid(b.FlowMermaid)
 	if err != nil {
 		return nil, err
+	}
+	if b.SubmitKey != "" && !submitKeyRe.MatchString(b.SubmitKey) {
+		return nil, badInput("submit_key must be 16 to 64 letters, digits or dashes")
 	}
 	desc := strings.TrimSpace(b.Description)
 	if len(desc) > maxDescriptionByte {
@@ -589,9 +626,20 @@ func (s *Syncer) SubmitComposedStory(ctx context.Context, pid int, userID string
 			refs[c.Ref] = codes[i]
 		}
 	}
+	raw, _ := json.Marshal(b)
 	flow = replaceCodes(flow, refs)
 	story := StoryBody{Code: localCode("S"), EpicCode: b.EpicCode, Text: b.Text, FeatureCodes: b.FeatureCodes}
 	err = s.DB.WithTx(ctx, func(tx *sql.Tx) error {
+		if b.SubmitKey != "" {
+			// A concurrent submit with the same key waits here until the first one commits.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO kb_compose_submits (product_id, submit_key, story_code, body_hash, created_by) VALUES (?, ?, ?, ?, ?)`,
+				pid, b.SubmitKey, story.Code, textHash(string(raw)), nullIfEmpty(userID)); err != nil {
+				if isDup(err) {
+					return errSubmitted
+				}
+				return err
+			}
+		}
 		if err := s.validateStory(ctx, tx, pid, &story); err != nil {
 			return err
 		}
@@ -621,6 +669,9 @@ func (s *Syncer) SubmitComposedStory(ctx context.Context, pid int, userID string
 		}
 		return nil
 	})
+	if errors.Is(err, errSubmitted) {
+		return s.submittedStory(ctx, pid, b.SubmitKey, textHash(string(raw)))
+	}
 	if err != nil {
 		return nil, err
 	}
