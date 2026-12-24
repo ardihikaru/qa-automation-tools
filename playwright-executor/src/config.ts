@@ -20,6 +20,8 @@ export interface ExecutorConfig {
   allowedHosts: string[];
   /** case_run: absolute path of the navigation reporter, or '' (off, missing or not loadable). */
   navReporter?: string;
+  /** case_run: absolute path of the evidence video cursor overlay, or '' (off, missing or not loadable). */
+  videoCursor?: string;
   /** Instance name of each accepted token ('' = default instance). Tokens absent from the map are the default. */
   tokenInstances?: Record<string, string>;
   /**
@@ -52,6 +54,7 @@ export function parseExtraToken(entry: string): { instance: string; token: strin
 import { BRAIN_TOWN_REPORTER_PATH, BrainTownConfig, loadBrainTownConfig } from './brainTownReporter';
 import { resolveNavReporter } from './navReporter';
 import { ReportConfig } from './reports';
+import { resolveVideoCursor } from './videoCursor';
 
 type Env = Record<string, string | undefined>;
 
@@ -110,6 +113,7 @@ export function loadConfig(env: Env = process.env): ExecutorConfig {
     envDir: env.EXECUTOR_ENV_DIR || `${env.HOME ?? '/home/qa'}/.config/qa-automation`,
     allowedHosts,
     navReporter: resolveNavReporter(env),
+    videoCursor: resolveVideoCursor(env),
     tokenInstances,
     brainTownFor,
     report: {
