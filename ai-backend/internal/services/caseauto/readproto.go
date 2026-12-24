@@ -38,6 +38,7 @@ const (
 	ReadStatusRefused    = "refused"
 	readRefusedTooMany   = "[refused: more than 8 requests in one reply]"
 	readRefusedBudget    = "[refused: the read budget of 64 KiB is spent]"
+	readRefusedCheckout  = "[refused: the checkout is not available]"
 	readTruncated        = "[truncated]"
 	readClippedMarkerFmt = "\n[clipped at 12 KiB of %d; read on with NEED: %s#L%d-%d]"
 	readRangeHeaderFmt   = "[lines %d-%d of %d]\n"
@@ -481,7 +482,7 @@ func (s *ReadSession) resolve(rp RepoPath, allowDot bool) (string, string) {
 	}
 	base, err := filepath.EvalSymlinks(co.Dir)
 	if err != nil {
-		return "", "[refused: the checkout is not available]"
+		return "", readRefusedCheckout
 	}
 	if rp.Path == "." {
 		return base, ""

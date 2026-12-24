@@ -917,6 +917,10 @@ func (p *Pool) SyncBranches(ctx context.Context, repoURL, rel string, branches [
 		if name == "" {
 			name = filepath.Base(path)
 		}
+		// A job commits every step, so the worktree of a running job is clean most of the time.
+		if strings.HasPrefix(br, AutoBranchPrefix) && usedSince(ctx, abs, path, time.Now().Add(-AutoWorktreeKeep)) {
+			continue
+		}
 		dirty, derr := isDirty(path)
 		switch {
 		case derr != nil:

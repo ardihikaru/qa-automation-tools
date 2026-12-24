@@ -78,7 +78,7 @@ type Job struct {
 	// V2 is the v2 payload of a job being resumed (V2StateFromPayload); nil for a new job.
 	V2 *V2State
 	// ProductRepos are the names of the product's repos that are cloned and verified, and
-	// AutomationRepo the name of its automation repo (v2: Manifest.Check).
+	// AutomationRepo the name of its automation repo (Manifest.Check).
 	ProductRepos   []string
 	AutomationRepo string
 
@@ -332,6 +332,10 @@ type run struct {
 	result RunResult
 	opts   ValidateOptions
 	runs   int // executor runs so far (the "repair" param)
+
+	policy    *PolicyIndex // nil = the repo names no coding policy (policy_v1.go)
+	policyRec PolicyRecord
+	original  string // an update: the spec before the job ("" = a new spec)
 }
 
 // Run executes the whole machine for a new job: the v2 machine (machine_v2.go) for a job
@@ -558,6 +562,11 @@ func (m *Machine) initialConvo(ctx context.Context, r *run) error {
 			return m.fail(ctx, job, StepGenerate, "cannot update: %s is not in the repo", job.SpecPath)
 		}
 		current = Clip(string(b), MaxSpecBytes)
+		r.original = string(b)
+		// The spec keeps the imports it already has.
+		for imp := range importSet(r.original) {
+			r.opts.AllowedImports[imp] = true
+		}
 		r.opts.UpdatePath = job.SpecPath
 	}
 	for _, p := range pickExamples(specs, job.Case.Code, 2) {
@@ -607,6 +616,11 @@ func (m *Machine) initialConvo(ctx context.Context, r *run) error {
 	if guide != "" {
 		sb.WriteString("\nREPO GUIDE (AGENTS.md):\n" + guide + "\n")
 	}
+	policy, err := m.loadPolicy(ctx, r)
+	if err != nil {
+		return err
+	}
+	sb.WriteString(policy)
 	sb.WriteString(m.learnedBlock(ctx, r))
 	if len(r.opts.Fixtures) > 0 {
 		names := make([]string, 0, len(r.opts.Fixtures))
@@ -674,6 +688,9 @@ func (m *Machine) build(ctx context.Context, r *run, first string) error {
 		f, err := ParseReply(reply)
 		if err == nil {
 			err = Validate(f, r.opts)
+		}
+		if err == nil {
+			err = r.checkPolicy(f)
 		}
 		if err != nil {
 			m.ev(ctx, job, "warn", step, "the reply was refused: "+err.Error())
@@ -843,8 +860,8 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 			return nil, m.fail(ctx, job, StepPush, "push failed: %v", err)
 		}
 	}
-	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s",
-		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, reviewNote(ap)))
+	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s%s",
+		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, r.policyNote(), reviewNote(ap)))
 	url, ready, err := m.finalPR(ctx, job, r.ws, readyTitle(msg), body)
 	if err != nil {
 		return nil, m.fail(ctx, job, StepPR, "opening the pull request failed: %v", err)

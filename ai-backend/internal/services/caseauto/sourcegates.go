@@ -77,7 +77,72 @@ var policyGates = []gateRow{
 	{"AT-205", regexp.MustCompile(`\bconsole\s*\.\s*log\s*\(`), true, "", "uses console.log"},
 	{"AT-701", regexp.MustCompile(`['"]networkidle['"]`), false, "", "waits for networkidle (wait for the element or response the step needs)"},
 	{"AT-306", regexp.MustCompile("\\btag\\s*:\\s*(?:\\[[^\\]]*)?['\"`]@"), false, "tests/", "writes a raw string tag (use the Tag constants of @utils/tags)"},
+	{"AT-204", regexp.MustCompile(`^\s*(?:export\s+)?(?:declare\s+)?interface\s+\w*(?:Variables|Vars|Input|Payload|Request|Params)\b`), true, "src/api/", requestShapeWhy},
+	{"AT-204", regexp.MustCompile(`^\s*(?:export\s+)?(?:declare\s+)?interface\s+\w*(?:Variables|Vars|Input|Payload|Request|Params)\b`), true, "src/data/", requestShapeWhy},
+	{"AT-205", regexp.MustCompile(`^\s*import\s+type\s*\{`), true, "", "uses import type { … } (write the type inline: import { type X } from …)"},
+	{"AT-302", regexp.MustCompile(`\brequest\s*\.\s*(?:get|post|put|patch|delete|head|fetch)\s*\(|(?:^|[^\w.$])fetch\s*\(`), true, "tests/", "sends a raw HTTP request from a spec (call a method of the API client)"},
+	{"AT-305", regexp.MustCompile(`\bdescribe\s*\.\s*serial\b`), true, "tests/", "uses describe.serial (tests are independent)"},
+	{"AT-305", regexp.MustCompile(`\bmode\s*:\s*['"\x60]serial['"\x60]`), false, "tests/", "runs its tests in serial mode (tests are independent)"},
+	{"AT-503", regexp.MustCompile(`\bdefineOperation\s*[<(]`), true, "tests/", "defines a GraphQL operation in a spec (it belongs in <module>.operations.ts)"},
+	{"AT-505", regexp.MustCompile(`\.\s*(?:passthrough|catchall)\s*\(|\blooseObject\s*\(`), true, "src/api/", "loosens a response schema (declare the fields the case asserts)"},
+	{"AT-702", regexp.MustCompile(`\bretries\s*:`), true, "tests/", "sets its own retries (fix the cause of a flaky test)"},
 	{"AT-306", regexp.MustCompile("\\b(?:test|describe)\\s*\\(\\s*['\"`][^'\"`]*\\s@(?:smoke|regression|destructive|quarantine)\\b"), false, "tests/", "puts a tag in the title (use { tag: [Tag.…] } with the constants of @utils/tags)"},
+}
+
+const requestShapeWhy = "declares a request shape as an interface (use a type alias: type X = { … })"
+
+var (
+	lintDisableRe = regexp.MustCompile(`(?://|/\*)\s*eslint-disable(-next-line|-line)?\b([^\n]*)`)
+	// policyLintRules are the lint rules that carry a policy rule: a role may never switch one off,
+	// because the static check would then pass on code that breaks the policy.
+	policyLintRules = regexp.MustCompile(`no-floating-promises|no-misused-promises|no-explicit-any|ban-ts-comment|no-unused-vars|no-restricted-imports|no-restricted-properties|no-console|no-conditional|no-wait-for|no-networkidle|no-force-option|no-focused-test|no-skipped-test|expect-expect|web-first`)
+)
+
+// checkLintDisable refuses switching the linter off for a whole file, without naming the rule and
+// a reason, or for a rule that carries the policy. raw is one line of source ("" = allowed).
+func checkLintDisable(raw string) string {
+	m := lintDisableRe.FindStringSubmatch(raw)
+	if m == nil {
+		return ""
+	}
+	rules, reason, _ := strings.Cut(strings.TrimSuffix(strings.TrimSpace(m[2]), "*/"), "--")
+	switch {
+	case m[1] == "":
+		return "switches the linter off for the file"
+	case strings.TrimSpace(rules) == "" || strings.TrimSpace(reason) == "":
+		return "switches the linter off without naming the rule and a reason (-- why)"
+	case policyLintRules.MatchString(rules):
+		return "switches off a lint rule of the coding policy (fix the code instead)"
+	}
+	return ""
+}
+
+var (
+	notNullRe = regexp.MustCompile(`\bexpect\s*\(\s*([\w$]+(?:\.[\w$]+)*)\s*(?:,[^;\n]*)?\)\s*\.\s*not\s*\.\s*toBeNull\s*\(`)
+	nonNullRe = regexp.MustCompile(`([\w$]+(?:\.[\w$]+)*)!(?:[.;,)\]\[\s]|$)`)
+)
+
+// weakNonNull finds a non-null assertion (x!) whose nearest earlier assertion on x is only
+// not.toBeNull(), which undefined passes too. It returns the line indexes and expressions.
+func weakNonNull(masked []string) map[int]string {
+	out := map[int]string{}
+	weak := map[string]bool{} // expression -> its last assertion is not.toBeNull()
+	for i, l := range masked {
+		for _, m := range nonNullRe.FindAllStringSubmatch(l, -1) {
+			if weak[m[1]] {
+				out[i] = m[1]
+			}
+		}
+		for e := range weak {
+			if strings.Contains(l, "expect("+e+")") || strings.Contains(l, "expect("+e+",") {
+				delete(weak, e)
+			}
+		}
+		if m := notNullRe.FindStringSubmatch(l); m != nil {
+			weak[m[1]] = true
+		}
+	}
+	return out
 }
 
 // aliasDirs maps the source folders of the automation project to their import aliases.
@@ -108,41 +173,74 @@ var (
 	destructGuardRe = regexp.MustCompile(`\bskipUnlessDestructiveAllowed\s*\(`)
 )
 
-// checkPolicyGates applies the gates to the checked lines of one file. ix is the loaded policy.
+// maxGateRefusals caps how many violations one refusal names.
+const maxGateRefusals = 12
+
+// checkPolicyGates applies the gates to the checked lines of one file and names every violation at
+// once, so that a role can fix them in one round. ix is the loaded policy.
 func checkPolicyGates(rel, content string, checked []bool, existing map[string]bool, ix *PolicyIndex) error {
-	refuse := func(at, why, id string) error {
+	if v := policyViolations(rel, content, checked, existing, ix); len(v) > 0 {
+		return joinViolations(v)
+	}
+	return nil
+}
+
+func joinViolations(v []string) error {
+	more := ""
+	if n := len(v) - maxGateRefusals; n > 0 {
+		v, more = v[:maxGateRefusals], fmt.Sprintf("; and %d more", n)
+	}
+	return fmt.Errorf("%s%s", strings.Join(v, "; "), more)
+}
+
+func policyViolations(rel, content string, checked []bool, existing map[string]bool, ix *PolicyIndex) []string {
+	var out []string
+	refuse := func(at, why, id string) {
 		if ix.Has(id) {
 			why += " [" + id + "]"
 		}
-		return fmt.Errorf("%s: %s", at, why)
+		out = append(out, at+": "+why)
 	}
 	raw := strings.Split(content, "\n")
 	masked := strings.Split(maskSource(content), "\n")
 	spec := strings.HasPrefix(rel, "tests/")
+	weak := weakNonNull(masked)
 	for i := range raw {
 		if !checked[i] {
 			continue
 		}
+		at := fmt.Sprintf("%s:%d", rel, i+1)
 		for _, g := range policyGates {
 			l := raw[i]
 			if g.masked {
 				l = masked[i]
 			}
 			if strings.HasPrefix(rel, g.under) && g.re.MatchString(l) {
-				return refuse(fmt.Sprintf("%s:%d", rel, i+1), g.why, g.id)
+				refuse(at, g.why, g.id)
 			}
 		}
-	}
-	if !spec {
-		return nil
+		if why := checkLintDisable(raw[i]); why != "" {
+			refuse(at, why, "")
+		}
+		if e := weak[i]; e != "" {
+			refuse(at, fmt.Sprintf("uses %s! after expect(%s).not.toBeNull(), which undefined passes too (assert toBeTruthy() or toBeDefined() as well)", e, e), "AT-201")
+		}
 	}
 	for _, s := range ImportSpecs(content) {
-		if existing[s] || !strings.HasPrefix(s, ".") {
+		up := strings.HasPrefix(s, "../") && strings.HasPrefix(rel, "src/web/")
+		if existing[s] || !(up || spec && strings.HasPrefix(s, ".")) {
 			continue
 		}
 		if a := aliasFor(rel, s); a != "" {
-			return refuse(rel, fmt.Sprintf("imports %q by a relative path (use %q)", Clip(s, 100), a), "AT-202")
+			id := "AT-202"
+			if up {
+				id = "AT-401"
+			}
+			refuse(rel, fmt.Sprintf("imports %q by a relative path (use %q)", Clip(s, 100), a), id)
 		}
+	}
+	if !spec {
+		return out
 	}
 	for _, m := range runnerImportRe.FindAllStringSubmatchIndex(content, -1) {
 		if m[2] >= 0 || !anyLine(content, m[0], m[1], checked) {
@@ -150,19 +248,55 @@ func checkPolicyGates(rel, content string, checked []bool, existing map[string]b
 		}
 		for _, n := range strings.Split(content[m[4]:m[5]], ",") {
 			if n = strings.TrimSpace(n); n == "test" || n == "expect" {
-				return refuse(rel, "imports "+n+" from @playwright/test (import { test, expect } from '@fixtures')", "AT-301")
+				refuse(rel, "imports "+n+" from @playwright/test (import { test, expect } from '@fixtures')", "AT-301")
 			}
 		}
 	}
 	if destructiveRe.MatchString(content) && !destructGuardRe.MatchString(content) {
-		return refuse(rel, "has a Tag.destructive test without skipUnlessDestructiveAllowed()", "AT-306")
+		refuse(rel, "has a Tag.destructive test without skipUnlessDestructiveAllowed()", "AT-306")
 	}
 	// Only a whole new spec: a file with a line from before the job is judged on its added lines.
 	code := strings.Join(masked, "\n")
 	if strings.HasSuffix(rel, ".spec.ts") && allTrue(checked) && testCallRe.MatchString(code) && !describeRe.MatchString(code) {
-		return refuse(rel, "has no test.describe (group the test: test.describe('<service|app> · <area>', () => { … }))", "AT-303")
+		refuse(rel, "has no test.describe (group the test: test.describe('<service|app> · <area>', () => { … }))", "AT-303")
 	}
-	return nil
+	return out
+}
+
+// checkInherited applies the gates to the files an earlier job added to the reused branch
+// (CASE_AUTO_PR.md §3.1) that role may write and that this job has not written: they end up in the
+// same pull request, and may be older than the policy.
+func (v *v2) checkInherited(role string, files []GeneratedFile, deleted []string) error {
+	if v.policy == nil || len(v.inherited) == 0 {
+		return nil
+	}
+	skip := map[string]bool{}
+	for _, f := range files {
+		skip[f.Path] = true
+	}
+	for _, f := range v.files {
+		skip[f.Path] = true
+	}
+	for _, p := range deleted {
+		skip[p] = true
+	}
+	var broken []string
+	// SortedPaths leaves out the files it only modified: they also hold lines no job wrote.
+	for _, p := range SortedPaths(v.inherited) {
+		if skip[p] || insertOnly(role, p, v.guard.Protected) || WriteGuard(role, p, 0, v.guard) != nil {
+			continue
+		}
+		b, err := v.m.Repo.ReadFile(v.ws, p)
+		if err != nil {
+			continue // removed since
+		}
+		c := string(b)
+		broken = append(broken, policyViolations(p, c, checkedLines(nil, c), nil, v.policy)...)
+	}
+	if len(broken) == 0 {
+		return nil
+	}
+	return fmt.Errorf("files an earlier job left on this branch break the coding policy; return them corrected too (NEED them first): %w", joinViolations(broken))
 }
 
 func allTrue(bs []bool) bool {
