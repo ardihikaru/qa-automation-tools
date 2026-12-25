@@ -1379,6 +1379,10 @@ export interface JobGaosFixState {
   resolved_at?: string;
   answer?: string;
   error?: string;
+  /** The job an answer of "Fixed — ready to retry" started (or the one already running for the case). */
+  retry_job_id?: string;
+  /** Why that answer could not start a job; final. */
+  retry_error?: string;
 }
 
 export interface JobGaosFixResult {

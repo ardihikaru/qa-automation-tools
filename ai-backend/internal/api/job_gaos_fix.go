@@ -35,6 +35,10 @@ type jobGAOSFixState struct {
 	ResolvedAt    string `json:"resolved_at,omitempty"`
 	Answer        string `json:"answer,omitempty"`
 	Error         string `json:"error,omitempty"`
+	// RetryJobID is the job an answer of "Fixed — ready to retry" started, or the job that was
+	// already running for the case then. RetryError is why no job could be started; it is final.
+	RetryJobID string `json:"retry_job_id,omitempty"`
+	RetryError string `json:"retry_error,omitempty"`
 }
 
 type jobGAOSFixBody struct {
@@ -75,10 +79,12 @@ func saveGAOSFixState(ctx context.Context, d *db.DB, job *jobRecord, st jobGAOSF
 	return err
 }
 
+// appendJobEvent adds one event to a job. The column `at` has no default, so it is set here: an
+// insert without it is refused by a strict server and the event is lost without a word.
 func appendJobEvent(ctx context.Context, d *db.DB, jobID, level, step, msg string) {
 	_, _ = d.Exec(ctx,
-		`INSERT INTO job_events (job_id, seq, level, step, message)
-		 SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?
+		"INSERT INTO job_events (job_id, seq, `at`, level, step, message) "+`
+		 SELECT ?, COALESCE(MAX(seq), 0) + 1, UTC_TIMESTAMP(3), ?, ?, ?
 		 FROM job_events WHERE job_id COLLATE utf8mb4_general_ci = ? COLLATE utf8mb4_general_ci`,
 		jobID, level, step, msg, jobID,
 	)
@@ -112,36 +118,26 @@ func (r *Router) handleGetJobGAOSFix(w http.ResponseWriter, req *http.Request, j
 		writeOpError(w, "load job", err)
 		return
 	}
+	if job == nil {
+		writeJSONError(w, http.StatusNotFound, "job not found")
+		return
+	}
 	st := readGAOSFixState(job.Payload)
+	if st.Mode == gaossync.BlockerModeInbox && blockerAnswerPending(st) && r.gaos != nil && r.gaos.Configured() &&
+		st.GAOSProductID != "" && st.TargetID != "" {
+		// The webhook settles an answer as it arrives (job_gaos_fix_answer.go); this read is the
+		// fallback when the webhook did not get through.
+		if item, gerr := r.gaos.GetInboxItem(ctx, st.GAOSProductID, st.TargetID); gerr == nil && item != nil {
+			next, changed, _ := r.settleBlockerAnswer(ctx, d, job, st, blockerAnswer{
+				Status: item.Status, OptionLabel: item.OptionLabel, Text: item.Text, Source: item.Source})
+			if st = next; changed {
+				_ = saveGAOSFixState(ctx, d, job, st)
+			}
+		}
+	}
 	if st.Status == gaosFixRunning && r.gaos != nil && r.gaos.Configured() {
 		changed := false
 		switch st.Mode {
-		case gaossync.BlockerModeInbox:
-			if st.GAOSProductID != "" && st.TargetID != "" {
-				if item, gerr := r.gaos.GetInboxItem(ctx, st.GAOSProductID, st.TargetID); gerr == nil && item != nil {
-					switch item.Status {
-					case gaossync.InboxAnswered:
-						st.Status = gaosFixResolved
-						st.ResolvedAt = time.Now().UTC().Format(time.RFC3339)
-						st.Answer = strings.TrimSpace(item.OptionLabel)
-						if st.Answer == "" {
-							st.Answer = strings.TrimSpace(item.Text)
-						}
-						st.Error = ""
-						changed = true
-						msg := "GAOS fix resolved"
-						if st.Answer != "" {
-							msg += " (" + st.Answer + ")"
-						}
-						appendJobEvent(ctx, d, jobID, "info", "gaos_fix", msg)
-					case gaossync.InboxExpired:
-						st.Status = gaosFixFailed
-						st.Error = "GAOS Inbox item expired"
-						changed = true
-						appendJobEvent(ctx, d, jobID, "warn", "gaos_fix", "GAOS Inbox item expired; you can re-trigger")
-					}
-				}
-			}
 		case gaossync.BlockerModeDefect:
 			// If a newer job for the same (product_id, case_code) completed cleanly, treat as resolved.
 			pid := intFromPayload(job.Payload, "product_id")

@@ -6,6 +6,8 @@ package api
 //
 // Same guard as the other GAOS routes (serveGAOSInbound: bearer GAOS_INBOUND_TOKEN, fail-closed).
 // Idempotent: the first answer of an approval wins; a repeat or a late answer changes nothing.
+// The answer to a blocked job's question (externalId qa-blocked-<job>) comes through the same
+// door and is settled in job_gaos_fix_answer.go.
 
 import (
 	"encoding/json"
@@ -40,6 +42,10 @@ func (r *Router) gaosInboxAnswer(w http.ResponseWriter, req *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<16)) // unknown fields tolerated: GAOS may add some
 	if err := dec.Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if blockerExternalRe.MatchString(body.ExternalID) { // a blocked job's question, not an approval
+		r.gaosBlockerAnswer(w, req, body)
 		return
 	}
 	if !inboxExternalRe.MatchString(body.ExternalID) {

@@ -15,7 +15,7 @@ Specs: `docs/designs/GAOS_INTEGRATION.md`, `GAOS_INBOUND.md`, `CASE_RESULTS.md`,
 ## Behaviour
 - Push: cases (`POST /products/{pid}/qa/cases`), results (`.../qa/results`), durable outbox + sweeper; a failed push never affects `/health`.
 - Verify the link: `GET /api/products/{id}/gaos/status` → `linked | not_scoped | unauthorized | unreachable | not_integrated` (read-only `GET /products` on GAOS). The `/products` badge shows it.
-- Inbox: `POST /v1/products/{pid}/inbox` (idempotent on `externalId`), `GET .../inbox/{externalId}` (poll), webhook `POST /api/v1/gaos/inbox-answer` to us (bearer `GAOS_INBOUND_TOKEN`, idempotent, at-least-once). Treat unknown/expired as "still open"; the dashboard approval door always works if GAOS is down.
+- Inbox: `POST /v1/products/{pid}/inbox` (idempotent on `externalId`), `GET .../inbox/{externalId}` (poll), webhook `POST /api/v1/gaos/inbox-answer` to us (bearer `GAOS_INBOUND_TOKEN`, idempotent, at-least-once). Treat unknown/expired as "still open"; the dashboard approval door always works if GAOS is down. The webhook also carries answers to blocked-job questions (`qa-blocked-<job>`): `Fixed — ready to retry` starts one new job. Since GAOS v0.137.0 the body has `source` (`kind` `gaos`, `qa-tool` or `link`; `link` is a person GAOS did not verify).
 
 ## Gotchas
 - `cardsDeferred` from GAOS is a string, not a count.

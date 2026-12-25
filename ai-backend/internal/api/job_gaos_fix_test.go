@@ -29,7 +29,7 @@ func TestJobGAOSFixLifecycle(t *testing.T) {
 		t.Fatalf("insert job: %v", err)
 	}
 	if _, err := d.Exec(ctx,
-		`INSERT INTO job_events (job_id, seq, level, step, message) VALUES ('job-blk-1', 1, 'error', 'blocked', 'missing staging non-admin account')`); err != nil {
+		`INSERT INTO job_events (job_id, seq, at, level, step, message) VALUES ('job-blk-1', 1, UTC_TIMESTAMP(3), 'error', 'blocked', 'missing staging non-admin account')`); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
 
