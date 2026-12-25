@@ -89,7 +89,7 @@ Events: `RunRecord.events: {n, at, level, step, message}[]` (ring of 500). `GET 
 * `GET /api/jobs/{id}/events?since=<seq>` → `{events:[…], status, phase, approval?, pr_url?}`.
 * `GET /api/products/{id}/knowledge/test-cases/{code}/jobs` → last 10 jobs for the case.
 * `POST /api/jobs/{id}/approval` body `{decision: approve|reject|changes, text?}` → answers the open approval (dashboard door).
-* `POST /api/v1/gaos/inbox-answer` (bearer `GAOS_INBOUND_TOKEN`, fail-closed like GAOS_INBOUND.md) body `{externalId, productId, status, choice, optionLabel, text, answeredAt}` → answers it (GAOS door); idempotent.
+* `POST /api/v1/gaos/inbox-answer` (bearer `GAOS_INBOUND_TOKEN`, fail-closed like GAOS_INBOUND.md) body `{externalId, productId, status, choice, optionLabel, text, answeredAt}` → answers it (GAOS door); idempotent. The same route takes the answer to a blocked job's question (`externalId` `qa-blocked-<job id>`, asked by `POST /api/jobs/{id}/gaos-fix`): it resolves the job's GAOS fix, and the answer `Fixed — ready to retry` starts one new create-automation job for the case (`ai-backend/internal/api/job_gaos_fix_answer.go`).
 * New job types `case_run`, `case_create` in `executorRunTypes` / `enqueueJob`. Legacy `qa_run`/`docs_generate` are removed (Phase 0b).
 
 **case_run job**: payload → `executor.Submit(case_run)` → `Wait` (poll 2 s, copying new events into `job_events`) → `caseresults.Parse(report)` → `caseresults.Save(productID, rep, runRef=job id, source="case-run")` → `gaos.Trigger(productID)`. A spec that did not match the case code gives `failed` with the message "no test titled <code> in <spec>".

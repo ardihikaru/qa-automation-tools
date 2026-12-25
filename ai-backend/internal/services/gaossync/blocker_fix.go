@@ -74,6 +74,10 @@ type BlockerFixResult struct {
 	RejectedReason string `json:"rejected_reason,omitempty"`
 }
 
+// BlockerOptionRetry is the first option of a blocker's Inbox question. Answering with it starts a
+// new automation job for the case (api/job_gaos_fix_answer.go).
+const BlockerOptionRetry = "Fixed — ready to retry"
+
 type readOnlyLinkReq struct {
 	Kind     string `json:"kind"`
 	TargetID string `json:"targetId"`
@@ -217,7 +221,7 @@ func (s *Syncer) TriggerBlockerFix(ctx context.Context, productID int, in Blocke
 			Question:   question,
 			Context:    ctxText,
 			Options: []InboxOption{
-				{Label: "Fixed — ready to retry", Description: "The blocker is resolved; start a new automation job."},
+				{Label: BlockerOptionRetry, Description: "The blocker is resolved; start a new automation job."},
 				{Label: "Mark case blocked", Description: "Keep the case marked blocked in the test catalog."},
 				{Label: "Escalate to engineering", Description: "Needs a product or environment fix before automation."},
 			},

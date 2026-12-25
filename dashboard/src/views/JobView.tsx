@@ -610,6 +610,19 @@ export default function JobView() {
             <p className="rounded-md border border-green-200 bg-green-50 px-3 py-1.5 text-xs text-green-900" data-testid="gaos-fix-resolved">
               <strong>Resolved in GAOS</strong>
               {gaosFix.answer ? ` — ${gaosFix.answer}` : '.'}
+              {gaosFix.retry_job_id && (
+                <>
+                  {' '}A new job was started:{' '}
+                  <Link to={`/jobs/${encodeURIComponent(gaosFix.retry_job_id)}`} className="font-mono underline hover:no-underline" data-testid="gaos-fix-retry-job">
+                    {gaosFix.retry_job_id}
+                  </Link>
+                </>
+              )}
+            </p>
+          )}
+          {gaosFix.status === 'resolved' && gaosFix.retry_error && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950" data-testid="gaos-fix-retry-error">
+              <strong>No new job was started:</strong> {gaosFix.retry_error}. Start the automation again from the test case.
             </p>
           )}
           {gaosFix.status === 'failed' && gaosFix.error && (
