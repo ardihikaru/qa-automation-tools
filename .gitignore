@@ -72,3 +72,4 @@ repos/*
 # Maintainer private overlay (real infra names; see CONTRIBUTING.md)
 /.private/
 /CLAUDE.local.md
+__pycache__/

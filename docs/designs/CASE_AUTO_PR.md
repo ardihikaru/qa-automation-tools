@@ -86,6 +86,8 @@ Before publish marks a draft pull request ready, the job branch is brought on to
 
 ### 3.4 Resolving a rebase conflict with the LLM (amendment, 2026-12-24; design, not implemented)
 
+Until this is built, the `pr-conflict-resolver` Claude Code agent resolves such a pull request on request (`.claude/skills/pr-conflicts/`).
+
 Requested by the owner: when the rebase of §3.3 conflicts, the tool resolves the conflict itself instead of leaving a draft for a person ("bisa ngga langsung fix conflictnya"). Chosen option: the LLM merges the conflicted files, the spec is run again, and only a passing run is force-pushed and marked ready.
 
 **Starting state.** §3.3 (`repopool.(*Pool).RebaseOnBase`) and the `pushed_sha`-after-`finalPR` fix (PR #181) are merged. Today a conflict aborts the rebase, logs a `warn`, sets `pr_state=draft` and skips `ReadyPR`.
