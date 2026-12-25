@@ -84,9 +84,20 @@ Before publish marks a draft pull request ready, the job branch is brought on to
 * GitLab origins are skipped (no-op): the write-token push path does not force-push.
 * The spec is not re-run after the rebase: the run result in the body is from the pre-rebase commit.
 
-### 3.4 Resolving a rebase conflict with the LLM (amendment, 2026-12-24; design, not implemented)
+### 3.4 Resolving a rebase conflict with the LLM (amendment, 2026-12-24; implemented 2026-12-25)
 
-Until this is built, the `pr-conflict-resolver` Claude Code agent resolves such a pull request on request (`.claude/skills/pr-conflicts/`).
+A conflict the job gives up on, or one that appears after the pull request is ready, goes to the `pr-conflict-resolver` Claude Code agent (`.claude/skills/pr-conflicts/`) or a person.
+
+**As built.** Code: `repopool/resolve_rebase.go`, `caseauto/conflict.go`. Differences from the design text below, which win where they disagree:
+
+* `ResolveRebase` takes a second callback, `verify(ctx) error`. It runs after the rebase is complete and before the push; the spec re-run happens there. (A run inside `resolve` would have seen the unmerged tree.) `resolve` is not called when the squashed commit applies cleanly; `verify` still is.
+* **Crash safety.** The re-run takes minutes, so a restart can hit a worktree that holds an unverified merge. The commit to go back to is kept in `refs/worktree/qa-before-resolve` for as long as the call runs. `RecoverResolve`, called when a resumed job reopens its worktree (`poolRepo.Open`) and before a worktree is reused, puts the branch back, unless the result was pushed already.
+* **The test catalog row is not merged by the LLM.** A conflict in the job's epic file is resolved by rendering the row again into the base's version. When it is the only conflict there is no LLM call; the spec still runs.
+* v2 files are checked with the rules of the role that wrote them, not always the spec role's, and against the **base's** version: `src/fixtures/api.fixtures.ts` stays insert-only over what the base has now. A conflicted file no role may write, a version over 20 KiB, more than 6 files or a line that is only a code fence gives up before any LLM call.
+* The prompt carries the coding policy rules for the conflicted paths. A reply that returns the base's spec unchanged is refused: the job's test would be gone.
+* `finalPR` takes `body func() string` and a `*conflictJob` and returns a `*ConflictNote`; the machines take over the re-run's result (`report`, `run_verdict`, `spec_content`) before the body is built, so the body and the ready comment need no separate run value.
+* A resumed v1 job has lost its validation options and gives up. The conversation is `<job id>:rebase`.
+* Known limits: the merged files get no typecheck, lint or format check from the job (the pull request's CI does that), and a restart in the seconds between the force-push and `pr_url` marks the pull request ready without the conflict note.
 
 Requested by the owner: when the rebase of §3.3 conflicts, the tool resolves the conflict itself instead of leaving a draft for a person ("bisa ngga langsung fix conflictnya"). Chosen option: the LLM merges the conflicted files, the spec is run again, and only a passing run is force-pushed and marked ready.
 

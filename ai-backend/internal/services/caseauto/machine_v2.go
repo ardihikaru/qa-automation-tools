@@ -2513,15 +2513,8 @@ func (v *v2) run(ctx context.Context) (bool, string, string, error) {
 	if err != nil {
 		return false, "", "", v.fail(ctx, StepRun, "the executor run failed: %v", err)
 	}
-	var out RepeatOutcome
-	if res.Report != nil {
-		out = RepeatVerdictFromResult(res.Report, v.code(), v.repeat)
-	} else {
-		out = RepeatOutcome{Results: map[string]int{}, Message: "the executor returned no report"}
-	}
-	v.verdict = &RunVerdict{Pass: out.Pass, Message: out.Message, RepeatEach: v.repeat, Tests: out.Tests, Results: out.Results}
-	v.set(ctx, "run_verdict", v.verdict)
-	v.set(ctx, "report", map[string]int{"passed": out.Results["passed"], "failed": out.Results["failed"] + out.Results["timedOut"] + out.Results["interrupted"], "skipped": out.Results["skipped"]})
+	out := v.judge(res)
+	v.setVerdict(ctx, out)
 	if out.Pass {
 		v.ev(ctx, "info", StepRun, "the spec passed")
 		return true, out.Message, "", nil
@@ -2535,6 +2528,26 @@ func (v *v2) run(ctx context.Context) (bool, string, string, error) {
 		return false, "", "", v.fail(ctx, StepRun, "the run failed before any test was collected (%s); fix the automation repo's environment (env file on the executor host), then retry", why)
 	}
 	return false, out.Message, res.Tail, nil
+}
+
+// judge is the verdict of one executor run: every attempt of the case's tests must have passed.
+func (v *v2) judge(res RunResult) *RunVerdict {
+	out := RepeatOutcome{Results: map[string]int{}, Message: "the executor returned no report"}
+	if res.Report != nil {
+		out = RepeatVerdictFromResult(res.Report, v.code(), v.repeat)
+	}
+	return &RunVerdict{Pass: out.Pass, Message: out.Message, RepeatEach: v.repeat, Tests: out.Tests, Results: out.Results}
+}
+
+// report is the passed/failed/skipped count of the verdict.
+func (r *RunVerdict) report() map[string]int {
+	return map[string]int{"passed": r.Results["passed"], "failed": r.Results["failed"] + r.Results["timedOut"] + r.Results["interrupted"], "skipped": r.Results["skipped"]}
+}
+
+func (v *v2) setVerdict(ctx context.Context, r *RunVerdict) {
+	v.verdict = r
+	v.set(ctx, "run_verdict", r)
+	v.set(ctx, "report", r.report())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2827,7 +2840,7 @@ func (v *v2) publish(ctx context.Context, ap *Approval) (*Outcome, error) {
 			return nil, v.fail(ctx, StepPush, "push failed: %v", err)
 		}
 	}
-	url, ready, err := v.m.finalPR(ctx, job, v.ws, readyTitle(msg), v.prBody(ap))
+	url, ready, _, err := v.m.finalPR(ctx, job, v.ws, readyTitle(msg), func() string { return v.prBody(ap) }, v.conflictJob(msg))
 	if err != nil {
 		return nil, v.fail(ctx, StepPR, "opening the pull request failed: %v", err)
 	}

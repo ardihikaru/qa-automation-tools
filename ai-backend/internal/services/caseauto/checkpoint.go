@@ -145,42 +145,57 @@ func (m *Machine) checkpoint(ctx context.Context, job Job, label string, rels []
 // finalPR turns the checkpoint pull request into the final one (title, body, ready), or opens it
 // when no checkpoint opened one (a job resumed across the switch). ready reports whether the pull
 // request is no longer a draft (CASE_AUTO_PR.md §3.2): only then does publish add the ready signals.
-func (m *Machine) finalPR(ctx context.Context, job Job, ws Workspace, title, body string) (url string, ready bool, err error) {
+// note is set when a conflict with the base was resolved on the way (§3.4); the run result behind
+// body is then the one of the merged branch, so body is called after that.
+func (m *Machine) finalPR(ctx context.Context, job Job, ws Workspace, title string, body func() string, cj *conflictJob) (url string, ready bool, note *ConflictNote, err error) {
 	cp := m.cp
 	if cp == nil || cp.prURL == "" {
 		m.ev(ctx, job, "info", StepPR, "opening the pull request")
-		url, err = m.Repo.OpenPR(ctx, ws, title, body)
-		return url, err == nil, err
+		url, err = m.Repo.OpenPR(ctx, ws, title, body())
+		return url, err == nil, nil, err
 	}
 	d, ok := m.Repo.(PRDrafter)
 	if !ok || !cp.draft {
-		return cp.prURL, true, nil
+		return cp.prURL, true, nil, nil
 	}
 	// CASE_AUTO_PR.md §3.3: rebase onto the latest origin/<base> and force-push before ready; a
 	// branch that cannot be rebased stays a draft.
 	if rb, ok := m.Repo.(BaseRebaser); ok {
 		m.ev(ctx, job, "info", StepPR, "rebasing "+job.Branch+" onto origin/"+cp.ws.Base+" before marking the pull request ready")
 		rewrote, err := rb.RebaseOnBase(ctx, cp.ws)
+		if cr, ok := m.Repo.(ConflictResolver); ok && m.MaxConflictRounds > 0 && errors.Is(err, ErrRebaseConflict) {
+			if note, err = m.resolveConflict(ctx, job, cp.ws, cr, cj); err != nil {
+				if ctx.Err() != nil {
+					return "", false, nil, ctx.Err()
+				}
+				m.setPayload(ctx, job, "pr_state", PRStateDraft)
+				reason := Clip(m.Redact.Redact(err.Error()), 900)
+				if err := d.CommentPR(ctx, cp.ws, cp.prURL, m.Redact.Redact(conflictComment(job, cp.ws, reason))); err != nil {
+					m.prWarn(ctx, job, "the conflict could not be commented on the pull request", err)
+				}
+				return cp.prURL, false, nil, nil
+			}
+		}
 		if err != nil {
 			m.ev(ctx, job, "warn", StepPR, "the branch could not be rebased onto origin/"+cp.ws.Base+" ("+Clip(m.Redact.Redact(err.Error()), 300)+"); the pull request stays a draft")
 			m.setPayload(ctx, job, "pr_state", PRStateDraft)
-			return cp.prURL, false, nil
+			return cp.prURL, false, nil, nil
 		}
 		if rewrote {
 			m.ev(ctx, job, "info", StepPush, "rebased onto origin/"+cp.ws.Base+" and force-pushed "+job.Branch)
 		}
 	}
 	m.ev(ctx, job, "info", StepPR, "marking the pull request ready for review")
-	switch err := d.ReadyPR(ctx, cp.ws, cp.prURL, title, body); {
+	switch err := d.ReadyPR(ctx, cp.ws, cp.prURL, title, withNote(body(), note)); {
 	case err == nil:
-		return cp.prURL, true, nil
+		return cp.prURL, true, note, nil
 	case errors.Is(err, ErrEditAfterReady):
 		m.ev(ctx, job, "warn", StepPR, "the pull request is ready but its title and body could not be updated ("+Clip(m.Redact.Redact(err.Error()), 300)+"); its body may still read \"Work in progress\"")
-		return cp.prURL, true, nil
+		return cp.prURL, true, note, nil
 	default:
 		m.ev(ctx, job, "warn", StepPR, "the pull request could not be marked ready ("+Clip(m.Redact.Redact(err.Error()), 300)+"); it stays a draft")
 		m.setPayload(ctx, job, "pr_state", PRStateDraft)
-		return cp.prURL, false, nil
+		return cp.prURL, false, note, nil
 	}
 }
 

@@ -56,6 +56,10 @@ func (a *specAutoMerger) AutoMerge(ctx context.Context, in caseauto.AutoMergeIn)
 	if a.on == nil || !a.on() {
 		return refusedAM("disabled")
 	}
+	// CASE_AUTO_PR.md §3.4: nobody approved the merged files.
+	if in.ConflictResolved {
+		return refusedAM("conflict-resolved")
+	}
 	// Check 1a (GITLAB_MERGE_REQUESTS.md G6): GitLab CE cannot reserve qa-auto/* for the tool, so a
 	// merge request on another host is never auto-merged; before any GAOS call or git read.
 	if !repopool.IsGitHub(prURL) {
