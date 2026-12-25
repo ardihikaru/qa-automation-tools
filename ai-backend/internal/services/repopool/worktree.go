@@ -190,6 +190,10 @@ func (p *Pool) reuseWorktree(ctx context.Context, wt, branch string) bool {
 	if p.checkWorktree(wt) != nil {
 		return false
 	}
+	// An interrupted ResolveRebase leaves a detached HEAD and a marker of the earlier job.
+	if p.RecoverResolve(ctx, wt, branch) != nil {
+		return false
+	}
 	sd := []string{wt}
 	head, err := run(ctx, wt, sd, 10*time.Second, "git", "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil || strings.TrimSpace(head) != branch {
@@ -520,7 +524,8 @@ func syncWithOrigin(ctx context.Context, wt, branch string) error {
 // branch with a lease, so a pull request is marked ready only on top of the current base
 // (CASE_AUTO_PR.md §3.3). It first takes in what others pushed to the pull request's branch
 // (syncWithOrigin). It reports whether it rewrote and pushed the branch: false when origin/<base>
-// is already in HEAD. A rebase conflict is aborted and returned, leaving the branch as it was.
+// is already in HEAD. A rebase conflict is aborted and returned (ErrRebaseConflict), leaving the branch
+// as it was.
 // GitHub and local origins only: on GitLab it does nothing (false, nil). WRITE-CLASS: the caller
 // must have passed repoWriteAllowed(RepoOpPush).
 func (p *Pool) RebaseOnBase(ctx context.Context, wt, branch, base string) (bool, error) {
@@ -547,6 +552,10 @@ func (p *Pool) RebaseOnBase(ctx context.Context, wt, branch, base string) (bool,
 		return false, nil
 	}
 	sd := []string{wt}
+	// A crash can leave a rebase in progress: git would refuse to start another one.
+	if err := abortLeftoverRebase(ctx, wt); err != nil {
+		return false, err
+	}
 	// Take in commits others pushed to the pull request's branch, so the lease below holds.
 	if err := syncWithOrigin(ctx, wt, branch); err != nil {
 		return false, err
@@ -568,8 +577,12 @@ func (p *Pool) RebaseOnBase(ctx context.Context, wt, branch, base string) (bool,
 	if _, err := run(ctx, wt, sd, 60*time.Second, "git",
 		"-c", "core.hooksPath=/dev/null", "-c", "user.name=qa-automation", "-c", "user.email=qa-automation@mfardiansyah.id",
 		"rebase", target); err != nil {
+		paths, _ := conflictPaths(ctx, wt)
 		_, _ = run(ctx, wt, sd, 30*time.Second, "git", "rebase", "--abort")
-		return false, fmt.Errorf("the job's commits conflict with origin/%s: %w", base, err)
+		if len(paths) == 0 {
+			return false, fmt.Errorf("the rebase onto origin/%s failed: %w", base, err)
+		}
+		return false, fmt.Errorf("%w (origin/%s) in %s: %w", ErrRebaseConflict, base, strings.Join(paths, ", "), err)
 	}
 	// Force-push only this branch, and only if origin still holds the tip we rebased from.
 	args := []string{"push"}

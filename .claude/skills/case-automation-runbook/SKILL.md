@@ -36,7 +36,7 @@ Contract: [docs/designs/CASE_AUTOMATION.md](../../../docs/designs/CASE_AUTOMATIO
 | v2 job failed at `catalog` | the catalog renderer refused (round-trip gate) or `npm run catalog` / prettier failed on the epic file |
 | executor 400 on `case_check` or `repeat_each` | the executor unit predates `case_check` (reinstall it) |
 | orphaned job after restart | a job with an open approval resumes; others are failed by `FailOrphanedJobs` |
-| `could not be rebased onto origin/<base>` (the pull request stays a draft) | Give the pull request to the `pr-conflict-resolver` agent (skill `pr-conflicts`). A person still reviews and merges it. |
+| `conflict not resolved (…)` at step `rebase`, or `could not be rebased onto origin/<base>` (the pull request stays a draft). The job resolves a conflict itself first (CASE_AUTO_PR.md §3.4); `payload.rebase_conflict` has the files, rounds and reason | Give the pull request to the `pr-conflict-resolver` agent (skill `pr-conflicts`). A person still reviews and merges it. |
 
 ## Rules
 - All LLM calls: `ai.Service` / claude-ardi via ai-manager. Never from the executor.

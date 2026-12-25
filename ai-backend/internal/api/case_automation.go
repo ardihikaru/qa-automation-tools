@@ -948,9 +948,13 @@ func (p *poolRepo) Prepare(ctx context.Context, job caseauto.Job) (caseauto.Work
 	return caseauto.Workspace{Dir: wt, Branch: job.Branch, Base: job.DefaultBranch}, nil
 }
 
-func (p *poolRepo) Open(_ context.Context, job caseauto.Job) (caseauto.Workspace, error) {
+func (p *poolRepo) Open(ctx context.Context, job caseauto.Job) (caseauto.Workspace, error) {
 	wt, err := p.r.repoPool.OpenWorktree(p.repo.RootDir, job.Branch)
 	if err != nil {
+		return caseauto.Workspace{}, err
+	}
+	// CASE_AUTO_PR.md §3.4: a restart may have interrupted a conflict resolution.
+	if err := p.r.repoPool.RecoverResolve(ctx, wt, job.Branch); err != nil {
 		return caseauto.Workspace{}, err
 	}
 	return caseauto.Workspace{Dir: wt, Branch: job.Branch, Base: job.DefaultBranch}, nil
@@ -1115,7 +1119,56 @@ func (p *poolRepo) RebaseOnBase(ctx context.Context, ws caseauto.Workspace) (boo
 	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpPush); err != nil {
 		return false, err
 	}
-	return p.r.repoPool.RebaseOnBase(ctx, ws.Dir, ws.Branch, ws.Base)
+	rewrote, err := p.r.repoPool.RebaseOnBase(ctx, ws.Dir, ws.Branch, ws.Base)
+	return rewrote, conflictErr(err)
+}
+
+// conflictErr maps the pool's conflict errors to the machine's.
+func conflictErr(err error) error {
+	for _, m := range [][2]error{
+		{repopool.ErrRebaseConflict, caseauto.ErrRebaseConflict},
+		{repopool.ErrConflictUnresolvable, caseauto.ErrConflictUnresolvable},
+		{repopool.ErrConflictJobLost, caseauto.ErrConflictJobLost},
+	} {
+		if errors.Is(err, m[0]) {
+			return fmt.Errorf("%w: %w", m[1], err)
+		}
+	}
+	return err
+}
+
+// ResolveRebase implements caseauto.ConflictResolver (CASE_AUTO_PR.md §3.4). The machine's paths
+// are relative to the automation project; a conflict outside it is left to a person.
+func (p *poolRepo) ResolveRebase(ctx context.Context, ws caseauto.Workspace, message string, resolve caseauto.ResolveFunc, verify func(context.Context) error) (bool, error) {
+	if err := repoWriteAllowed(ctx, p.d, p.repo.ID, RepoOpPush); err != nil {
+		return false, err
+	}
+	rewrote, err := p.r.repoPool.ResolveRebase(ctx, ws.Dir, ws.Branch, ws.Base, message, projectResolve(p.repoPath(""), resolve), verify)
+	return rewrote, conflictErr(err)
+}
+
+// projectResolve calls resolve with paths relative to the automation project at prefix ("" = the
+// repo root) and answers with paths relative to the repo root.
+func projectResolve(prefix string, resolve caseauto.ResolveFunc) repopool.ResolveFunc {
+	return func(ctx context.Context, files []repopool.ConflictFile) (map[string][]byte, error) {
+		in := make([]caseauto.ConflictFile, 0, len(files))
+		for _, f := range files {
+			rel, ok := strings.CutPrefix(f.Path, prefix)
+			if !ok {
+				return nil, fmt.Errorf("%w: %s is outside the automation project", caseauto.ErrConflictUnresolvable, f.Path)
+			}
+			in = append(in, caseauto.ConflictFile{Path: rel, Base: f.Base, Upstream: f.Upstream, Job: f.Job})
+		}
+		merged, err := resolve(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string][]byte, len(merged))
+		for rel, data := range merged {
+			out[prefix+rel] = data
+		}
+		return out, nil
+	}
 }
 
 // HeadSHA implements caseauto.HeadReader (GAOS_RELEASE_B.md §3.3).

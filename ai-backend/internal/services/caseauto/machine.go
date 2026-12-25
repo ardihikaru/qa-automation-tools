@@ -136,6 +136,9 @@ type AutoMergeIn struct {
 	// commit must hold that file, those bytes, and nothing else.
 	SpecPath    string
 	SpecContent string
+	// ConflictResolved: a rebase conflict was resolved after the approval (CASE_AUTO_PR.md §3.4),
+	// so the commit is not what was approved. Never auto-merged.
+	ConflictResolved bool
 }
 
 // LLM is satisfied by *ai.Service: the only way this package talks to a model.
@@ -247,11 +250,14 @@ type Machine struct {
 	AutoPR bool
 	cp     *checkpointer // AutoPR: the checkpoint state of the current run (checkpoint.go)
 
-	MaxRepairs      int           // repair rounds after the first generation (3)
-	MaxChangeRounds int           // "needs changes" rounds the human may ask (2)
-	Poll            time.Duration // approval record poll (2 s)
-	GaosPoll        time.Duration // GAOS Inbox poll fallback (30 s)
-	ApprovalTTL     time.Duration // 72 h
+	MaxRepairs      int // repair rounds after the first generation (3)
+	MaxChangeRounds int // "needs changes" rounds the human may ask (2)
+	// MaxConflictRounds is how many replies may go into resolving a rebase conflict before the
+	// pull request is marked ready (conflict.go); 0 leaves every conflict to a person.
+	MaxConflictRounds int
+	Poll              time.Duration // approval record poll (2 s)
+	GaosPoll          time.Duration // GAOS Inbox poll fallback (30 s)
+	ApprovalTTL       time.Duration // 72 h
 	// v2 only (machine_v2.go): the catalog renderer, the case's routes, the per-product queue
 	// and its timing (30 s, 72 h), and the per-call byte cap (MaxCallBytes).
 	Catalog         CatalogRenderer
@@ -267,7 +273,7 @@ type Machine struct {
 // NewMachine returns a Machine with the production defaults.
 func NewMachine(repo RepoOps, llm LLM, exec Executor, ap Approvals, ev Events, st State, inbox Inbox, red *Redactor) *Machine {
 	return &Machine{Repo: repo, LLM: llm, Exec: exec, Approvals: ap, Events: ev, State: st, Inbox: inbox, Redact: red,
-		MaxRepairs: 3, MaxChangeRounds: 2, Poll: 2 * time.Second, GaosPoll: 30 * time.Second, ApprovalTTL: 72 * time.Hour,
+		MaxRepairs: 3, MaxChangeRounds: 2, MaxConflictRounds: defaultConflictRounds, Poll: 2 * time.Second, GaosPoll: 30 * time.Second, ApprovalTTL: 72 * time.Hour,
 		ProductWaitPoll: ProductWaitPoll, ProductWaitMax: ProductWaitMax, MaxCall: MaxCallBytes}
 }
 
@@ -860,9 +866,12 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 			return nil, m.fail(ctx, job, StepPush, "push failed: %v", err)
 		}
 	}
-	body := m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s%s",
-		job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, r.policyNote(), reviewNote(ap)))
-	url, ready, err := m.finalPR(ctx, job, r.ws, readyTitle(msg), body)
+	// Built when it is needed: a resolved conflict replaces r.result.
+	body := func() string {
+		return m.Redact.Redact(fmt.Sprintf("Automates **%s** (product %s).\n\n%s\n\nRun on staging: %s (passed %d, failed %d, skipped %d).\nApproved%s.\nJob: %s\n\n%s%s",
+			job.Case.Code, job.ProductName, Clip(job.Case.Scenario, 1500), r.result.Message, r.result.Passed, r.result.Failed, r.result.Skipped, byText(ap), job.JobURL, r.policyNote(), reviewNote(ap)))
+	}
+	url, ready, note, err := m.finalPR(ctx, job, r.ws, readyTitle(msg), body, r.conflictJob(m, msg))
 	if err != nil {
 		return nil, m.fail(ctx, job, StepPR, "opening the pull request failed: %v", err)
 	}
@@ -889,7 +898,7 @@ func (m *Machine) publish(ctx context.Context, r *run, ap *Approval) (*Outcome, 
 			src = ap.Source
 		}
 		outcome := m.AutoMerge.AutoMerge(ctx, AutoMergeIn{Job: job, Workspace: r.ws, PRURL: url, PushedSHA: pushed,
-			ApprovalSource: src, SpecPath: r.file.Path, SpecContent: r.file.Content})
+			ApprovalSource: src, SpecPath: r.file.Path, SpecContent: r.file.Content, ConflictResolved: note != nil})
 		m.setPayload(ctx, job, "auto_merge", outcome)
 		switch {
 		case outcome == AutoMergeEnabled:
