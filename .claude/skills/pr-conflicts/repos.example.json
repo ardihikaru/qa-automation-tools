@@ -1,0 +1,7 @@
+{
+  "kinds": {
+    "automation": { "policy": "example-org/automation-coding-policy", "repos": ["automation-tests"] },
+    "backend": { "policy": "example-org/backend-coding-policy", "repos": ["app-backend", "app-go-modules"] },
+    "frontend": { "policy": "example-org/frontend-coding-policy", "repos": ["app-frontend"] }
+  }
+}
