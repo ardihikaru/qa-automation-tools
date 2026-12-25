@@ -78,6 +78,8 @@ type readOnlyLinkReq struct {
 	Kind     string `json:"kind"`
 	TargetID string `json:"targetId"`
 	TTLHours int    `json:"ttlHours"`
+	// Answer asks for a link that can also answer the inbox item, once (GAOS v0.137.0).
+	Answer bool `json:"answer,omitempty"`
 }
 
 type readOnlyLinkResp struct {
@@ -89,6 +91,23 @@ type readOnlyLinkResp struct {
 // If the GAOS server does not support /readonly-links yet (404/405), it returns ("", nil)
 // so callers can fall back cleanly to WebURL().
 func (s *Syncer) MintReadOnlyLink(ctx context.Context, gaosPID, kind, targetID string, ttlHours int) (string, error) {
+	return s.mintLink(ctx, gaosPID, kind, targetID, ttlHours, false)
+}
+
+// MintAnswerLink asks GAOS for a link to an open inbox item that can also answer it, once, without
+// a login: whoever holds the link can decide the question, so hand it only to people who may. A
+// GAOS that does not know the request, or refuses it (the item is closed, or is not this client's),
+// gives the read-only link instead.
+func (s *Syncer) MintAnswerLink(ctx context.Context, gaosPID, targetID string, ttlHours int) (string, error) {
+	u, err := s.mintLink(ctx, gaosPID, "inbox", targetID, ttlHours, true)
+	var f *Failure
+	if errors.As(err, &f) && f.Status >= 400 && f.Status < 500 {
+		return s.mintLink(ctx, gaosPID, "inbox", targetID, ttlHours, false)
+	}
+	return u, err
+}
+
+func (s *Syncer) mintLink(ctx context.Context, gaosPID, kind, targetID string, ttlHours int, answer bool) (string, error) {
 	if s == nil || !s.configured || s.cl == nil {
 		return "", ErrNotConfigured
 	}
@@ -104,6 +123,7 @@ func (s *Syncer) MintReadOnlyLink(ctx context.Context, gaosPID, kind, targetID s
 		Kind:     kind,
 		TargetID: targetID,
 		TTLHours: ttlHours,
+		Answer:   answer,
 	}, &out); f != nil {
 		if f.Status == http.StatusNotFound || f.Status == http.StatusMethodNotAllowed {
 			return "", nil
@@ -206,7 +226,7 @@ func (s *Syncer) TriggerBlockerFix(ctx context.Context, productID int, in Blocke
 		if err != nil {
 			return nil, err
 		}
-		roURL, _ := s.MintReadOnlyLink(ctx, gaosPID, "inbox", extID, 168)
+		roURL, _ := s.MintAnswerLink(ctx, gaosPID, extID, 168)
 		if roURL == "" {
 			roURL = webURL
 		}

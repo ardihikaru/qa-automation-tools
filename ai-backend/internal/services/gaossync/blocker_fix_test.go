@@ -105,3 +105,59 @@ func TestClipInboxRunesCaps(t *testing.T) {
 		t.Fatalf("context rune count = %d, want %d (<= 4000)", n, gaosInboxContextMax)
 	}
 }
+
+// An inbox blocker gets a link that can also answer it; a GAOS that refuses or does not know the
+// request gives the read-only link, and an outage gives neither.
+func TestMintAnswerLinkAndItsFallback(t *testing.T) {
+	var bodies []readOnlyLinkReq
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b readOnlyLinkReq
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case b.TargetID == "down":
+			w.WriteHeader(http.StatusBadGateway)
+		case b.Answer && b.TargetID == "old-gaos":
+			w.WriteHeader(http.StatusBadRequest) // strict JSON: the field is unknown
+			_, _ = w.Write([]byte(`{"error":"bad-json"}`))
+		case b.Answer && b.TargetID == "closed":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"not-open"}`))
+		case b.Answer:
+			_, _ = w.Write([]byte(`{"url":"https://gaos.example.org/app/ro/v1.abc.sig#jawab=KEY","expiresAt":1800000000,"answer":true}`))
+		default:
+			_, _ = w.Write([]byte(`{"url":"https://gaos.example.org/app/ro/v1.abc.sig","expiresAt":1800000000}`))
+		}
+	}))
+	defer srv.Close()
+	s := &Syncer{configured: true, webURL: "https://gaos.example.org/app/",
+		cl: &client{base: srv.URL, token: "gaos_test_token_123456789012345678901234", hc: srv.Client(), timeout: 5 * time.Second,
+			sleep: func(context.Context, time.Duration) error { return nil }}}
+
+	u, err := s.MintAnswerLink(context.Background(), "p-6", "qa-blocked-job-1", 168)
+	if err != nil || u != "https://gaos.example.org/app/ro/v1.abc.sig#jawab=KEY" {
+		t.Fatalf("answer link = %q, %v", u, err)
+	}
+	if len(bodies) != 1 || !bodies[0].Answer || bodies[0].Kind != "inbox" || bodies[0].TTLHours != 168 {
+		t.Fatalf("the request was %+v; want one inbox request with answer", bodies)
+	}
+	for _, id := range []string{"old-gaos", "closed"} {
+		bodies = nil
+		u, err := s.MintAnswerLink(context.Background(), "p-6", id, 168)
+		if err != nil || u != "https://gaos.example.org/app/ro/v1.abc.sig" {
+			t.Errorf("%s: link = %q, %v; want the read-only link", id, u, err)
+		}
+		if len(bodies) != 2 || !bodies[0].Answer || bodies[1].Answer {
+			t.Errorf("%s: requests %+v; want one with answer, then one without", id, bodies)
+		}
+	}
+	if u, err := s.MintAnswerLink(context.Background(), "p-6", "down", 168); err == nil || u != "" {
+		t.Errorf("an outage gave %q, %v; want no link and the failure", u, err)
+	}
+	// The read-only request never carries the field, so an older GAOS keeps accepting it.
+	raw, _ := json.Marshal(readOnlyLinkReq{Kind: "defect", TargetID: "c-1", TTLHours: 24})
+	if strings.Contains(string(raw), "answer") {
+		t.Errorf("a read-only request carries the answer field: %s", raw)
+	}
+}
