@@ -357,7 +357,7 @@ func TestGoldenHashes(t *testing.T) {
 	want := map[string]string{
 		"csv":  "4d4da0ce7825e2da320a1a5b009117ccbe5f15b067fcdc86eaf599c4c1178641",
 		"xlsx": "3d80e5bd8fd272f5107059782b92cdebacb6bc802ab766485944c80ad8cc373d",
-		"pdf":  "cc9afb643fdad3a42d57fb56e11719c549624ef2f3178f16902a840013fbf5c4",
+		"pdf":  "cfc0e10f96ff9fbc981e436748c2648c61fdf6066fedfbec0dcb9daa8b59d530",
 	}
 	for k, v := range got {
 		if want[k] != v {

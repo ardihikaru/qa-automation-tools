@@ -64,6 +64,10 @@ func (r *Router) handleChecklistExport(w http.ResponseWriter, req *http.Request,
 		writeJSONError(w, http.StatusBadRequest, "progress needs format=pdf")
 		return
 	}
+	if q.Filter.HideTOC && q.Format != "pdf" {
+		writeJSONError(w, http.StatusBadRequest, "toc=0 needs format=pdf")
+		return
+	}
 	if r.exports == nil {
 		// 404 comes before 503: an unknown product is not "storage not configured".
 		if err := r.kb.ProductExists(req.Context(), pid); errors.Is(err, knowledge.ErrNotFound) {
@@ -92,7 +96,8 @@ func (r *Router) handleChecklistExport(w http.ResponseWriter, req *http.Request,
 // parseChecklistFilter reads scope (all, the default, or a comma list of prod, dev-done,
 // in-progress and not-started), since_from and since_to (YYYY-MM,
 // optional, only with scope=prod, from <= to), prod_since=unknown (only with scope=prod and no
-// range: PROD rows without a known date), check_column, dev_period and progress. It returns a 400 message, or "".
+// range: PROD rows without a known date), check_column, dev_period, progress and
+// toc (default 1; 0 drops the table of contents). It returns a 400 message, or "".
 func parseChecklistFilter(req *http.Request, f *knowledge.ChecklistFilter) string {
 	qv := req.URL.Query()
 	for _, k := range []string{"scope", "since_from", "since_to", "prod_since"} {
@@ -141,6 +146,13 @@ func parseChecklistFilter(req *http.Request, f *knowledge.ChecklistFilter) strin
 	}
 	if f.ShowProgress, ok = strictBool(req, "progress"); !ok {
 		return "progress must be 0, 1, true or false"
+	}
+	toc, ok := strictBool(req, "toc")
+	if !ok {
+		return "toc must be 0, 1, true or false"
+	}
+	if _, present := qv["toc"]; present && !toc {
+		f.HideTOC = true
 	}
 	return ""
 }

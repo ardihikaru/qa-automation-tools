@@ -553,3 +553,8 @@ Each phase is its own small PR (root `CLAUDE.md` git workflow); a later phase st
 **Dialog.** *All features* / *Selected statuses* with four checkboxes (at least one). "Which PROD features" shows only when PROD alone is ticked; the percentage option only for PDF.
 
 `TemplateVersion` stays 10: every earlier variant renders the same bytes.
+
+**Change 2026-12-28 (TemplateVersion 11): PDF layout, part progress, optional linked contents.**
+- Section headings, the product title, contents entries and the "tercatat" footnote wrap inside the margins; none is cut or runs off the page.
+- With `progress=1` each part starts with a *Progres Bagian X* block, the same as *Progres Keseluruhan* but counted over every catalogue feature of that part.
+- Every *Daftar Isi* entry is a link to its part or module. New param `toc=0|1` (`strictBool`, default 1; `0` needs `format=pdf`, else 400): `0` leaves the contents out (variant `/notoc`, file name `-NOTOC`). The dialog has a checkbox for it, ticked by default.

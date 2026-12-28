@@ -16,6 +16,7 @@ const (
 	pdfUsable   = 182.0
 	pdfBottom   = 16.0
 	pdfLineH    = 4.2
+	pdfHeadH    = 7.0 // one line of a section heading
 	pdfRowPad   = 1.6
 	pdfNameMax  = 60
 	pdfPageH    = 297.0
@@ -67,6 +68,7 @@ type pdfDoc struct {
 	withUpd bool
 	toc     map[string]int // pass 2: page numbers recorded in pass 1
 	pages   map[string]int // recorded in this pass
+	links   map[string]int // contents entry -> internal link, by the same keys as pages
 	header  string
 	date    string
 }
@@ -89,7 +91,7 @@ func renderPDF(snap *ChecklistSnapshot, withLastUpdate bool) ([]byte, error) {
 
 func buildPDF(snap *ChecklistSnapshot, withUpd bool, toc map[string]int) ([]byte, map[string]int, error) {
 	p := fpdf.New("P", "mm", "A4", "")
-	d := &pdfDoc{p: p, tr: p.UnicodeTranslatorFromDescriptor(""), snap: snap, withUpd: withUpd, toc: toc, pages: map[string]int{}}
+	d := &pdfDoc{p: p, tr: p.UnicodeTranslatorFromDescriptor(""), snap: snap, withUpd: withUpd, toc: toc, pages: map[string]int{}, links: map[string]int{}}
 	name := clipRunesN(snap.ProductName, pdfNameMax)
 	d.header = d.t(name + " — Checklist Katalog Modul")
 	if !snap.SyncedAt.IsZero() {
@@ -134,7 +136,9 @@ func buildPDF(snap *ChecklistSnapshot, withUpd bool, toc map[string]int) ([]byte
 	d.legend()
 	d.progress()
 	d.totals()
-	d.contents()
+	if !snap.Filter.HideTOC {
+		d.contents()
+	}
 	for _, part := range snap.Parts {
 		d.partSection(part)
 	}
@@ -149,7 +153,7 @@ func (d *pdfDoc) title() {
 	p := d.p
 	d.teal()
 	p.SetFont("Helvetica", "B", 20)
-	p.CellFormat(pdfUsable, 10, d.t(clipRunesN(d.snap.ProductName, pdfNameMax)), "", 1, "L", false, 0, "")
+	d.lines(clipRunesN(d.snap.ProductName, pdfNameMax), 10)
 	p.SetFont("Helvetica", "B", 14)
 	p.CellFormat(pdfUsable, 8, "Checklist Katalog Modul", "", 1, "L", false, 0, "")
 	p.SetFont("Helvetica", "", 9)
@@ -182,9 +186,22 @@ func (d *pdfDoc) heading(s string) {
 	p := d.p
 	d.teal()
 	p.SetFont("Helvetica", "B", 12)
-	p.CellFormat(pdfUsable, 7, d.t(s), "", 1, "L", false, 0, "")
+	d.lines(s, pdfHeadH)
 	p.SetTextColor(0, 0, 0)
 	p.SetFont("Helvetica", "", 9)
+}
+
+// lines prints s in the current font, wrapped to the page width, h mm per line.
+func (d *pdfDoc) lines(s string, h float64) {
+	for _, l := range d.split(s, pdfUsable-2) {
+		d.p.CellFormat(pdfUsable, h, l, "", 1, "L", false, 0, "")
+	}
+}
+
+// headingH is the height heading(s) takes; it leaves the heading font set.
+func (d *pdfDoc) headingH(s string) float64 {
+	d.p.SetFont("Helvetica", "B", 12)
+	return pdfHeadH * float64(len(d.split(s, pdfUsable-2)))
 }
 
 func (d *pdfDoc) legend() {
@@ -205,7 +222,7 @@ func (d *pdfDoc) legend() {
 		p.CellFormat(pdfUsable, pdfLineH, d.t("Kolom Cek dikosongkan untuk dicentang manual saat pengecekan."), "", 1, "L", false, 0, "")
 	}
 	if d.withUpd {
-		p.CellFormat(pdfUsable, pdfLineH, d.t(pdfApproxFN), "", 1, "L", false, 0, "")
+		d.lines(pdfApproxFN, pdfLineH)
 	}
 	p.Ln(3)
 	p.SetFont("Helvetica", "", 9)
@@ -265,9 +282,9 @@ func (d *pdfDoc) summaryTable(first string, withMods bool, rows []sumRow, total,
 	cols := d.snap.statusColumns()
 	var pctW []float64
 	if withPct {
-		pctW = []float64{14, 16}
+		pctW = []float64{14, 18}
 		if len(cols) > 0 { // the name and the counts make room for the percentages
-			widths = []float64{38, 11, 11}
+			widths = []float64{36, 11, 11}
 		}
 	}
 	if len(cols) == 0 {
@@ -377,19 +394,33 @@ func (d *pdfDoc) totals() {
 	d.summaryTable("Bagian", true, rows, true, true)
 }
 
-// progress prints the overall PROD / Non-PROD split of the whole catalogue: a two-colour bar, one
-// line per side and the Non-PROD breakdown.
+// progress prints the PROD / Non-PROD split of the whole catalogue.
 func (d *pdfDoc) progress() {
-	if !d.snap.Filter.ShowProgress {
-		return
+	if d.snap.Filter.ShowProgress {
+		d.progressBlock("Progres Keseluruhan", progressTotal(d.snap.Progress),
+			"Persentase dihitung dari seluruh katalog, bukan hanya fitur yang tercantum di dokumen ini.")
 	}
+}
+
+// partProgress prints the same split for one part.
+func (d *pdfDoc) partProgress(code string) {
+	for _, pr := range d.snap.Progress {
+		if pr.Code == code {
+			d.progressBlock("Progres Bagian "+code, pr.Counts,
+				"Persentase dihitung dari seluruh fitur bagian ini di katalog, bukan hanya yang tercantum di dokumen ini.")
+		}
+	}
+}
+
+// progressBlock prints a two-colour bar, one line per side and the Non-PROD breakdown; the note
+// is for a filtered export only.
+func (d *pdfDoc) progressBlock(title string, counts []int, note string) {
 	p := d.p
 	const barH = 5.0
-	counts := progressTotal(d.snap.Progress)
 	prod, non := prodSplit(counts)
 	total := prod + non
 	d.ensure(7 + barH + 4*(pdfLineH+1) + 6)
-	d.heading("Progres Keseluruhan")
+	d.heading(title)
 	y := p.GetY()
 	r, g, b := hexRGB("D1D5DB")
 	p.SetFillColor(r, g, b)
@@ -418,7 +449,7 @@ func (d *pdfDoc) progress() {
 		p.CellFormat(pdfUsable, pdfLineH, d.t("Rincian Non-PROD: "+strings.Join(parts, ", ")), "", 1, "L", false, 0, "")
 	}
 	if d.snap.Filter.statuses() != nil {
-		p.CellFormat(pdfUsable, pdfLineH, d.t("Persentase dihitung dari seluruh katalog, bukan hanya fitur yang tercantum di dokumen ini."), "", 1, "L", false, 0, "")
+		p.CellFormat(pdfUsable, pdfLineH, d.t(note), "", 1, "L", false, 0, "")
 	}
 	p.SetTextColor(0, 0, 0)
 	p.SetFont("Helvetica", "", 9)
@@ -430,7 +461,6 @@ func (d *pdfDoc) contents() {
 	d.ensure(40)
 	d.heading("Daftar Isi")
 	line := func(label string, key string, bold bool) {
-		d.ensure(pdfLineH + 0.6)
 		st := ""
 		if bold {
 			st = "B"
@@ -444,9 +474,23 @@ func (d *pdfDoc) contents() {
 		if !bold {
 			indent = 6
 		}
-		p.SetX(pdfMargin + indent)
-		p.CellFormat(pdfUsable-indent-16, pdfLineH+0.6, d.t(clipRunesN(label, 80)), "", 0, "L", false, 0, "")
-		p.CellFormat(16, pdfLineH+0.6, page, "", 1, "R", false, 0, "")
+		// Label and page number link to the section, whose position partSection and moduleTable set.
+		link := p.AddLink()
+		d.links[key] = link
+		w := pdfUsable - indent - 16
+		text := d.split(label, w-2)
+		d.ensure(float64(len(text)) * (pdfLineH + 0.6))
+		p.SetFont("Helvetica", st, 9)
+		p.SetTextColor(0, 0, 0)
+		for i, l := range text {
+			num := ""
+			if i == len(text)-1 {
+				num = page
+			}
+			p.SetX(pdfMargin + indent)
+			p.CellFormat(w, pdfLineH+0.6, l, "", 0, "L", false, link, "")
+			p.CellFormat(16, pdfLineH+0.6, num, "", 1, "R", false, link, "")
+		}
 	}
 	for _, part := range d.snap.Parts {
 		line(part.Code+" — "+part.Name, "p:"+part.Code, true)
@@ -457,11 +501,20 @@ func (d *pdfDoc) contents() {
 	p.SetFont("Helvetica", "", 9)
 }
 
+// anchor records the current position as the target of a contents entry.
+func (d *pdfDoc) anchor(key string) {
+	d.pages[key] = d.p.PageNo()
+	if l, ok := d.links[key]; ok {
+		d.p.SetLink(l, d.p.GetY(), d.p.PageNo())
+	}
+}
+
 func (d *pdfDoc) partSection(part ChecklistPart) {
 	p := d.p
 	p.AddPage()
-	d.pages["p:"+part.Code] = p.PageNo()
+	d.anchor("p:" + part.Code)
 	d.heading("Bagian " + part.Code + " — " + part.Name)
+	d.partProgress(part.Code)
 	var rows []sumRow
 	for _, m := range part.Modules {
 		rows = append(rows, sumRow{label: m.Code + " — " + m.Name, mods: -1, rows: m.Rows})
@@ -503,9 +556,10 @@ func (d *pdfDoc) moduleTable(m ChecklistModule) {
 		labels = append(labels, "Cek")
 	}
 	// Heading, the table header and at least one row stay together.
-	d.ensure(7 + 6 + pdfLineH*2 + pdfRowPad)
-	d.pages["m:"+m.Code] = p.PageNo()
-	d.heading(m.Code + " — " + m.Name)
+	title := m.Code + " — " + m.Name
+	d.ensure(d.headingH(title) + 6 + pdfLineH*2 + pdfRowPad)
+	d.anchor("m:" + m.Code)
+	d.heading(title)
 	if dev {
 		if r := devPeriodRollup(m.Rows); r != "" {
 			p.SetFont("Helvetica", "", 8)

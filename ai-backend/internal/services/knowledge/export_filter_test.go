@@ -401,3 +401,50 @@ func TestSplitText(t *testing.T) {
 		}
 	}
 }
+
+// Each part has its own progress block, counted over the whole part; without the option none has.
+func TestPartProgress(t *testing.T) {
+	f := ChecklistFilter{Scope: ScopeProd, ShowProgress: true}
+	pdf := string(render(t, FilterChecklist(filterFixture(), f), "pdf", false))
+	for _, s := range []string{"(Progres Bagian A)", `PROD: 6 fitur \(85,7%\)`, `Non-PROD: 1 fitur \(14,3%\)`, "seluruh fitur bagian ini"} {
+		if !strings.Contains(pdf, s) {
+			t.Errorf("PDF lacks %q", s)
+		}
+	}
+	if pdf = string(render(t, FilterChecklist(filterFixture(), ChecklistFilter{}), "pdf", false)); strings.Contains(pdf, "Progres Bagian") {
+		t.Error("part progress without the option")
+	}
+}
+
+// Every contents entry links to its section; toc=0 leaves the contents and the links out.
+func TestTOC(t *testing.T) {
+	pdf := string(render(t, FilterChecklist(filterFixture(), ChecklistFilter{}), "pdf", false))
+	// 2 parts and 2 modules, one link area each for the label and the page number.
+	if n := strings.Count(pdf, "/Subtype /Link"); n != 8 || !strings.Contains(pdf, "(Daftar Isi)") {
+		t.Errorf("links = %d, want 8", n)
+	}
+	f := ChecklistFilter{HideTOC: true}
+	pdf = string(render(t, FilterChecklist(filterFixture(), f), "pdf", false))
+	if strings.Contains(pdf, "Daftar Isi") || strings.Contains(pdf, "/Subtype /Link") || !strings.Contains(pdf, "Ringkasan Total") {
+		t.Error("toc=0 PDF")
+	}
+	if f.variant() != "/notoc" {
+		t.Error("variant")
+	}
+}
+
+// Long titles and the "tercatat" footnote wrap inside the margins.
+func TestPDFWrapsLongText(t *testing.T) {
+	long := strings.Repeat("Corporate web platform ", 8) + "ENDMARK"
+	s := &ChecklistSnapshot{ProductName: strings.Repeat("W", 60), Parts: []ChecklistPart{{Code: "D", Name: long, Modules: []ChecklistModule{{Code: "D01", Name: long, Rows: []ChecklistRow{{ID: "D01.01", Status: "PROD"}}}}}}}
+	pdf := string(render(t, s, "pdf", true))
+	for _, l := range []string{"Bagian D \x97 " + long, "D01 \x97 " + long, strings.Repeat("W", 60) + ")", pdfApproxFN} {
+		if strings.Contains(pdf, "("+l) {
+			t.Errorf("printed on one line: %.40q", l)
+		}
+	}
+	// Part and module heading plus their contents entries, none cut.
+	if n := strings.Count(pdf, "ENDMARK)"); n != 4 {
+		t.Errorf("complete long titles = %d, want 4", n)
+	}
+}

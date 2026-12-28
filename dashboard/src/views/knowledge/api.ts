@@ -1017,6 +1017,8 @@ export interface ChecklistOptions {
   devPeriod?: boolean;
   /** true adds the PROD / Non-PROD percentages of the whole catalogue (PDF only). */
   progress?: boolean;
+  /** false leaves the table of contents (Daftar Isi) out of the PDF; default true. */
+  toc?: boolean;
   lastUpdate: boolean;
   force: boolean;
 }
@@ -1037,6 +1039,7 @@ export async function downloadChecklist(pid: number, opts: ChecklistOptions, sig
   if (opts.checkColumn === false) qs.set('check_column', '0');
   if (opts.devPeriod) qs.set('dev_period', '1');
   if (opts.progress && opts.format === 'pdf') qs.set('progress', '1');
+  if (opts.toc === false && opts.format === 'pdf') qs.set('toc', '0');
   const res = await fetch(`/api/products/${pid}/knowledge/exports/modules-checklist?${qs}`, { credentials: 'include', signal });
   if (!res.ok) {
     let body: Record<string, unknown> = {};
