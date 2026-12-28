@@ -558,3 +558,5 @@ Each phase is its own small PR (root `CLAUDE.md` git workflow); a later phase st
 - Section headings, the product title, contents entries and the "tercatat" footnote wrap inside the margins; none is cut or runs off the page.
 - With `progress=1` each part starts with a *Progres Bagian X* block, the same as *Progres Keseluruhan* but counted over every catalogue feature of that part.
 - Every *Daftar Isi* entry is a link to its part or module. New param `toc=0|1` (`strictBool`, default 1; `0` needs `format=pdf`, else 400): `0` leaves the contents out (variant `/notoc`, file name `-NOTOC`). The dialog has a checkbox for it, ticked by default.
+
+**Fix 2026-12-28 (TemplateVersion 12): summary names and symbols in the PDF.** Part and module names in the summary tables wrap instead of being cut with "...". Common symbols the core fonts lack are spelled out (`pdfSymbols`: `→` as `->`, `≤` as `<=`, `≥` as `>=`, …); any other character outside cp1252 still prints as `?`. XLSX and CSV keep the original characters.

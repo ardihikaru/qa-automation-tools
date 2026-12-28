@@ -443,8 +443,32 @@ func TestPDFWrapsLongText(t *testing.T) {
 			t.Errorf("printed on one line: %.40q", l)
 		}
 	}
-	// Part and module heading plus their contents entries, none cut.
-	if n := strings.Count(pdf, "ENDMARK)"); n != 4 {
-		t.Errorf("complete long titles = %d, want 4", n)
+	// Part and module heading, contents entry and summary row, none cut.
+	if n := strings.Count(pdf, "ENDMARK)"); n != 6 {
+		t.Errorf("complete long titles = %d, want 6", n)
+	}
+}
+
+// Common symbols are spelled out instead of printed as '?'.
+func TestPDFSymbols(t *testing.T) {
+	if got := pdfSafe("IGD→RI ↔ ≤ 1,6 ≥70 ≠ non‑stop"); got != "IGD->RI <-> <= 1,6 >=70 != non-stop" {
+		t.Errorf("pdfSafe = %q", got)
+	}
+}
+
+// A long part or module name wraps in the summary tables, with every column shown.
+func TestSummaryNameWraps(t *testing.T) {
+	src := filterFixture()
+	src.Parts[0].Name = "Corporate and web platform with a very long name ENDPART"
+	src.Parts[0].Modules[0].Name = strings.Repeat("Long module name ", 5) + "ENDMOD"
+	pdf := string(render(t, FilterChecklist(src, ChecklistFilter{ShowProgress: true}), "pdf", false))
+	// Contents entry, section heading and summary row each end with the full name.
+	for _, s := range []string{"ENDPART)", "ENDMOD)"} {
+		if n := strings.Count(pdf, s); n != 3 {
+			t.Errorf("%s printed %d times, want 3", s, n)
+		}
+	}
+	if strings.Contains(pdf, "...)") {
+		t.Error("a summary name is cut")
 	}
 }

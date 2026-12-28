@@ -29,11 +29,20 @@ const (
 // cp1252Extra are the characters of 0x80-0x9F in cp1252 that fpdf's core-font translator supports.
 const cp1252Extra = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ"
 
-// pdfSafe replaces every character outside cp1252 (and control characters) with '?' or a space,
-// so the translator never meets a rune it cannot encode.
+// pdfSymbols spells common symbols outside cp1252 in characters the core fonts have.
+var pdfSymbols = strings.NewReplacer(
+	"→", "->", "←", "<-", "↔", "<->", "⇒", "=>", "⇔", "<=>",
+	"≤", "<=", "≥", ">=", "≠", "!=", "≈", "~", "−", "-",
+	"\u2010", "-", "\u2011", "-", // hyphen, non-breaking hyphen
+	"\u2009", " ", "\u202f", " ", "\u200b", "", // thin, narrow no-break and zero-width space
+)
+
+// pdfSafe spells the symbols of pdfSymbols out and replaces every other character outside cp1252
+// (and control characters) with '?' or a space, so the translator never meets a rune it cannot
+// encode.
 func pdfSafe(s string) string {
 	var b strings.Builder
-	for _, r := range s {
+	for _, r := range pdfSymbols.Replace(s) {
 		switch {
 		case r == '\t' || r == '\n' || r == '\r':
 			b.WriteByte(' ')
@@ -312,34 +321,42 @@ func (d *pdfDoc) summaryTable(first string, withMods bool, rows []sumRow, total,
 	var all []ChecklistRow
 	mods := 0
 	line := func(r sumRow, bold bool) {
-		if d.ensure(pdfLineH + 1) {
-			head()
-		}
 		st := ""
 		if bold {
 			st = "B"
 		}
 		p.SetFont("Helvetica", st, 8)
-		i := 0
-		p.CellFormat(widths[i], pdfLineH+1, d.fit(r.label, widths[i]-2), "1", 0, "L", false, 0, "")
-		i++
+		name := d.split(r.label, widths[0]-2) // a long name wraps, it is never cut
+		h := float64(len(name))*pdfLineH + 1
+		if d.ensure(h) {
+			head()
+			p.SetFont("Helvetica", st, 8)
+		}
+		x, y := p.GetXY()
+		p.Rect(x, y, widths[0], h, "D")
+		for k, l := range name {
+			p.SetXY(x, y+0.5+float64(k)*pdfLineH)
+			p.CellFormat(widths[0], pdfLineH, l, "", 0, "L", false, 0, "")
+		}
+		p.SetXY(x+widths[0], y)
+		i := 1
 		if withMods {
-			p.CellFormat(widths[i], pdfLineH+1, strconv.Itoa(r.mods), "1", 0, "C", false, 0, "")
+			p.CellFormat(widths[i], h, strconv.Itoa(r.mods), "1", 0, "C", false, 0, "")
 			i++
 		}
-		p.CellFormat(widths[i], pdfLineH+1, strconv.Itoa(len(r.rows)), "1", 0, "C", false, 0, "")
+		p.CellFormat(widths[i], h, strconv.Itoa(len(r.rows)), "1", 0, "C", false, 0, "")
 		i++
 		for k, n := range statusCountsFor(r.rows, cols) {
 			if n > 0 {
 				d.text(statusColors[cols[k]])
 			}
-			p.CellFormat(widths[i+k], pdfLineH+1, strconv.Itoa(n), "1", 0, "C", false, 0, "")
+			p.CellFormat(widths[i+k], h, strconv.Itoa(n), "1", 0, "C", false, 0, "")
 			p.SetTextColor(0, 0, 0)
 		}
 		if withPct {
 			prod, non := splitText(r.pct)
 			for k, s := range []string{prod, non} {
-				p.CellFormat(pctW[k], pdfLineH+1, d.t(s), "1", 0, "C", false, 0, "")
+				p.CellFormat(pctW[k], h, d.t(s), "1", 0, "C", false, 0, "")
 			}
 		}
 		p.Ln(-1)
