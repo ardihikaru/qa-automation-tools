@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import Modal from '../../components/Modal';
 import SubmitButton from '../../components/SubmitButton';
-import { ChecklistCache, ChecklistFormat, ChecklistScope, downloadChecklist, errorText, isAbort } from './api';
+import { ChecklistCache, ChecklistFormat, ChecklistStatus, downloadChecklist, errorText, isAbort } from './api';
 
 interface Props {
   pid: number;
@@ -14,9 +14,18 @@ const FORMATS: { id: ChecklistFormat; label: string }[] = [
   { id: 'csv', label: 'CSV' },
 ];
 
-const SCOPES: { id: ChecklistScope; label: string; help: string }[] = [
+type ScopeMode = 'all' | 'selected';
+
+const SCOPES: { id: ScopeMode; label: string; help: string }[] = [
   { id: 'all', label: 'All features', help: 'Every feature of the catalogue, whatever its status.' },
-  { id: 'prod', label: 'Production only', help: 'Only PROD features; optionally only those in production since a period.' },
+  { id: 'selected', label: 'Selected statuses', help: 'Only features with one of the statuses you tick.' },
+];
+
+const STATUSES: { id: ChecklistStatus; label: string }[] = [
+  { id: 'prod', label: 'Production (PROD)' },
+  { id: 'dev-done', label: 'Dev done' },
+  { id: 'in-progress', label: 'Ongoing' },
+  { id: 'not-started', label: 'Not started' },
 ];
 
 type ProdSelection = 'all' | 'period' | 'unknown';
@@ -38,12 +47,14 @@ const CACHE_NOTE: Record<ChecklistCache, string> = {
 
 export default function ChecklistDialog({ pid, onClose }: Props) {
   const [format, setFormat] = useState<ChecklistFormat>('pdf');
-  const [scope, setScope] = useState<ChecklistScope>('all');
+  const [mode, setMode] = useState<ScopeMode>('all');
+  const [statuses, setStatuses] = useState<ChecklistStatus[]>(['prod']);
   const [sinceFrom, setSinceFrom] = useState('');
   const [sinceTo, setSinceTo] = useState('');
   const [prodSel, setProdSel] = useState<ProdSelection>('all');
   const [checkColumn, setCheckColumn] = useState(true);
   const [devPeriod, setDevPeriod] = useState(false);
+  const [progress, setProgress] = useState(false);
   const [lastUpdate, setLastUpdate] = useState(true);
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -58,12 +69,26 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
     return () => abort.current?.abort();
   }, []);
 
+  const selected = mode === 'selected';
+  const prodOnly = isProdOnly(mode, statuses);
+
+  function changeScope(m: ScopeMode, st: ChecklistStatus[]) {
+    // The recorded-status date is not a go-live date; off by default for a PROD checklist. Only
+    // entering or leaving "PROD only" resets it, so another tick keeps the user's own choice.
+    if (isProdOnly(m, st) !== prodOnly) setLastUpdate(prodOnly);
+    setMode(m);
+    setStatuses(st);
+    setError(null);
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (inflight.current) return;
-    const rangeError = scope === 'prod' && prodSel === 'period' ? checkRange(sinceFrom, sinceTo) : null;
-    if (rangeError) {
-      setError(rangeError);
+    let invalid: string | null = null;
+    if (selected && statuses.length === 0) invalid = 'Tick at least one status.';
+    else if (prodOnly && prodSel === 'period') invalid = checkRange(sinceFrom, sinceTo);
+    if (invalid) {
+      setError(invalid);
       setNote(null);
       return;
     }
@@ -74,18 +99,18 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
     const ac = new AbortController();
     abort.current = ac;
     try {
-      const prod = scope === 'prod';
-      const period = prod && prodSel === 'period';
+      const period = prodOnly && prodSel === 'period';
       const cache = await downloadChecklist(
         pid,
         {
           format,
-          scope,
+          scope: selected ? statuses : 'all',
           sinceFrom: period ? sinceFrom : '',
           sinceTo: period ? sinceTo : '',
-          prodSince: prod && prodSel === 'unknown' ? 'unknown' : undefined,
-          checkColumn: prod ? checkColumn : true,
+          prodSince: prodOnly && prodSel === 'unknown' ? 'unknown' : undefined,
+          checkColumn: selected ? checkColumn : true,
           devPeriod,
+          progress,
           lastUpdate,
           force,
         },
@@ -121,11 +146,7 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
           {SCOPES.map((sc) => (
             <div key={sc.id}>
               <label className="inline-flex items-center gap-2 text-sm text-gray-800">
-                <input type="radio" name="checklist-scope" value={sc.id} checked={scope === sc.id} onChange={() => {
-                    setScope(sc.id);
-                    // The recorded-status date is not a go-live date; off by default for a PROD checklist.
-                    setLastUpdate(sc.id === 'all');
-                  }} aria-describedby={`checklist-scope-${sc.id}-help`} />
+                <input type="radio" name="checklist-scope" value={sc.id} checked={mode === sc.id} onChange={() => changeScope(sc.id, statuses)} aria-describedby={`checklist-scope-${sc.id}-help`} />
                 {sc.label}
               </label>
               <p id={`checklist-scope-${sc.id}-help`} className="text-xs text-gray-500 ml-6">
@@ -133,9 +154,21 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
               </p>
             </div>
           ))}
-          {scope === 'prod' && (
+          {selected && (
             <div className="ml-6 space-y-3">
-              <fieldset className="space-y-1.5">
+              <div role="group" aria-label="Statuses" className="flex flex-wrap gap-x-5 gap-y-2">
+                {STATUSES.map((st) => (
+                  <label key={st.id} className="inline-flex items-center gap-2 text-sm text-gray-800">
+                    <input
+                      type="checkbox"
+                      checked={statuses.includes(st.id)}
+                      onChange={(e) => changeScope(mode, STATUSES.map((s) => s.id).filter((id) => (id === st.id ? e.target.checked : statuses.includes(id))))}
+                    />
+                    {st.label}
+                  </label>
+                ))}
+              </div>
+              {prodOnly && <fieldset className="space-y-1.5">
                 <legend className="block text-xs font-medium text-gray-700 mb-1">Which PROD features</legend>
                 {PROD_SELECTIONS.map((o) => (
                   <div key={o.id}>
@@ -165,7 +198,7 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
                     )}
                   </div>
                 ))}
-              </fieldset>
+              </fieldset>}
               <div>
                 <label className="inline-flex items-center gap-2 text-sm text-gray-800">
                   <input type="checkbox" checked={checkColumn} onChange={(e) => setCheckColumn(e.target.checked)} aria-describedby="checklist-cek-help" />
@@ -188,6 +221,18 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
             When each feature was developed (not all features have it yet). The PDF also shows each module&rsquo;s period.
           </p>
         </div>
+
+        {format === 'pdf' && (
+          <div>
+            <label className="inline-flex items-center gap-2 text-sm text-gray-800">
+              <input type="checkbox" checked={progress} disabled={busy} onChange={(e) => setProgress(e.target.checked)} aria-describedby="checklist-progress-help" />
+              Add completion percentage (PROD vs Non-PROD)
+            </label>
+            <p id="checklist-progress-help" className="text-xs text-gray-500 mt-1 ml-6">
+              Shown overall and per part in Ringkasan Total. Always calculated from the whole catalogue, whatever the scope; Non-PROD is everything that is not in production yet.
+            </p>
+          </div>
+        )}
 
         <div className="space-y-3">
           <div>
@@ -227,6 +272,10 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
       </form>
     </Modal>
   );
+}
+
+function isProdOnly(mode: ScopeMode, statuses: ChecklistStatus[]): boolean {
+  return mode === 'selected' && statuses.length === 1 && statuses[0] === 'prod';
 }
 
 /** Returns an error message for an invalid "Prod since" period, or null when it is valid (both ends optional). */

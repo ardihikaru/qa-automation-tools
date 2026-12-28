@@ -110,7 +110,14 @@ func TestChecklistExportValidation(t *testing.T) {
 		{"GET", "?format=pdf&last_update=yes", 400, "last_update must be 0, 1, true or false"},
 		{"GET", "?format=pdf&force=2", 400, "force must be 0, 1, true or false"},
 		{"GET", "?format=pdf&force=", 400, "force must be 0, 1, true or false"},
-		{"GET", "?format=pdf&scope=PROD", 400, "scope must be all or prod"},
+		{"GET", "?format=pdf&scope=PROD", 400, "scope must be all or a comma list"},
+		{"GET", "?format=pdf&scope=all,prod", 400, "scope must be all or a comma list"},
+		{"GET", "?format=pdf&scope=prod,unknown", 400, "scope must be all or a comma list"},
+		{"GET", "?format=pdf&scope=prod,", 400, "scope must be all or a comma list"},
+		{"GET", "?format=pdf&scope=prod,dev-done&since_from=2026-05", 400, "since_from and since_to need scope=prod"},
+		{"GET", "?format=pdf&scope=prod,dev-done&prod_since=unknown", 400, "prod_since=unknown needs scope=prod"},
+		{"GET", "?format=pdf&progress=yes", 400, "progress must be"},
+		{"GET", "?format=xlsx&progress=1", 400, "progress needs format=pdf"},
 		{"GET", "?format=pdf&scope=prod&scope=all", 400, "scope must be given once"},
 		{"GET", "?format=pdf&scope=prod&since_from=2026-5", 400, "since_from and since_to must be YYYY-MM"},
 		{"GET", "?format=pdf&scope=prod&since_to=2026-13", 400, "since_from and since_to must be YYYY-MM"},
@@ -259,8 +266,10 @@ func TestChecklistExportDB(t *testing.T) {
 func TestChecklistExportScopedFilename(t *testing.T) {
 	r, _ := exportRouter(fakeExportSrc{name: "SUT"}, &memStore{objs: map[string][]byte{}})
 	cases := map[string]string{
-		"?format=csv&scope=all":  "SUT-MODULE-CHECKLIST.csv",
-		"?format=csv&scope=prod": "SUT-MODULE-CHECKLIST-PROD.csv",
+		"?format=csv&scope=all":                                      "SUT-MODULE-CHECKLIST.csv",
+		"?format=csv&scope=prod":                                     "SUT-MODULE-CHECKLIST-PROD.csv",
+		"?format=csv&scope=dev-done,prod,prod":                       "SUT-MODULE-CHECKLIST-PROD-DEV-DONE.csv",
+		"?format=pdf&scope=not-started&progress=1":                   "SUT-MODULE-CHECKLIST-NOT-STARTED-PROGRESS.pdf",
 		"?format=csv&scope=prod&since_from=2026-05&since_to=2026-11": "SUT-MODULE-CHECKLIST-PROD-202605-202611.csv",
 		"?format=csv&scope=prod&since_from=2026-05":                  "SUT-MODULE-CHECKLIST-PROD-202605-X.csv",
 		"?format=csv&scope=prod&check_column=0":                      "SUT-MODULE-CHECKLIST-PROD-NOCHECK.csv",

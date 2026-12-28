@@ -538,3 +538,18 @@ Each phase is its own small PR (root `CLAUDE.md` git workflow); a later phase st
 **Evidence nodes.** The feature detail (`GET …/knowledge/features/{code}`) adds `evidence_items`: the Evidence cell parsed into items (`ParseEvidence`, `evidence.go`), one per tag: `GIT:main` / `GIT:stg` / `GIT:main@YYYY-MM-DD` / **`GIT:<repo>@<sha>/<YYYY-MM-DD>`** (the merge commit that put the code on `main`, first-parent), `SRV:<yyyymmdd>` (release survey), `DOC:<name>` (planning document), `RN:<yyyymmdd>` (release note), `S:<WBS>`, `BRD:<Dn>`; text without a tag is one `TEXT` item. A `GIT:<repo>@<sha>` item links to `https://github.com/<owner>/<repo>/commit/<sha>`, `<owner>` read from the product's automation repository URL (no names in code). The raw cell stays the source of truth (no extra table, nothing to drift).
 
 **Last updated.** Each row already records the sync that last changed it (`changed_sync_id`) and the one that first imported it (`first_sync_id`). The detail now adds `changed_sync` / `first_sync` = `{id, finished_at (RFC 3339 UTC), commit_sha}` (the catalogue commit), and the feature page/panel show **Last updated** and **First synced**.
+
+## Amendment 4: multi-status scope and completion percentage (2026-12-28)
+
+**Why.** Owners want to combine statuses in one checklist (e.g. PROD and dev done), and to see in the PDF how much of the product is finished.
+
+**Scope.** `scope` is `all` or a comma list of `prod`, `dev-done`, `in-progress`, `not-started`; `ParseScope` puts it in that order without duplicates, anything else is 400. `UNKNOWN` has no word: those rows are only in `scope=all`, so ticking all four is not the same as `all`. `since_from`/`since_to`/`prod_since` still need exactly `scope=prod`. The legend and the summary status columns show only the selected statuses; a one-status export has neither, as PROD had already. Scope line: `Hanya fitur berstatus PROD, DEV-DONE`. Cache variant `/prod-dev-done`, file name `-PROD-DEV-DONE`; `scope=prod` keeps its output, key and name.
+
+**Percentage.** `progress=0|1` (`strictBool`, default 0; 1 needs `format=pdf`, else 400; variant `/progress`). The PDF gets a *Progres Keseluruhan* block (bar, PROD and Non-PROD counts and percentages, Non-PROD breakdown) and the columns `% PROD` / `% Non-PROD` in *Ringkasan Total*, per part and in total.
+- Owner decision: the base is always the **whole catalogue**, whatever the scope (a PROD-only export would otherwise always say 100%). A filtered export says so in a note, and *Ringkasan Total* then lists every part, also those without a selected row. *Modul* and *Fitur* keep counting the listed rows.
+- Owner decision: `UNKNOWN` counts as Non-PROD.
+- One decimal; Non-PROD is 100 minus PROD, so they add up; 0% and 100% appear only when exact. A part without features shows `–`.
+
+**Dialog.** *All features* / *Selected statuses* with four checkboxes (at least one). "Which PROD features" shows only when PROD alone is ticked; the percentage option only for PDF.
+
+`TemplateVersion` stays 10: every earlier variant renders the same bytes.

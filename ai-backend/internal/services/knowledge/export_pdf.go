@@ -132,6 +132,7 @@ func buildPDF(snap *ChecklistSnapshot, withUpd bool, toc map[string]int) ([]byte
 	p.AddPage()
 	d.title()
 	d.legend()
+	d.progress()
 	d.totals()
 	d.contents()
 	for _, part := range snap.Parts {
@@ -188,10 +189,10 @@ func (d *pdfDoc) heading(s string) {
 
 func (d *pdfDoc) legend() {
 	p := d.p
-	// A PROD-only export has one status: the legend is noise there (the notes below stay).
-	if d.snap.Filter.Scope != ScopeProd {
+	// A one-status export has no status columns: the legend is noise there (the notes below stay).
+	if cols := d.snap.statusColumns(); len(cols) > 0 {
 		d.heading("Legenda Status")
-		for _, st := range ReleaseStatuses {
+		for _, st := range cols {
 			d.text(statusColors[st])
 			p.SetFont("Helvetica", "B", 9)
 			p.CellFormat(34, pdfLineH, st, "", 0, "L", false, 0, "")
@@ -246,9 +247,10 @@ type sumRow struct {
 	label string
 	mods  int // -1: no module column value
 	rows  []ChecklistRow
+	pct   []int // whole-catalogue status counts behind the percentage columns (progress only)
 }
 
-func (d *pdfDoc) summaryTable(first string, withMods bool, rows []sumRow, total bool) {
+func (d *pdfDoc) summaryTable(first string, withMods bool, rows []sumRow, total, withPct bool) {
 	p := d.p
 	labels := []string{first}
 	widths := []float64{60}
@@ -261,16 +263,31 @@ func (d *pdfDoc) summaryTable(first string, withMods bool, rows []sumRow, total 
 	labels = append(labels, "Fitur")
 	widths = append(widths, 16)
 	cols := d.snap.statusColumns()
+	var pctW []float64
+	if withPct {
+		pctW = []float64{14, 16}
+		if len(cols) > 0 { // the name and the counts make room for the percentages
+			widths = []float64{38, 11, 11}
+		}
+	}
 	if len(cols) == 0 {
-		widths[0] += pdfUsable - sumF(widths) // PROD export: no status columns, the name takes the room
+		widths[0] += pdfUsable - sumF(widths) - sumF(pctW) // one-status export: no status columns, the name takes the room
 	}
 	rest := 0.0
 	if len(cols) > 0 {
-		rest = (pdfUsable - sumF(widths)) / float64(len(cols))
+		rest = (pdfUsable - sumF(widths) - sumF(pctW)) / float64(len(cols))
+		if len(cols) < len(ReleaseStatuses) && rest > 20 { // a few statuses: the name takes the room
+			rest = 20
+			widths[0] = pdfUsable - sumF(widths[1:]) - sumF(pctW) - rest*float64(len(cols))
+		}
 	}
 	for _, st := range cols {
 		labels = append(labels, st)
 		widths = append(widths, rest)
+	}
+	if withPct {
+		labels = append(labels, "% PROD", "% Non-PROD")
+		widths = append(widths, pctW...)
 	}
 	head := func() { d.tableHead(labels, widths) }
 	d.ensure(6 + pdfLineH + 2)
@@ -302,6 +319,12 @@ func (d *pdfDoc) summaryTable(first string, withMods bool, rows []sumRow, total 
 			p.CellFormat(widths[i+k], pdfLineH+1, strconv.Itoa(n), "1", 0, "C", false, 0, "")
 			p.SetTextColor(0, 0, 0)
 		}
+		if withPct {
+			prod, non := splitText(r.pct)
+			for k, s := range []string{prod, non} {
+				p.CellFormat(pctW[k], pdfLineH+1, d.t(s), "1", 0, "C", false, 0, "")
+			}
+		}
 		p.Ln(-1)
 	}
 	for _, r := range rows {
@@ -310,7 +333,7 @@ func (d *pdfDoc) summaryTable(first string, withMods bool, rows []sumRow, total 
 		mods += max(r.mods, 0)
 	}
 	if total {
-		line(sumRow{label: "Total", mods: mods, rows: all}, true)
+		line(sumRow{label: "Total", mods: mods, rows: all, pct: progressTotal(d.snap.Progress)}, true)
 	}
 	p.SetFont("Helvetica", "", 9)
 	p.Ln(4)
@@ -335,10 +358,71 @@ func partRows(p ChecklistPart) []ChecklistRow {
 func (d *pdfDoc) totals() {
 	d.heading("Ringkasan Total")
 	var rows []sumRow
-	for _, p := range d.snap.Parts {
-		rows = append(rows, sumRow{label: p.Code + " — " + p.Name, mods: len(p.Modules), rows: partRows(p)})
+	if !d.snap.Filter.ShowProgress {
+		for _, p := range d.snap.Parts {
+			rows = append(rows, sumRow{label: p.Code + " — " + p.Name, mods: len(p.Modules), rows: partRows(p)})
+		}
+		d.summaryTable("Bagian", true, rows, true, false)
+		return
 	}
-	d.summaryTable("Bagian", true, rows, true)
+	// Every part is listed, also one without a selected row, so the Total matches the overall block.
+	shown := map[string]ChecklistPart{}
+	for _, p := range d.snap.Parts {
+		shown[p.Code] = p
+	}
+	for _, pr := range d.snap.Progress {
+		p := shown[pr.Code]
+		rows = append(rows, sumRow{label: pr.Code + " — " + pr.Name, mods: len(p.Modules), rows: partRows(p), pct: pr.Counts})
+	}
+	d.summaryTable("Bagian", true, rows, true, true)
+}
+
+// progress prints the overall PROD / Non-PROD split of the whole catalogue: a two-colour bar, one
+// line per side and the Non-PROD breakdown.
+func (d *pdfDoc) progress() {
+	if !d.snap.Filter.ShowProgress {
+		return
+	}
+	p := d.p
+	const barH = 5.0
+	counts := progressTotal(d.snap.Progress)
+	prod, non := prodSplit(counts)
+	total := prod + non
+	d.ensure(7 + barH + 4*(pdfLineH+1) + 6)
+	d.heading("Progres Keseluruhan")
+	y := p.GetY()
+	r, g, b := hexRGB("D1D5DB")
+	p.SetFillColor(r, g, b)
+	p.Rect(pdfMargin, y, pdfUsable, barH, "F")
+	if prod > 0 {
+		r, g, b = hexRGB(statusColors["PROD"])
+		p.SetFillColor(r, g, b)
+		p.Rect(pdfMargin, y, pdfUsable*float64(prod)/float64(total), barH, "F")
+	}
+	p.SetY(y + barH + 1.5)
+	prodPct, nonPct := splitText(counts)
+	p.SetFont("Helvetica", "B", 10)
+	d.text(statusColors["PROD"])
+	p.CellFormat(pdfUsable/2, pdfLineH+1, d.t(fmt.Sprintf("PROD: %d fitur (%s)", prod, prodPct)), "", 0, "L", false, 0, "")
+	d.text("4B5563")
+	p.CellFormat(pdfUsable/2, pdfLineH+1, d.t(fmt.Sprintf("Non-PROD: %d fitur (%s)", non, nonPct)), "", 1, "R", false, 0, "")
+	var parts []string
+	for i, st := range ReleaseStatuses {
+		if st == "PROD" || total == 0 || st == "UNKNOWN" && counts[i] == 0 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %d (%s)", st, counts[i], permilleText(permille(counts[i], total))))
+	}
+	p.SetFont("Helvetica", "", 8)
+	if len(parts) > 0 {
+		p.CellFormat(pdfUsable, pdfLineH, d.t("Rincian Non-PROD: "+strings.Join(parts, ", ")), "", 1, "L", false, 0, "")
+	}
+	if d.snap.Filter.statuses() != nil {
+		p.CellFormat(pdfUsable, pdfLineH, d.t("Persentase dihitung dari seluruh katalog, bukan hanya fitur yang tercantum di dokumen ini."), "", 1, "L", false, 0, "")
+	}
+	p.SetTextColor(0, 0, 0)
+	p.SetFont("Helvetica", "", 9)
+	p.Ln(4)
 }
 
 func (d *pdfDoc) contents() {
@@ -382,7 +466,7 @@ func (d *pdfDoc) partSection(part ChecklistPart) {
 	for _, m := range part.Modules {
 		rows = append(rows, sumRow{label: m.Code + " — " + m.Name, mods: -1, rows: m.Rows})
 	}
-	d.summaryTable("Modul", false, rows, false)
+	d.summaryTable("Modul", false, rows, false, false)
 	for _, m := range part.Modules {
 		d.moduleTable(m)
 	}
