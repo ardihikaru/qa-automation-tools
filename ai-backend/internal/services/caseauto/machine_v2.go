@@ -81,6 +81,9 @@ type RepoV2 interface {
 	CleanupReadOnly(ctx context.Context, job Job, repos map[string]string)
 	// WriteRoleFile writes one role file; the adapter re-checks WriteGuard itself.
 	WriteRoleFile(ws Workspace, role string, g GuardScope, rel string, data []byte) error
+	// WriteRoleInsert writes an INSERT result (§6.5): data is base with lines added. The adapter
+	// re-checks WriteGuardInsert, that the file on disk still equals base and OnlyInserted.
+	WriteRoleInsert(ws Workspace, role string, g GuardScope, rel string, base, data []byte) error
 	// DeleteRoleFile deletes one existing role file; the adapter re-checks WriteGuard itself.
 	DeleteRoleFile(ws Workspace, role string, g GuardScope, rel string) error
 	// WriteCatalog writes the epic file; it accepts only docs/test-catalog/*.md.
@@ -166,6 +169,9 @@ type ReadRootRecord struct {
 type JobFile struct {
 	Path string `json:"path"`
 	Role string `json:"role"`
+	// Insert is true when the role only extended the file with INSERT blocks (§6.5): the file may
+	// be larger than 20 KiB, and a resume checks that it only gained lines.
+	Insert bool `json:"insert,omitempty"`
 }
 
 // ReviewRecord is payload.review: the last review.
@@ -322,8 +328,12 @@ type v2 struct {
 
 	files    []JobFile
 	fileRole map[string]string
-	created  map[string]bool
-	orig     map[string]origEntry
+	// insertMask is, per file the job extended with INSERT, the exact mask of the lines the job
+	// added since prepare (indexed like strings.Split(content, "\n")). Memory only: after a
+	// resume the review excerpt falls back to ChangedLines.
+	insertMask map[string][]bool
+	created    map[string]bool
+	orig       map[string]origEntry
 
 	counters    Counters
 	handoffs    []SliceHandoff
@@ -364,7 +374,7 @@ func (m *Machine) newV2(job Job) (*v2, error) {
 	return &v2{m: m, job: job, repo: repo, chk: chk, checkouts: map[string]Checkout{}, roRepos: map[string]string{},
 		prompts: map[string]roleParts{}, baseline: map[string]bool{}, baselined: map[string]bool{},
 		baselineRec: CheckBaseline{Typecheck: []string{}, Files: map[string][]string{}},
-		fileRole:    map[string]string{}, created: map[string]bool{}, orig: map[string]origEntry{},
+		fileRole:    map[string]string{}, created: map[string]bool{}, orig: map[string]origEntry{}, insertMask: map[string][]bool{},
 		poImports: map[string]bool{}, exImports: map[string]bool{}, areaImps: map[string]map[string]bool{}}, nil
 }
 
@@ -485,7 +495,7 @@ func (m *Machine) resumeV2(ctx context.Context, job Job) (*Outcome, error) {
 		}
 	}
 	for _, f := range st.Files {
-		v.addFile(f.Path, f.Role)
+		v.addFile(f.Path, f.Role, f.Insert)
 	}
 	if err := v.context(ctx, true); err != nil {
 		return nil, err
@@ -495,11 +505,19 @@ func (m *Machine) resumeV2(ctx context.Context, job Job) (*Outcome, error) {
 		if err != nil {
 			return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
 		}
-		if err := WriteGuard(f.Role, f.Path, len(data), v.guard); err != nil {
-			return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
-		}
 		old, existed := v.original(f.Path)
-		if existed && (f.Role == RoleSpec || len(old) > MaxWriteFileBytes) {
+		if f.Insert {
+			// An extended file must still hold every line it had at prepare, and the lines the job
+			// added are what the insert guard judges.
+			// The per-file limit is per reply and was checked at write time; the resume checks the path
+			// rules and that the file only gained lines.
+			if !existed || OnlyInserted(string(old), string(data)) != nil ||
+				WriteGuardInsert(f.Role, f.Path, 1, v.guard) != nil {
+				return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
+			}
+		} else if err := WriteGuard(f.Role, f.Path, len(data), v.guard); err != nil {
+			return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
+		} else if existed && (f.Role == RoleSpec || len(old) > MaxWriteFileBytes) {
 			return nil, m.fail(ctx, job, StepApproval, "cannot resume: %s", f.Path)
 		}
 		if !existed {
@@ -1209,6 +1227,10 @@ func (v *v2) turn(ctx context.Context, rc *roleConv, step string) (*RoleReply, s
 		if perr != nil {
 			return nil, perr.Error(), nil
 		}
+		// Apply every INSERT block to its file as it is now; a failed anchor is a refused reply.
+		if ierr := v.resolveInserts(parseRole(rc.role), rr.Files); ierr != nil {
+			return nil, ierr.Error(), nil
+		}
 		// Log every normalisation or salvage the reply resolver applied, so drifting roles show up.
 		for _, n := range rr.Notes {
 			v.ev(ctx, "warn", step, "reply resolved: "+n)
@@ -1237,12 +1259,79 @@ func (v *v2) blocked(ctx context.Context, role, reason string) error {
 // ---------------------------------------------------------------------------------------------
 // Files, checks
 
-func (v *v2) addFile(rel, role string) {
+// addFile records a file the job wrote. insert is true for an INSERT write; a later FILE write of
+// the same path (only possible for a small file) clears the flag.
+func (v *v2) addFile(rel, role string, insert bool) {
 	if _, ok := v.fileRole[rel]; ok {
+		if !insert {
+			for i := range v.files {
+				if v.files[i].Path == rel {
+					v.files[i].Insert = false
+				}
+			}
+		}
 		return
 	}
 	v.fileRole[rel] = role
-	v.files = append(v.files, JobFile{Path: rel, Role: role})
+	v.files = append(v.files, JobFile{Path: rel, Role: role, Insert: insert})
+}
+
+// insertedFile reports whether the job wrote rel only through INSERT blocks.
+func (v *v2) insertedFile(rel string) bool {
+	for _, f := range v.files {
+		if f.Path == rel {
+			return f.Insert
+		}
+	}
+	return false
+}
+
+// serveInsertExcerpt writes the "CHANGED FILE" block of a file the job extended with INSERT and
+// that existed at prepare: the added lines with context (InsertExcerpt) instead of the whole
+// file, which a clip could cut before the added lines. It returns false when rel is not such a
+// file (the caller serves it whole).
+func (v *v2) serveInsertExcerpt(sb *strings.Builder, sess *ReadSession, rel string, served map[string]bool) bool {
+	base, existed := v.original(rel)
+	if !v.insertedFile(rel) || !existed {
+		return false
+	}
+	rp := RepoPath{Repo: RepoAutomation, Path: rel}
+	served[rp.String()] = true
+	text, err := sess.ReadExcerptForPrompt(rp, string(base), v.insertMask[rel], ReadFullBytes)
+	if err != nil {
+		fmt.Fprintf(sb, "\nCHANGED FILE %s: [not served: %s]\n", rp, Clip(err.Error(), 120))
+		return true
+	}
+	fmt.Fprintf(sb, "\nCHANGED FILE %s (extended with INSERT: the added lines are marked \"+\" after their line number, with the lines around them; NEED a range for more):\n```\n%s\n```\n", rp, strings.TrimRight(text, "\n"))
+	return true
+}
+
+// resolveInserts applies the hunks of every INSERT file of a reply to the file as it is now in
+// the job's worktree (§6.5). A missing file or an anchor that does not match exactly once is
+// returned as the reason of a refused reply.
+func (v *v2) resolveInserts(role string, files []GeneratedFile) error {
+	for i := range files {
+		f := &files[i]
+		if !f.Insert {
+			continue
+		}
+		// The path rules of the role (table, floor, deny list, .ts) run before the file is read, so
+		// a refusal never tells the role anything about a file it may not write.
+		if err := WriteGuardInsert(role, f.Path, 1, v.guard); err != nil {
+			return err
+		}
+		base, err := v.m.Repo.ReadFile(v.ws, f.Path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("INSERT: %s: the file does not exist; create a new file with FILE: instead", Clip(f.Path, 120))
+			}
+			return fmt.Errorf("INSERT: %s: the file cannot be extended (not a regular file, or too large to read)", Clip(f.Path, 120))
+		}
+		if err := ResolveInsert(f, string(base)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (v *v2) filePaths() []string {
@@ -1470,11 +1559,23 @@ func (v *v2) write(ctx context.Context, role string, files []GeneratedFile) erro
 		if _, existed := v.original(f.Path); !existed {
 			v.created[f.Path] = true
 		}
-		v.ev(ctx, "info", StepWrite, "writing "+f.Path+" ("+role+")")
-		if err := v.repo.WriteRoleFile(v.ws, role, v.guard, f.Path, []byte(f.Content)); err != nil {
-			return v.fail(ctx, StepWrite, "could not write %s: %v", f.Path, err)
+		if f.Insert {
+			// An INSERT goes through the adapter's insert guard (the file must still equal Base).
+			v.ev(ctx, "info", StepWrite, fmt.Sprintf("extending %s (%s, +%d bytes)", f.Path, role, f.Added))
+			if err := v.repo.WriteRoleInsert(v.ws, role, v.guard, f.Path, []byte(f.Base), []byte(f.Content)); err != nil {
+				return v.fail(ctx, StepWrite, "could not write %s: %v", f.Path, err)
+			}
+			// Keep the exact added lines since prepare for the reviewer's excerpt.
+			v.insertMask[f.Path] = mergeMask(v.insertMask[f.Path], f.AddedLines)
+		} else {
+			v.ev(ctx, "info", StepWrite, "writing "+f.Path+" ("+role+")")
+			// A whole-file write replaces whatever the job inserted before.
+			delete(v.insertMask, f.Path)
+			if err := v.repo.WriteRoleFile(v.ws, role, v.guard, f.Path, []byte(f.Content)); err != nil {
+				return v.fail(ctx, StepWrite, "could not write %s: %v", f.Path, err)
+			}
 		}
-		v.addFile(f.Path, role)
+		v.addFile(f.Path, role, f.Insert)
 		if role == RoleSpec && isCaseSpec(f.Path, v.guard) {
 			v.set(ctx, "spec_path", f.Path)
 			v.set(ctx, "spec_content", v.m.Redact.Redact(f.Content))
@@ -1591,12 +1692,13 @@ Reply with EITHER read requests OR your result, never both in one reply:
   {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<app>","route":"<route>","frontend_sources":["frontend:<path>", ...],"changed":[<exactly the FILE paths>],"deleted":[<existing files to delete, usually none>],"coverage":[{"case":"<CASE_CODE>","interaction":"...","page_object":"...","available":true}],"assumptions":["..."],"blocked_reason":"..."}
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing page objects already cover the case).
 Rules:
-- Write only src/web/<app>/**/*.ts of the case's app. An existing file may be modified only after this conversation was served it in full (it was given to you in full below, or NEED it); files over 20 KiB are read-only.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
+- Write only src/web/<app>/**/*.ts of the case's app. An existing file may be rewritten with FILE: only after this conversation was served it in full (it was given to you in full below, or NEED it) and only when it is at most 20 KiB; to add code to an existing file (any size) use INSERT: (see INSERT below).
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. A FILE: block over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 - In page objects: expect( only inside a method named expectLoaded; no xpath or "//" selectors; .nth(/.first()/.last() need a "// why:" comment on the same or the previous line; no waitForTimeout, setTimeout, force: true, process.env, imports of Node modules (except { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'; the globals Buffer and URL are fine), @config/env or credential/DB helpers.
 - Protected files (config, fixtures, docs, .claude, package files, ...) are never written: if you need one, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - To delete an existing page object file (e.g. a duplicate the reviewer asked you to remove), list it in the HANDOFF's "deleted" (at most 4): only .ts files under src/web/<app>/ that existed before this job and that no other file imports (fix the importers first). Never answer BLOCKED because a file must be deleted.
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
+- INSERT (extend an existing file without resending it): an "INSERT: <path>" line followed by one fenced code block holding one or more hunks, each: a line "<<<<<<< AFTER" (or "<<<<<<< BEFORE"), 1-20 lines copied exactly from the file as it is now (the anchor; together they must occur exactly once in the file: add lines until they do), a line "=======", the new lines, a line ">>>>>>> INSERT". The new lines go right after the anchor (AFTER) or right before it (BEFORE); no existing line may change. You need only the lines around the place (NEED <repo>:<path>#L<from>-<to>), not the whole file. Only the added lines count toward the 20 KiB per file and 60 KiB per reply. An INSERT: path counts as a written file (a HANDOFF lists it in changed). Never send FILE: and INSERT: for the same path.
 `
 
 const reviewerRules = `You are the independent PAGE OBJECT REVIEWER (SOP phase 3). You did not write these files. Judge whether the page objects follow the SOP and cover the case.
@@ -1617,10 +1719,11 @@ Rules:
 - A web spec talks to the page ONLY through the page objects (never page.locator, page.getBy*, page.$ or raw request calls). An API spec (REST or GraphQL) calls the service only through the API clients of src/api/** (a host fixture, or a client constructed with the request fixture like the example specs) and their methods: never raw request.get/post. Import shared files by their alias (@api/..., @data/..., @web/..., @utils/...), never by a relative path. GraphQL: assert the status/message envelope or errors[0].extensions.code, never only HTTP 200.
 - No process.env, no waitForTimeout, no setTimeout, no force: true, no imports of Node modules (except { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'; the globals Buffer and URL are fine), no @config/env, no credential or DB helpers, no child processes, eval or dynamic import. These are about what you ADD: when you modify an existing file, keep its existing import lines exactly as they are.
 - A test that creates data must register its removal with cleanup.add(...).
-- You may create helpers under tests/web/<APP>/ (web) or the case spec's folder (API), and, unless an APPROVED API CONTRACT LAYER is given below, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created. Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
-- Exception (insert-only): src/fixtures/api.fixtures.ts may be extended to expose a contract client on its host fixture (AGENTS.md 5.11), e.g. an import line, a type field and the client in the role's return object. NEED it in full first and send the whole file: you may only ADD lines; every existing line must stay exactly as it is and in the same order.
+- You may create helpers under tests/web/<APP>/ (web) or the case spec's folder (API), and, unless an APPROVED API CONTRACT LAYER is given below, src/data/** and src/api/<app>/** (never *.db.ts); you may modify only files this job created (FILE: the whole file, or INSERT: the added lines, see INSERT below). Protected files are never written: if you need one, answer BLOCKED with "protected: <file>: <why>".
+- Exception (insert-only): src/fixtures/api.fixtures.ts may be extended to expose a contract client on its host fixture (AGENTS.md 5.11), e.g. an import line, a type field and the client in the role's return object. NEED it in full first, then send the whole file or INSERT: the added lines: you may only ADD lines; every existing line must stay exactly as it is and in the same order.
 - Once written, the spec keeps its path. Comments explain the test to a later reader: never mention a review, this conversation or the pipeline.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. Never hard-code hosts or credentials. A FILE: block over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
+- INSERT (extend an existing file without resending it): an "INSERT: <path>" line followed by one fenced code block holding one or more hunks, each: a line "<<<<<<< AFTER" (or "<<<<<<< BEFORE"), 1-20 lines copied exactly from the file as it is now (the anchor; together they must occur exactly once in the file: add lines until they do), a line "=======", the new lines, a line ">>>>>>> INSERT". The new lines go right after the anchor (AFTER) or right before it (BEFORE); no existing line may change. You need only the lines around the place (NEED <repo>:<path>#L<from>-<to>), not the whole file. Only the added lines count toward the 20 KiB per file and 60 KiB per reply. An INSERT: path counts as a written file (a HANDOFF lists it in changed). Never send FILE: and INSERT: for the same path.
 `
 
 const apiSliceRules = `You are the CONTRACT SLICE role (API contract slice, SOP phase 2 of the API/GraphQL pipeline, docs/api-e2e-pipeline.md) of an automated pipeline. You write or audit the API contract layer one manual test case needs: operations, zod schemas, client methods, factories and kits. A separate reviewer checks your work; a separate spec role writes the test on top of it. You write NO spec.
@@ -1631,13 +1734,14 @@ Reply with EITHER read requests OR your result, never both in one reply:
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing contract layer already covers the case).
 Rules:
 - Read the contract from its source, never guess: the GraphQL documents the frontend sends (GREP the frontend repo for the operation name), the schema/resolver when a repo holding them is readable, and the existing contract files. List what you read in "sources"/"frontend_sources". If the operation's arguments or fields cannot be read from any source, answer BLOCKED and name what is missing.
-- Search before you create (reuse -> extend -> share -> create): GREP src/api for the operation/field name and route first; never copy an operation into a second file or make a second client for the same host + module. Extend an existing file in place (NEED it in full first).
+- Search before you create (reuse -> extend -> share -> create): GREP src/api for the operation/field name and route first; never copy an operation into a second file or make a second client for the same host + module. Extend an existing file in place: INSERT: the new code (NEED the lines around the place first), or FILE: the whole file if it is at most 20 KiB and was served in full.
 - GraphQL: <module>.operations.ts with one defineOperation<TData, TVars>('Name', ...) constant per operation (from @api/core/graphql-client), selecting only the fields the case asserts; <module>.schemas.ts with strict zod schemas (no z.any(), no .passthrough() for asserted fields); an optional <module>.client.ts extending the module client pattern of the existing modules (see src/api/graphql/<endpoint>/<module>/). REST: <service>.client.ts methods returning APIResponse (no status assertions in the client) and <service>.schemas.ts for success and error bodies.
 - No business assertions in clients or kits. Factories give valid unique data (uniqueId). Kits follow docs/kits-catalog.md and key teardown on the literal ids they created.
-- Write only src/api/<rest|graphql>/<service or endpoint>/**/*.ts of the case's lane (CONTRACT FOLDER below) and src/data/**/*.ts. An existing file may be modified only after this conversation was served it in full; files over 20 KiB are read-only. You delete no files.
-- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, imports of Node modules (except { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'; the globals Buffer and URL are fine), @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens. A file over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
+- Write only src/api/<rest|graphql>/<service or endpoint>/**/*.ts of the case's lane (CONTRACT FOLDER below) and src/data/**/*.ts. An existing file may be rewritten with FILE: only after this conversation was served it in full and only when it is at most 20 KiB; to add code to an existing file (any size, e.g. a new method on a large kit) use INSERT: (see INSERT below). You delete no files.
+- At most 6 files per reply, 20 KiB each, 60 KiB in total. TypeScript only. No waitForTimeout, setTimeout, force: true, process.env, imports of Node modules (except { randomUUID, randomInt, randomBytes, createHash } from 'node:crypto'; the globals Buffer and URL are fine), @config/env, credential or DB (*.db.ts) helpers, hard-coded hosts or tokens. A FILE: block over 20 KiB is refused; you MUST then split it into files of at most 10 KiB each.
 - Protected files (src/fixtures/**, src/api/core/**, config, docs, .claude, package files, *.db.ts, ...) are never written: wiring a client into a host fixture is not needed when the spec can construct the client with the request fixture (as the example specs do). If a protected change is truly required, answer BLOCKED with blocked_reason "protected: <file>: <why>".
 - If the case cannot be automated (application defect, missing access), answer BLOCKED with the reason.
+- INSERT (extend an existing file without resending it): an "INSERT: <path>" line followed by one fenced code block holding one or more hunks, each: a line "<<<<<<< AFTER" (or "<<<<<<< BEFORE"), 1-20 lines copied exactly from the file as it is now (the anchor; together they must occur exactly once in the file: add lines until they do), a line "=======", the new lines, a line ">>>>>>> INSERT". The new lines go right after the anchor (AFTER) or right before it (BEFORE); no existing line may change. You need only the lines around the place (NEED <repo>:<path>#L<from>-<to>), not the whole file. Only the added lines count toward the 20 KiB per file and 60 KiB per reply. An INSERT: path counts as a written file (a HANDOFF lists it in changed). Never send FILE: and INSERT: for the same path.
 `
 
 const apiReviewerRules = `You are the independent API CONTRACT REVIEWER (SOP phase 3 of the API/GraphQL pipeline). You did not write these files. Judge whether the contract layer is faithful to its source, strict, reusable and covers the case, before a spec is written on top of it.
@@ -2253,6 +2357,10 @@ func (v *v2) reviewOnce(ctx context.Context, h *SliceHandoff) (*Review, error) {
 		}
 	}
 	for _, p := range h.Changed {
+		// A file the job only extended with INSERT may be too large to serve: show the added lines.
+		if v.serveInsertExcerpt(&sb, rc.sess, p, served) {
+			continue
+		}
 		serve(RepoPath{Repo: RepoAutomation, Path: p}, "CHANGED FILE")
 	}
 	if v.web {
@@ -2360,11 +2468,21 @@ func (v *v2) pageObjectBlock(rc *roleConv) string {
 			continue
 		}
 		seen[p] = true
-		text, _, err := rc.sess.ReadForPrompt(RepoPath{Repo: RepoAutomation, Path: p}, ReadFullBytes)
+		rp := RepoPath{Repo: RepoAutomation, Path: p}
+		var text string
+		var err error
+		label := "// automation:" + p
+		if base, existed := v.original(p); existed && v.insertedFile(p) {
+			// An extended file shows the lines the slice added (with context); the rest is unchanged.
+			text, err = rc.sess.ReadExcerptForPrompt(rp, string(base), v.insertMask[p], ReadFullBytes)
+			label += " (extended: the added lines are marked \"+\" after their line number; NEED a range for more)"
+		} else {
+			text, _, err = rc.sess.ReadForPrompt(rp, ReadFullBytes)
+		}
 		if err != nil {
 			continue
 		}
-		block := fmt.Sprintf("\n// automation:%s\n```ts\n%s\n```\n", p, strings.TrimRight(text, "\n"))
+		block := fmt.Sprintf("\n%s\n```ts\n%s\n```\n", label, strings.TrimRight(text, "\n"))
 		sb.WriteString(block)
 		rc.optional = append(rc.optional, optionalBlock{block, fmt.Sprintf("\n// automation:%s [not included to save room: NEED it]\n", p)})
 	}

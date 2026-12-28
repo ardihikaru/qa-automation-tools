@@ -1032,6 +1032,10 @@ func (p *poolRepo) ReadFile(ws caseauto.Workspace, rel string) ([]byte, error) {
 		return nil, err
 	}
 	fi, err := os.Lstat(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		// Callers tell "missing" apart from "not readable" (an INSERT names a file to create).
+		return nil, fmt.Errorf("not a readable regular file: %w", os.ErrNotExist)
+	}
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
 		return nil, errors.New("not a readable regular file")
 	}

@@ -20,6 +20,16 @@ var CaseCodeRe = regexp.MustCompile(`^TC-[A-Z0-9]+-[0-9]{3,4}$`)
 type GeneratedFile struct {
 	Path    string
 	Content string
+	// Insert marks a file sent as an "INSERT: <path>" block (§6.5): Hunks hold the parsed block;
+	// ResolveInsert sets Base (the file before), Content (the file after), Added and Resolved.
+	Insert bool
+	Hunks  []InsertHunk
+	Base   string
+	Added  int
+	// AddedLines is the exact added-line mask of Content (indexed like strings.Split(Content,
+	// "\n")): the lines the source checks and policy gates judge for an INSERT.
+	AddedLines []bool
+	Resolved   bool
 }
 
 var (

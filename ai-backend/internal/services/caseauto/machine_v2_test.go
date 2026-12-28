@@ -160,6 +160,17 @@ func (f *fakeRepoV2) WriteRoleFile(_ Workspace, role string, g GuardScope, rel s
 	writeTree(f.t, f.dir, map[string]string{rel: string(data)})
 	return nil
 }
+func (f *fakeRepoV2) WriteRoleInsert(_ Workspace, role string, g GuardScope, rel string, base, data []byte) error {
+	if err := WriteGuardInsert(role, rel, len(data)-len(base), g); err != nil {
+		return err
+	}
+	if err := OnlyInserted(string(base), string(data)); err != nil {
+		return err
+	}
+	f.writes = append(f.writes, role+":"+rel)
+	writeTree(f.t, f.dir, map[string]string{rel: string(data)})
+	return nil
+}
 func (f *fakeRepoV2) DeleteRoleFile(_ Workspace, role string, g GuardScope, rel string) error {
 	if err := WriteGuard(role, rel, 0, g); err != nil {
 		return err
@@ -507,7 +518,7 @@ func TestV2WebHappyPath(t *testing.T) {
 		t.Errorf("payload %+v", kv)
 	}
 	files := kv["files"].([]JobFile)
-	if len(files) != 2 || files[0] != (JobFile{mPO, RoleSlice}) || files[1] != (JobFile{v2SpecPath, RoleSpec}) {
+	if len(files) != 2 || files[0] != (JobFile{Path: mPO, Role: RoleSlice}) || files[1] != (JobFile{Path: v2SpecPath, Role: RoleSpec}) {
 		t.Errorf("files %+v", files)
 	}
 	card := kv["approval_card"].(ApprovalCard)
@@ -841,7 +852,7 @@ func resumeJob(files []JobFile) Job {
 func TestV2ResumeWithFiles(t *testing.T) {
 	r := newV2Rig(t, nil, nil)
 	writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, v2SpecPath: goodWebSpec()})
-	job := resumeJob([]JobFile{{mPO, RoleSlice}, {v2SpecPath, RoleSpec}})
+	job := resumeJob([]JobFile{{Path: mPO, Role: RoleSlice}, {Path: v2SpecPath, Role: RoleSpec}})
 	out, err := r.m.Resume(context.Background(), job)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, r.ev.all())
@@ -862,9 +873,9 @@ func TestV2ResumeWithFiles(t *testing.T) {
 
 	// A spec-role entry naming a file that existed at prepare, or a file that is gone, refuses.
 	for name, files := range map[string][]JobFile{
-		"spec modifies an existing file": {{v2LoginPO, RoleSpec}, {v2SpecPath, RoleSpec}},
-		"file gone":                      {{mPO, RoleSlice}, {"tests/web/sutfe/gone.ts", RoleSpec}, {v2SpecPath, RoleSpec}},
-		"protected":                      {{"playwright.config.ts", RoleSpec}},
+		"spec modifies an existing file": {{Path: v2LoginPO, Role: RoleSpec}, {Path: v2SpecPath, Role: RoleSpec}},
+		"file gone":                      {{Path: mPO, Role: RoleSlice}, {Path: "tests/web/sutfe/gone.ts", Role: RoleSpec}, {Path: v2SpecPath, Role: RoleSpec}},
+		"protected":                      {{Path: "playwright.config.ts", Role: RoleSpec}},
 	} {
 		r := newV2Rig(t, nil, nil)
 		writeTree(t, r.repo.dir, map[string]string{mPO: goodPO, v2SpecPath: goodWebSpec(), "playwright.config.ts": "x"})

@@ -145,8 +145,8 @@ Conversation messages are visible to every `canVerify` user regardless of produc
 * `<app>` comes from the app map and must be the app of the case's route; a `src/web/**` path of another app is refused.
 * **Protected floor** (never writable by a role; `manifest.protected` adds to it): `playwright.config.ts`, `config/**`, `src/fixtures/**`, `src/api/core/**`, `**/*.db.ts`, `.github/**`, `.claude/**`, `.qa-tool/**`, `docs/**`, `env/**`, `mobile/**`, `scripts/**`, `eslint.config.mjs`, `tsconfig*.json`, `package.json`, `package-lock.json`, `bun.lock`, `.gitignore`, `.prettierrc*`, `.prettierignore`, `AGENTS.md`, `CLAUDE.md`. A role that needs one answers `BLOCKED` with `protected: <file>: <why>`.
 * **Insert-only exception**: the spec role may extend `src/fixtures/api.fixtures.ts` (to expose a contract client on its host fixture, AGENTS.md §5.11) by **adding lines only**: every original line must stay, unchanged and in order (`OnlyInserted`); the file must be served in full first; an added import may name only a contract file (`@api/rest/…`, `@api/graphql/…`, `@data/…`) and the import deny floor still applies. A `manifest.protected` pattern matching the file wins and keeps it protected.
-* **No blind rewrites**: modifying an existing file requires that this role conversation was served it unclipped (`servedFull`); an existing file over 20 KiB is read-only. Violations are refused replies.
-* Every file: `.ts`, ≤ 20 KiB, UTF-8, inside the worktree after `realpath`; ≤ 6 files per reply, ≤ 60 KiB in total.
+* **No blind rewrites**: rewriting an existing file with `FILE:` requires that this role conversation was served it unclipped (`servedFull`); an existing file over 20 KiB cannot be rewritten. Extending an existing file with `INSERT:` (§6.5) is not a rewrite: it needs neither a full read nor a small file. Violations are refused replies.
+* Every file: `.ts`, ≤ 20 KiB, UTF-8, inside the worktree after `realpath`; ≤ 6 files per reply, ≤ 60 KiB in total. For an `INSERT:` file the 20 KiB and 60 KiB count the added bytes only.
 * **Adapter guard**: `poolRepo.WriteFile` gains a role argument and re-checks this table and the floor itself (it does not trust `caseauto`); the catalog file is written only through a separate `WriteCatalog(ws, epicFile, content)` that accepts only `docs/test-catalog/*.md`. The `runnableSpec` check stays for v1.
 - Mandatory split: a file over 20 KiB is refused, and from then on every file of that role conversation must be at most 10 KiB.
 
@@ -175,6 +175,46 @@ All v1 `forbidden` patterns, the dynamic-import rule and the literal-host rule, 
 For a file that existed at `prepare`, every check of this section applies only to what touches a line the role added or changed (a line diff against the `prepare` content); new files are checked whole. What an existing file already holds never refuses a write: before, one `child_process` import in a shared helper made that file impossible to extend. In a file that already runs processes, a changed line that names the process function (the `child_process` import, or a constant built from it such as `const run = promisify(execFile)`) or lies inside such a call is refused (`checkProcessUse`); calling the file's own helpers is not. Outside `tests/`, the `.only/.skip/…` row matches only the runner (`test.skip`, `testInfo.fail`), not a property of that name. With a coding policy the gates of §17.4 are added. The v2 spec prompt does not contain v1's `systemRules` line that allows `process.env.NAME`.
 
 A refused file never reaches the disk; the reason goes back to the same role as a refused reply (§7.1).
+
+### 6.5 INSERT: extend an existing file (amendment, 2026-12-28)
+
+**Problem.** A role could only write a whole file (`FILE:`), and an existing file over 20 KiB was read-only. A large kit (48 KiB) could never gain a method: a GraphQL case needed one and the contract slice answered `BLOCKED`, after spending its 64 KiB read budget trying to read the whole file. The insert-only rule of §6.2 did not help, because it still asks for the whole file.
+
+**Reply shape.** Next to `FILE:`, a result may hold `INSERT: <path>` blocks (slice, contract slice and spec roles; every place a `FILE:` may appear). The fenced block holds one or more hunks (at most 8):
+
+````text
+INSERT: src/api/graphql/sut-backend/encounter/encounter.kit.ts
+```ts
+<<<<<<< AFTER
+  /** The doses given today for one request. */
+=======
+  async giveAll(patient: Patient, doses: Dose[]) { … }
+>>>>>>> INSERT
+```
+````
+
+* `<<<<<<< AFTER` puts the new lines right after the anchor's last line, `<<<<<<< BEFORE` right before its first line. The anchor is 1–20 lines copied from the file, at least one of them non-blank; together they must occur exactly once in the file as it is now (lines compared without trailing whitespace). Two hunks may not insert at the same place. Anchors are matched against the file before the reply, not against the result of earlier hunks.
+* A path appears once per reply, as `FILE:` or as `INSERT:`. An `INSERT:` path counts as a written file (a slice `HANDOFF` lists it in `changed`).
+* Text outside a hunk, a hunk without `=======` or `>>>>>>> INSERT`, a blank anchor or a hunk without new lines is a refused reply (`ParseInsertHunks`).
+
+**Applying.** After `ParseRoleReply`, the machine first runs the path rules of `WriteGuardInsert` for the role (role table, floor, deny list, `.ts`), so that a refusal never says anything about a file the role may not write. It then reads the file from the job's worktree and applies the hunks (`ResolveInsert`): `Base` is the file before, `Content` the file after, `Added = len(Content) − len(Base)`, and `AddedLines` the exact mask of the inserted lines. A missing file (create it with `FILE:`), a file that cannot be read (not regular, over 1 MiB), an anchor that matches zero or several times, or a base over 512 KiB is a refused reply. Only then does `CheckReply` run, on the whole resulting file. The final newline of the file is kept (an anchor never matches the empty element after it), and on a CRLF file the inserted lines get CRLF too.
+
+**Checks** (`CheckReply`, an `INSERT:` file):
+
+* `WriteGuardInsert`: the role table, the protected floor and the deny list of §6.2, unchanged (`*.db.ts`, `src/fixtures/**`, `src/api/core/**` stay protected). The 20 KiB limit applies to `Added` per reply ("the INSERT adds N bytes; … send the rest in a later reply"); the reply's 60 KiB total sums `Added` for inserts. A too-large insert is refused, never turned into a split requirement; the 10 KiB split limit does not apply to inserts.
+* For a file that existed at `prepare`, neither `servedFull` nor the 20 KiB limit on the existing file applies to the slice and contract slice roles: the anchor shows the role read the place where it inserts.
+* The spec role keeps the §6.2 table: it extends only files this job created (and the host fixture). A shared helper that existed at `prepare` is other specs' code: added lines inside an existing function (an early `return`, a top-level statement) change its behaviour for every caller, which only-inserted does not prevent.
+* The host fixture (`InsertOnlyFiles`) keeps its own conditions under `INSERT:`: served in full first, and only it may add contract imports beyond the per-kind allow-list. Any other `INSERT:` gets the per-kind allow-list like a `FILE:` write.
+* A file this job created stays at most 20 KiB after an `INSERT:` (else `ErrSplitRequired`), as if written with `FILE:`.
+* `OnlyInserted(Base, Content)` holds by construction and is checked anyway. Source checks and policy gates judge exactly `AddedLines` (not the multiset `ChangedLines`, which would let an inserted copy of an existing line escape them); imports are judged against `Base`.
+
+**Writing.** `RepoV2.WriteRoleInsert(ws, role, guard, rel, base, data)`: the adapter re-checks `WriteGuardInsert` on `len(data) − len(base)`, that the file on disk is a regular file (never a symlink) still equal to `base`, and `OnlyInserted(base, data)`, then writes a temporary file beside it and renames it into place. `files[]` records `{path, role, insert: true}` for a file the job only extended. The per-file limit is per reply and is checked at write time; a resume re-checks an insert entry with the path rules and `OnlyInserted(prepare content, disk)`.
+
+**Review and spec prompts.** A changed file that the job only extended and that existed at `prepare` is served to the reviewer, and to the spec role in the approved layer, as an excerpt (`InsertExcerpt`): every added line marked `+` after its line number, 6 lines of context around it, `…` for the lines left out, clipped at 20 KiB and redacted through `ReadSession.ReadExcerptForPrompt` (same confinement, deny list and secret screen). The machine keeps the exact added-line mask per file (`mergeMask` over the job's inserts); after a resume the mask is gone and the excerpt falls back to `ChangedLines`. A whole-file serve would be clipped at 20 KiB and could hide the added lines. Files the job created stay at most 20 KiB and are served whole.
+
+**Code.** `caseauto/insert.go` (`ParseInsertHunks`, `ApplyInserts`/`applyInserts`, `ResolveInsert`, `mergeMask`, `InsertExcerpt`), `caseauto/rules_v2.go` (`WriteGuardInsert`, the `INSERT` marker, `checkOne`), `caseauto/machine_v2.go` (`resolveInserts`, `write`, `serveInsertExcerpt`, resume), `caseauto/readproto.go` (`ReadExcerptForPrompt`), `api/case_automation_v2.go` (`poolRepo.WriteRoleInsert`). Tests: `caseauto/insert_test.go` (parser, anchors, mask, line endings, scope, imports, host fixture, a contract slice extending a 48 KiB kit end to end) and `api/case_automation_v2_test.go` (`TestPoolRepoV2WriteRoleInsert`).
+
+**Not covered.** Changing or removing existing lines of a large file (a general edit); `*.db.ts` and the import deny floor for DB helpers (a spec still cannot import a reader of a `*.db.ts` file); a merge conflict in a file over 20 KiB (conflict resolution still hands it to a person).
 
 ## 7. State machine (`agent_version = 2`)
 
@@ -299,6 +339,8 @@ None open. Answered by the product owner on 2026-12-04:
 Rev 1 → rev 2 (zero-context review, 2026-12-04): import allow-list kept per kind with a deny floor (B1); no blind rewrites, unclipped reads in write scope (B2); counter table and per-call cap (M3, M12); `blocked` step (M4); no auto-merge for v2 stated (M5); `RepeatVerdict` and v1 skip regex kept (M6); changed-file checks with a baseline, mobile excluded, catalog table aligned and format-checked (M7); explicit standards file list, larger deny list, refusing secret screen, read-result visibility, honest §11 (M8); adapter guard, `WriteCatalog`, resume re-check (M9); spec role creates only, `*.db.ts` protected, `process.env` refused outright (M10); one v2 create per product (M11); nits: GREP truncation and symlinks, no network claim, check before every run, link base, pinned read-only worktrees.
 
 Rev 2 → rev 3 (second round): version decided at enqueue and v2 creates queued per product instead of a 409 (N1); prompt assembly order and per-role `always` sections (N2); typecheck-only baseline with empty `files`, lint/format baseline per modified file, page-object lint on changed lines (N3); read results stored as stubs instead of a visibility rule that could not work (M8); `alignCaseTable` exported and gate re-run; v1 `process.env` prompt line dropped for v2; read-root SHAs recorded.
+
+Rev 3 → INSERT amendment (2026-12-28): §6.5 added after a contract slice answered `BLOCKED` for a 48 KiB kit; §6.2 "no blind rewrites" and the per-file limit now name the `INSERT:` exception. Zero-context review (1 blocker, 6 major, 4 nits) resolved: the contract-import allowance stays with the host fixture (B); path rules before the read (M1); the host fixture keeps "served in full" (M2); the spec role extends only files the job created (M3); an exact added-line mask for the excerpt and the source checks (M4); resume checks per-reply limits at write time only (M5); created files stay ≤ 20 KiB (M6); final newline, CRLF, a distinct unreadable-file message, an atomic adapter write and code references (nits).
 
 ## 17. Coding policy (amendment, 2026-12-25)
 
