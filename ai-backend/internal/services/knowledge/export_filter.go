@@ -4,16 +4,50 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // Spec: docs/designs/MODULE_CHECKLIST_EXPORT.md, "Scope and Prod since".
 
-// Export scopes.
+// Export scopes. Any other scope is a comma list of status scopes in ScopeStatuses order, as
+// ParseScope returns it ("prod,dev-done").
 const (
 	ScopeAll  = "all"
 	ScopeProd = "prod"
 )
+
+// scopeStatus maps a scope word to its release status, in canonical order. UNKNOWN has no word:
+// those rows are only in the full export.
+var scopeStatus = []struct{ word, status string }{
+	{ScopeProd, "PROD"},
+	{"dev-done", "DEV-DONE"},
+	{"in-progress", "IN-PROGRESS"},
+	{"not-started", "NOT-STARTED"},
+}
+
+// ParseScope normalises a scope parameter: "" and "all" are ScopeAll, otherwise a comma list of
+// status words becomes one in canonical order without duplicates. ok is false for anything else.
+func ParseScope(s string) (scope string, ok bool) {
+	if s == "" || s == ScopeAll {
+		return ScopeAll, true
+	}
+	want := map[string]bool{}
+	for _, w := range strings.Split(s, ",") {
+		want[w] = true
+	}
+	var out []string
+	for _, x := range scopeStatus {
+		if want[x.word] {
+			out = append(out, x.word)
+			delete(want, x.word)
+		}
+	}
+	if len(want) > 0 {
+		return "", false
+	}
+	return strings.Join(out, ","), true
+}
 
 // ProdSince is a parsed "Prod since" cell. Months are "YYYY-MM"; From == "" means open start
 // ("<YYYY-MM": before To's next month), Unknown means "?" (in production, date unknown).
@@ -67,7 +101,7 @@ func ParseProdSince(s string) (ProdSince, error) {
 // ChecklistFilter selects the rows of an export. From/To are "YYYY-MM" or "" (open); a range is
 // only meaningful with ScopeProd.
 type ChecklistFilter struct {
-	Scope    string // ScopeAll ("" means the same) or ScopeProd
+	Scope    string // ScopeAll ("" means the same), ScopeProd or another ParseScope result
 	From, To string
 	// UndatedOnly keeps only the PROD rows without a known Prod since period (?, empty or
 	// unparsable). ScopeProd only, never together with a range.
@@ -76,6 +110,25 @@ type ChecklistFilter struct {
 	ShowDevPeriod bool
 	// HideCheck leaves out the Cek (manual tick box) column in every format. Any scope.
 	HideCheck bool
+	// ShowProgress adds the PROD / Non-PROD percentages to the PDF. Any scope; the percentages
+	// always cover the whole catalogue.
+	ShowProgress bool
+}
+
+// statuses are the release statuses the scope selects; nil for the full export.
+func (f ChecklistFilter) statuses() []string {
+	if f.Scope == "" || f.Scope == ScopeAll {
+		return nil
+	}
+	var out []string
+	for _, w := range strings.Split(f.Scope, ",") {
+		for _, x := range scopeStatus {
+			if x.word == w {
+				out = append(out, x.status)
+			}
+		}
+	}
+	return out
 }
 
 // Ranged reports whether the filter has a Prod since range.
@@ -90,14 +143,17 @@ func (f ChecklistFilter) variant() string {
 	if f.ShowDevPeriod {
 		v += "/devperiod"
 	}
+	if f.ShowProgress {
+		v += "/progress"
+	}
 	return v
 }
 
 func (f ChecklistFilter) scopeVariant() string {
-	if f.Scope != ScopeProd {
+	if f.statuses() == nil {
 		return ""
 	}
-	v := "/prod"
+	v := "/" + strings.ReplaceAll(f.Scope, ",", "-")
 	if f.UndatedOnly {
 		return v + "-undated"
 	}
@@ -119,13 +175,17 @@ func (f ChecklistFilter) overlaps(p ProdSince) bool {
 	return (p.From == "" || f.To == "" || p.From <= f.To) && (f.From == "" || p.To >= f.From)
 }
 
-// FilterChecklist returns a copy of snap holding only the rows the filter selects. With ScopeProd
-// only PROD rows stay; with a range only PROD rows whose period overlaps it stay, and PROD rows with
+// FilterChecklist returns a copy of snap holding only the rows the filter selects. With a status
+// scope only rows of those statuses stay; with a range only PROD rows whose period overlaps it stay, and PROD rows with
 // an unknown or missing period are counted in ExcludedUnknown. Empty modules and parts are dropped.
 func FilterChecklist(snap *ChecklistSnapshot, f ChecklistFilter) *ChecklistSnapshot {
 	out := *snap
 	out.Filter = f
-	if f.Scope != ScopeProd {
+	if f.ShowProgress {
+		out.Progress = progressOf(snap.Parts) // before any row is dropped
+	}
+	statuses := f.statuses()
+	if statuses == nil {
 		out.Filter.Scope = ScopeAll
 		return &out
 	}
@@ -136,7 +196,7 @@ func FilterChecklist(snap *ChecklistSnapshot, f ChecklistFilter) *ChecklistSnaps
 		for _, m := range p.Modules {
 			nm := ChecklistModule{Code: m.Code, Name: m.Name}
 			for _, r := range m.Rows {
-				if r.Status != "PROD" {
+				if !slices.Contains(statuses, r.Status) {
 					continue
 				}
 				if f.UndatedOnly {
@@ -201,8 +261,12 @@ func prodSinceText(raw string) string {
 // scopeText describes the filter for the export header ("" for the full export).
 func scopeText(snap *ChecklistSnapshot) string {
 	f := snap.Filter
-	if f.Scope != ScopeProd {
+	statuses := f.statuses()
+	if statuses == nil {
 		return ""
+	}
+	if f.Scope != ScopeProd {
+		return "Hanya fitur berstatus " + strings.Join(statuses, ", ")
 	}
 	if f.UndatedOnly {
 		return "Hanya fitur PROD yang tanggal rilisnya (Prod sejak) belum diketahui"

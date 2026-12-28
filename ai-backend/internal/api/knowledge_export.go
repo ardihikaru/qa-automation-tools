@@ -60,6 +60,10 @@ func (r *Router) handleChecklistExport(w http.ResponseWriter, req *http.Request,
 		writeJSONError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if q.Filter.ShowProgress && q.Format != "pdf" {
+		writeJSONError(w, http.StatusBadRequest, "progress needs format=pdf")
+		return
+	}
 	if r.exports == nil {
 		// 404 comes before 503: an unknown product is not "storage not configured".
 		if err := r.kb.ProductExists(req.Context(), pid); errors.Is(err, knowledge.ErrNotFound) {
@@ -85,9 +89,10 @@ func (r *Router) handleChecklistExport(w http.ResponseWriter, req *http.Request,
 	_, _ = w.Write(res.Body)
 }
 
-// parseChecklistFilter reads scope (all|prod, default all), since_from and since_to (YYYY-MM,
+// parseChecklistFilter reads scope (all, the default, or a comma list of prod, dev-done,
+// in-progress and not-started), since_from and since_to (YYYY-MM,
 // optional, only with scope=prod, from <= to), prod_since=unknown (only with scope=prod and no
-// range: PROD rows without a known date) and check_column. It returns a 400 message, or "".
+// range: PROD rows without a known date), check_column, dev_period and progress. It returns a 400 message, or "".
 func parseChecklistFilter(req *http.Request, f *knowledge.ChecklistFilter) string {
 	qv := req.URL.Query()
 	for _, k := range []string{"scope", "since_from", "since_to", "prod_since"} {
@@ -95,13 +100,9 @@ func parseChecklistFilter(req *http.Request, f *knowledge.ChecklistFilter) strin
 			return k + " must be given once"
 		}
 	}
-	switch qv.Get("scope") {
-	case "", knowledge.ScopeAll:
-		f.Scope = knowledge.ScopeAll
-	case knowledge.ScopeProd:
-		f.Scope = knowledge.ScopeProd
-	default:
-		return "scope must be all or prod"
+	var ok bool
+	if f.Scope, ok = knowledge.ParseScope(qv.Get("scope")); !ok {
+		return "scope must be all or a comma list of prod, dev-done, in-progress and not-started"
 	}
 	f.From, f.To = qv.Get("since_from"), qv.Get("since_to")
 	for _, m := range []string{f.From, f.To} {
@@ -137,6 +138,9 @@ func parseChecklistFilter(req *http.Request, f *knowledge.ChecklistFilter) strin
 	}
 	if f.ShowDevPeriod, ok = strictBool(req, "dev_period"); !ok {
 		return "dev_period must be 0, 1, true or false"
+	}
+	if f.ShowProgress, ok = strictBool(req, "progress"); !ok {
+		return "progress must be 0, 1, true or false"
 	}
 	return ""
 }

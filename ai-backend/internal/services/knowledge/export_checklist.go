@@ -72,15 +72,84 @@ type ChecklistSnapshot struct {
 	// full export. ExcludedUnknown counts PROD rows a ranged filter left out for lack of a period.
 	Filter          ChecklistFilter
 	ExcludedUnknown int
+	// Progress has the status counts of every part of the whole catalogue, whatever the scope
+	// (FilterChecklist sets it when Filter.ShowProgress is on, else nil).
+	Progress []PartProgress
 }
 
-// statusColumns are the status columns of the summary tables. A PROD export has none: every
-// feature is PROD, so the Fitur count already says it.
-func (s *ChecklistSnapshot) statusColumns() []string {
-	if s.Filter.Scope == ScopeProd {
-		return nil
+// PartProgress is a part of the unfiltered catalogue and its feature counts in ReleaseStatuses order.
+type PartProgress struct {
+	Code, Name string
+	Counts     []int
+}
+
+func progressOf(parts []ChecklistPart) []PartProgress {
+	out := make([]PartProgress, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, PartProgress{Code: p.Code, Name: p.Name, Counts: statusCounts(partRows(p))})
 	}
-	return ReleaseStatuses
+	return out
+}
+
+// progressTotal sums the counts of all parts.
+func progressTotal(ps []PartProgress) []int {
+	out := make([]int, len(ReleaseStatuses))
+	for _, p := range ps {
+		for i, n := range p.Counts {
+			out[i] += n
+		}
+	}
+	return out
+}
+
+// prodSplit returns the PROD and Non-PROD counts; every status but PROD, UNKNOWN included, is Non-PROD.
+func prodSplit(counts []int) (prod, non int) {
+	for i, n := range counts {
+		if ReleaseStatuses[i] == "PROD" {
+			prod += n
+		} else {
+			non += n
+		}
+	}
+	return prod, non
+}
+
+// permille is n/total in tenths of a percent, rounded, but 0 and 1000 only when exact.
+func permille(n, total int) int {
+	switch {
+	case total == 0 || n == 0:
+		return 0
+	case n == total:
+		return 1000
+	}
+	return min(max((n*2000+total)/(2*total), 1), 999)
+}
+
+// permilleText formats tenths of a percent the Indonesian way: 625 -> "62,5%".
+func permilleText(pm int) string { return fmt.Sprintf("%d,%d%%", pm/10, pm%10) }
+
+// splitText returns the PROD and Non-PROD percentages, which always add up to 100 ("–" when there
+// are no features).
+func splitText(counts []int) (prod, non string) {
+	a, b := prodSplit(counts)
+	if a+b == 0 {
+		return "–", "–"
+	}
+	pm := permille(a, a+b)
+	return permilleText(pm), permilleText(1000 - pm)
+}
+
+// statusColumns are the status columns of the summary tables: the statuses of the scope. A
+// one-status export has none: the Fitur count already says it.
+func (s *ChecklistSnapshot) statusColumns() []string {
+	switch st := s.Filter.statuses(); len(st) {
+	case 0:
+		return ReleaseStatuses
+	case 1:
+		return nil
+	default:
+		return st
+	}
 }
 
 // statusCountsFor counts rows per status in cols order (a status outside the five counts as UNKNOWN).

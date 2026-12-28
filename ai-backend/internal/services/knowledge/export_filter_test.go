@@ -318,3 +318,86 @@ func TestPDFDevPeriodFits(t *testing.T) {
 		}
 	}
 }
+
+func TestParseScope(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "all", "all": "all", "prod": "prod", "dev-done,prod": "prod,dev-done", "prod,prod": "prod",
+		"not-started,in-progress,dev-done,prod": "prod,dev-done,in-progress,not-started",
+	} {
+		if got, ok := ParseScope(in); !ok || got != want {
+			t.Errorf("ParseScope(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"PROD", "all,prod", "prod,", ",", "prod, dev-done", "unknown"} {
+		if _, ok := ParseScope(in); ok {
+			t.Errorf("ParseScope(%q) accepted", in)
+		}
+	}
+}
+
+// Several statuses keep exactly those rows, legend entries and summary columns.
+func TestMultiStatusScope(t *testing.T) {
+	src := filterFixture()
+	src.Parts[1].Modules[0].Rows = append(src.Parts[1].Modules[0].Rows, ChecklistRow{ID: "B01.02", Status: "UNKNOWN"})
+	f := ChecklistFilter{Scope: "dev-done,in-progress"}
+	got := FilterChecklist(src, f)
+	if ids(got) != "A01.07,B01.01" || scopeText(got) != "Hanya fitur berstatus DEV-DONE, IN-PROGRESS" || f.variant() != "/dev-done-in-progress" {
+		t.Errorf("rows %q text %q variant %q", ids(got), scopeText(got), f.variant())
+	}
+	pdf := string(render(t, got, "pdf", false))
+	if !strings.Contains(pdf, "Legenda Status") || strings.Contains(pdf, "NOT-STARTED") || strings.Contains(pdf, "UNKNOWN") || strings.Contains(pdf, "Progres Keseluruhan") {
+		t.Error("PDF legend/columns do not follow the scope")
+	}
+	_, rows := xlsxDump(t, render(t, got, "xlsx", false))
+	if h := strings.Join(rows["Ringkasan"][3], ","); h != "Kode,Nama,Modul,Fitur,DEV-DONE,IN-PROGRESS" {
+		t.Errorf("xlsx summary head = %q", h)
+	}
+	if one := FilterChecklist(src, ChecklistFilter{Scope: "in-progress"}); ids(one) != "B01.01" || one.statusColumns() != nil {
+		t.Errorf("one status: %q %v", ids(one), one.statusColumns())
+	}
+}
+
+// The percentages cover the whole catalogue whatever the scope, and list parts without a selected row.
+func TestProgress(t *testing.T) {
+	src := filterFixture()
+	src.Parts[1].Modules[0].Rows = append(src.Parts[1].Modules[0].Rows, ChecklistRow{ID: "B01.02", Status: "UNKNOWN"})
+	for _, scope := range []string{ScopeAll, ScopeProd, "prod,dev-done"} {
+		f := ChecklistFilter{Scope: scope, ShowProgress: true}
+		pdf := string(render(t, FilterChecklist(src, f), "pdf", false))
+		for _, s := range []string{"Progres Keseluruhan", `PROD: 6 fitur \(66,7%\)`, `Non-PROD: 3 fitur \(33,3%\)`, `UNKNOWN 1 \(11,1%\)`, "85,7%", "14,3%", "0,0%", "100,0%", "B \x97 PB", "% Non-PROD"} {
+			if !strings.Contains(pdf, s) {
+				t.Errorf("scope %s: PDF lacks %q", scope, s)
+			}
+		}
+		if strings.Contains(pdf, "seluruh katalog") != (scope != ScopeAll) {
+			t.Errorf("scope %s: catalogue note", scope)
+		}
+	}
+	if (ChecklistFilter{Scope: ScopeProd, ShowProgress: true}).variant() != "/prod/progress" {
+		t.Error("variant")
+	}
+	// An empty catalogue renders, without a percentage.
+	pdf := string(render(t, FilterChecklist(&ChecklistSnapshot{ProductName: "P"}, ChecklistFilter{ShowProgress: true}), "pdf", false))
+	if !strings.Contains(pdf, "PROD: 0 fitur") {
+		t.Error("empty catalogue")
+	}
+}
+
+func TestSplitText(t *testing.T) {
+	for _, c := range []struct {
+		prod, dev, unknown int
+		a, b               string
+	}{
+		{5, 2, 1, "62,5%", "37,5%"},
+		{1, 2, 0, "33,3%", "66,7%"},
+		{9999, 1, 0, "99,9%", "0,1%"}, // never 100% unless it is
+		{1, 9999, 0, "0,1%", "99,9%"},
+		{3, 0, 0, "100,0%", "0,0%"},
+		{0, 0, 3, "0,0%", "100,0%"},
+		{0, 0, 0, "–", "–"},
+	} {
+		if a, b := splitText([]int{c.prod, c.dev, 0, 0, c.unknown}); a != c.a || b != c.b {
+			t.Errorf("%+v: got %s / %s", c, a, b)
+		}
+	}
+}

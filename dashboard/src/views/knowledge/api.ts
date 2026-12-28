@@ -998,22 +998,25 @@ export const cancelEpicBatch = (id: string) => api<EpicBatch>(`/api/epic-batches
 // ---- module checklist export (docs/designs/MODULE_CHECKLIST_EXPORT.md) ----
 
 export type ChecklistFormat = 'pdf' | 'xlsx' | 'csv';
-/** all = every feature; prod = PROD features only, optionally those whose "Prod since" overlaps [sinceFrom, sinceTo]. */
-export type ChecklistScope = 'all' | 'prod';
+export type ChecklistStatus = 'prod' | 'dev-done' | 'in-progress' | 'not-started';
+/** all = every feature; a list = features with one of those statuses. */
+export type ChecklistScope = 'all' | ChecklistStatus[];
 export type ChecklistCache = 'hit' | 'miss' | 'regenerated' | 'bypass';
 
 export interface ChecklistOptions {
   format: ChecklistFormat;
   scope?: ChecklistScope;
-  /** YYYY-MM, only with scope 'prod'; empty = open. */
+  /** YYYY-MM, only with scope ['prod']: features whose "Prod since" overlaps the period; empty = open. */
   sinceFrom?: string;
   sinceTo?: string;
-  /** 'unknown': only PROD features without a known Prod sejak (scope 'prod', no period). */
+  /** 'unknown': only PROD features without a known Prod sejak (scope ['prod'], no period). */
   prodSince?: 'unknown';
   /** false leaves out the Cek (manual tick box) column; default true. */
   checkColumn?: boolean;
   /** true adds the "Periode pelaksanaan" (development period) column. */
   devPeriod?: boolean;
+  /** true adds the PROD / Non-PROD percentages of the whole catalogue (PDF only). */
+  progress?: boolean;
   lastUpdate: boolean;
   force: boolean;
 }
@@ -1025,14 +1028,15 @@ export interface ChecklistOptions {
  */
 export async function downloadChecklist(pid: number, opts: ChecklistOptions, signal?: AbortSignal): Promise<ChecklistCache | null> {
   const qs = new URLSearchParams({ format: opts.format, last_update: opts.lastUpdate ? '1' : '0', force: opts.force ? '1' : '0' });
-  if (opts.scope === 'prod') {
-    qs.set('scope', 'prod');
+  if (opts.scope && opts.scope !== 'all') {
+    qs.set('scope', opts.scope.join(','));
     if (opts.sinceFrom) qs.set('since_from', opts.sinceFrom);
     if (opts.sinceTo) qs.set('since_to', opts.sinceTo);
     if (opts.prodSince === 'unknown') qs.set('prod_since', 'unknown');
   }
   if (opts.checkColumn === false) qs.set('check_column', '0');
   if (opts.devPeriod) qs.set('dev_period', '1');
+  if (opts.progress && opts.format === 'pdf') qs.set('progress', '1');
   const res = await fetch(`/api/products/${pid}/knowledge/exports/modules-checklist?${qs}`, { credentials: 'include', signal });
   if (!res.ok) {
     let body: Record<string, unknown> = {};
