@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -193,7 +194,7 @@ func (f *fakeRepo) ReadFile(_ Workspace, rel string) ([]byte, error) {
 	if s, ok := f.files[rel]; ok {
 		return []byte(s), nil
 	}
-	return nil, errors.New("missing")
+	return nil, fmt.Errorf("missing: %w", os.ErrNotExist)
 }
 func (f *fakeRepo) ListSpecs(Workspace) ([]string, error) {
 	var out []string

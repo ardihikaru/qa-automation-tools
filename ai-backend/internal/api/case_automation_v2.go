@@ -8,6 +8,7 @@ package api
 // (navigation map) and the per-product queue (decision 10).
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -153,6 +154,56 @@ func (p *poolRepo) WriteRoleFile(ws caseauto.Workspace, role string, g caseauto.
 		return fmt.Errorf("refusing to write %s: %v", rel, err)
 	}
 	return writeConfinedFile(p.project(ws), rel, data)
+}
+
+// WriteRoleInsert is the adapter guard of an INSERT (§6.5): it re-checks WriteGuardInsert on the
+// added bytes, that the file on disk is still base (nothing changed it since the reply was
+// resolved) and that data only adds lines to it, then writes inside the worktree only.
+func (p *poolRepo) WriteRoleInsert(ws caseauto.Workspace, role string, g caseauto.GuardScope, rel string, base, data []byte) error {
+	if err := caseauto.WriteGuardInsert(role, rel, len(data)-len(base), g); err != nil {
+		return fmt.Errorf("refusing to write %s: %v", rel, err)
+	}
+	abs, err := confined(p.project(ws), rel)
+	if err != nil {
+		return err
+	}
+	// The file must be a regular file (never a symlink) that still holds exactly base.
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return fmt.Errorf("refusing to write %s: %v", rel, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing to write %s: not a regular file", rel)
+	}
+	cur, err := os.ReadFile(abs)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(cur, base) {
+		return fmt.Errorf("refusing to write %s: the file changed since the INSERT was applied", rel)
+	}
+	if err := caseauto.OnlyInserted(string(base), string(data)); err != nil {
+		return fmt.Errorf("refusing to write %s: %v", rel, err)
+	}
+	// Write a temporary file beside it and rename it into place, so a crash never leaves the
+	// (possibly large) file truncated.
+	tmp, err := os.CreateTemp(filepath.Dir(abs), ".qa-insert-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(fi.Mode().Perm()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), abs)
 }
 
 // DeleteRoleFile deletes one existing role file after the same guard as WriteRoleFile, inside

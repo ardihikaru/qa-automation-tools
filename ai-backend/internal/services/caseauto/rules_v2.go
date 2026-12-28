@@ -44,6 +44,11 @@ func checkSplit(files []GeneratedFile, required bool) error {
 	}
 	// Report the first file over the active limit.
 	for _, f := range files {
+		// An INSERT that adds too much is refused by WriteGuardInsert's own message, not split; the
+		// 10 KiB split limit does not apply to INSERT (§6.5).
+		if f.Insert {
+			continue
+		}
 		if len(f.Content) > limit {
 			return fmt.Errorf("%w: %s is %d bytes, over %d KiB: you MUST split it into files of at most %d KiB each (at most %d files and %d KiB per reply). %s",
 				ErrSplitRequired, Clip(f.Path, 120), len(f.Content), limit>>10, MaxSplitChunkBytes>>10, MaxReplyFiles, MaxReplyTotalBytes>>10, splitHowTo)
@@ -220,6 +225,28 @@ type GuardScope struct {
 // except *.db.ts). It does not know which files existed at prepare or were served in full;
 // CheckReply adds those rules. The repo adapter calls it again before every write.
 func WriteGuard(role, rel string, size int, g GuardScope) error {
+	return writeGuard(role, rel, size, g)
+}
+
+// WriteGuardInsert is WriteGuard for an INSERT (§6.5): size is the number of added bytes, so the
+// 20 KiB limit applies to what the role adds and not to the file it extends. The role table, the
+// protected floor and the deny list apply unchanged.
+func WriteGuardInsert(role, rel string, added int, g GuardScope) error {
+	if added <= 0 {
+		return fmt.Errorf("%s: an INSERT must add at least one line", Clip(rel, 120))
+	}
+	// The path rules first (role table, floor, deny list, .ts), then the size of the addition.
+	if err := writeGuard(role, rel, 0, g); err != nil {
+		return err
+	}
+	if added > MaxWriteFileBytes {
+		return fmt.Errorf("%s: the INSERT adds %d bytes; at most %d KiB per file per reply: send the rest in a later reply", rel, added, MaxWriteFileBytes>>10)
+	}
+	return nil
+}
+
+// writeGuard is the shared body of WriteGuard and WriteGuardInsert.
+func writeGuard(role, rel string, size int, g GuardScope) error {
 	if err := CleanRel(rel, false); err != nil {
 		return fmt.Errorf("%s: %v", Clip(rel, 120), err)
 	}
@@ -485,30 +512,31 @@ func (r *RoleReply) SpecFile(code string) GeneratedFile {
 var (
 	// markerLineRe matches a bare HANDOFF:/REVIEW: marker line (the canonical form).
 	markerLineRe = regexp.MustCompile(`^[ \t]*(HANDOFF|REVIEW):[ \t]*$`)
-	// fileMarkRe matches a bare "FILE: <path>" marker line (the canonical form).
-	fileMarkRe = regexp.MustCompile(`^[ \t]*FILE:[ \t]*(\S+)[ \t]*$`)
+	// fileMarkRe matches a bare "FILE: <path>" or "INSERT: <path>" marker line (the canonical
+	// form); group 1 is the marker, group 2 the path.
+	fileMarkRe = regexp.MustCompile(`^[ \t]*(FILE|INSERT):[ \t]*(\S+)[ \t]*$`)
 	// fenceOpenRe matches the opening line of a fenced block, with an optional language tag.
 	fenceOpenRe = regexp.MustCompile("^[ \t]*```[A-Za-z]*[ \t]*$")
 	// fenceCloseRe matches the closing line of a fenced block.
 	fenceCloseRe = regexp.MustCompile("^[ \t]*```[ \t]*$")
 	// decoratedMarkRe matches a marker wrapped in Markdown decoration ("### REVIEW:", "**FILE:** `a.ts`",
 	// "REVIEW: ```json"); group 1 is the marker, group 2 the rest of the line.
-	decoratedMarkRe = regexp.MustCompile("^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*)?[*_`]*(FILE|HANDOFF|REVIEW)[*_`]*:[*_`]*[ \t]*(.*?)[ \t]*$")
+	decoratedMarkRe = regexp.MustCompile("^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*)?[*_`]*(FILE|INSERT|HANDOFF|REVIEW)[*_`]*:[*_`]*[ \t]*(.*?)[ \t]*$")
 	// inlineFenceRe splits "<rest>```lang" so a marker line may carry its own fence opening.
 	inlineFenceRe = regexp.MustCompile("^(.*?)[ \t]*```([A-Za-z]*)$")
 )
 
 // replyBlock is one "MARKER line + fenced block" pair, or an unmarked (orphan) fenced block.
 type replyBlock struct {
-	marker string // FILE | HANDOFF | REVIEW, or "" for an orphan block
-	path   string // FILE only
+	marker string // FILE | INSERT | HANDOFF | REVIEW, or "" for an orphan block
+	path   string // FILE and INSERT only
 	body   string
 }
 
 // markerLine is the result of resolving one line outside a fenced block into a marker.
 type markerLine struct {
-	marker string // FILE | HANDOFF | REVIEW
-	path   string // FILE only
+	marker string // FILE | INSERT | HANDOFF | REVIEW
+	path   string // FILE and INSERT only
 	fence  bool   // true when the fence opening sits on the marker line itself
 	loose  bool   // true when the canonical form did not match and normalisation was needed
 }
@@ -517,9 +545,9 @@ type markerLine struct {
 // form and the usual Markdown variants (heading, bold, inline code, a fence on the same line).
 // A marker line carrying other prose ("REVIEW: looks fine") is not a marker.
 func resolveMarker(l string) (markerLine, bool) {
-	// The canonical FILE: form needs no normalisation.
+	// The canonical FILE:/INSERT: form needs no normalisation.
 	if m := fileMarkRe.FindStringSubmatch(l); m != nil {
-		return markerLine{marker: "FILE", path: m[1]}, true
+		return markerLine{marker: m[1], path: m[2]}, true
 	}
 	// The canonical HANDOFF:/REVIEW: form needs no normalisation.
 	if m := markerLineRe.FindStringSubmatch(l); m != nil {
@@ -539,8 +567,8 @@ func resolveMarker(l string) (markerLine, bool) {
 	}
 	// Drop Markdown emphasis and inline-code wrapping around the remainder.
 	rest = strings.Trim(strings.TrimSpace(rest), "*_`")
-	if out.marker == "FILE" {
-		// A FILE marker needs exactly one path token.
+	if out.marker == "FILE" || out.marker == "INSERT" {
+		// A FILE/INSERT marker needs exactly one path token.
 		if rest == "" || strings.ContainsAny(rest, " \t") {
 			return markerLine{}, false
 		}
@@ -614,8 +642,8 @@ func splitBlocks(reply string) (blocks []replyBlock, notes []string, err error) 
 // label names a block in error messages.
 func (b *replyBlock) label() string {
 	switch b.marker {
-	case "FILE":
-		return "FILE: " + Clip(b.path, 120)
+	case "FILE", "INSERT":
+		return b.marker + ": " + Clip(b.path, 120)
 	case "":
 		return "an unmarked block"
 	}
@@ -667,10 +695,22 @@ func ParseRoleReply(role, reply, code, kind string) (*RoleReply, error) {
 			orphans = append(orphans, b.body)
 		case "FILE":
 			if seen[b.path] {
-				return nil, fmt.Errorf("FILE: %s appears twice", Clip(b.path, 120))
+				return nil, fmt.Errorf("FILE: %s appears twice (as FILE: or INSERT:)", Clip(b.path, 120))
 			}
 			seen[b.path] = true
 			r.Files = append(r.Files, GeneratedFile{Path: b.path, Content: b.body + "\n"})
+		case "INSERT":
+			// An INSERT block names a file once, and never together with a FILE: of the same path.
+			if seen[b.path] {
+				return nil, fmt.Errorf("%s appears twice (as FILE: or INSERT:)", Clip(b.path, 120))
+			}
+			seen[b.path] = true
+			// The hunks are parsed now; the machine applies them to the file before the checks.
+			hunks, herr := ParseInsertHunks(b.path, b.body)
+			if herr != nil {
+				return nil, herr
+			}
+			r.Files = append(r.Files, GeneratedFile{Path: b.path, Insert: true, Hunks: hunks})
 		case "HANDOFF":
 			handoffs = append(handoffs, b.body)
 		case "REVIEW":
@@ -883,7 +923,8 @@ func CheckReply(files []GeneratedFile, wc WriteContext) error {
 	}
 	total := 0
 	for _, f := range files {
-		total += len(f.Content)
+		// An INSERT counts what it adds; a FILE counts its whole content.
+		total += writeSize(f)
 	}
 	if total > MaxReplyTotalBytes {
 		return fmt.Errorf("at most %d KiB per reply in total", MaxReplyTotalBytes>>10)
@@ -902,13 +943,22 @@ func CheckReply(files []GeneratedFile, wc WriteContext) error {
 	for _, f := range files {
 		var prev *string
 		var existing map[string]bool
-		if wc.Original != nil {
+		if f.Insert {
+			// An INSERT is judged against the file it extended, as it was right before.
+			s := f.Base
+			prev, existing = &s, importSet(s)
+		} else if wc.Original != nil {
 			if old, ok := wc.Original(f.Path); ok {
 				s := string(old)
 				prev, existing = &s, importSet(s)
 			}
 		}
-		broken = append(broken, policyViolations(f.Path, f.Content, checkedLines(prev, f.Content), existing, wc.Policy)...)
+		checked := checkedLines(prev, f.Content)
+		if f.Insert && f.AddedLines != nil {
+			// An INSERT knows exactly which lines it added.
+			checked = f.AddedLines
+		}
+		broken = append(broken, policyViolations(f.Path, f.Content, checked, existing, wc.Policy)...)
 	}
 	if len(broken) > 0 {
 		return joinViolations(broken)
@@ -917,7 +967,15 @@ func CheckReply(files []GeneratedFile, wc WriteContext) error {
 }
 
 func checkOne(f GeneratedFile, wc WriteContext) error {
-	if err := WriteGuard(wc.Role, f.Path, len(f.Content), wc.Guard); err != nil {
+	// An INSERT must have been applied to its file (ResolveInsert) before it can be judged.
+	if f.Insert && !f.Resolved {
+		return fmt.Errorf("%s: %w", f.Path, errInsertUnresolved)
+	}
+	guard := WriteGuard
+	if f.Insert {
+		guard = WriteGuardInsert
+	}
+	if err := guard(wc.Role, f.Path, writeSize(f), wc.Guard); err != nil {
 		return err
 	}
 	if wc.Role == RoleSpec && isCaseSpec(f.Path, wc.Guard) {
@@ -937,14 +995,39 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 	}
 	var old []byte
 	existed := false
-	if wc.Original != nil {
+	if f.Insert {
+		// An INSERT extends the file as it is now (it may already carry this job's earlier lines).
+		old, existed = []byte(f.Base), true
+	} else if wc.Original != nil {
 		old, existed = wc.Original(f.Path)
 	}
-	ins := insertOnly(wc.Role, f.Path, wc.Guard.Protected)
+	// fixture: a protected-floor file the spec role may extend (InsertOnlyFiles); it keeps its own
+	// conditions under INSERT too (served in full, contract imports only).
+	fixture := insertOnly(wc.Role, f.Path, wc.Guard.Protected)
+	ins := f.Insert || fixture
 	if ins && !existed {
 		return fmt.Errorf("%s does not exist: an insert-only file may only be extended", f.Path)
 	}
-	if existed {
+	if f.Insert {
+		atPrepare := false
+		if wc.Original != nil {
+			_, atPrepare = wc.Original(f.Path)
+		}
+		switch {
+		case fixture && !wc.ServedFull[f.Path]:
+			// The floor exception was granted on a full read; INSERT does not lift it.
+			return fmt.Errorf("%s exists: NEED it (served in full) before you extend it", f.Path)
+		case wc.Role == RoleSpec && atPrepare && !fixture:
+			// The spec role extends only what this job created (shared helpers are other specs' code).
+			return fmt.Errorf("%s exists: the spec role may only modify files this job created", f.Path)
+		case !atPrepare && len(c) > MaxWriteFileBytes:
+			// A file this job created stays within the per-file limit, as if written with FILE:.
+			return fmt.Errorf("%w: %s would grow to %d bytes, over %d KiB: a file this job created stays at most %d KiB; move the new code into a new file beside it", ErrSplitRequired, f.Path, len(c), MaxWriteFileBytes>>10, MaxWriteFileBytes>>10)
+		}
+	}
+	// An INSERT needs neither a full read nor a small file: it cannot change an existing line, and
+	// its anchors prove the role saw where it inserts. Only a FILE rewrite gets these checks.
+	if existed && !f.Insert {
 		switch {
 		case wc.Role == RoleSpec && !wc.Created[f.Path] && !ins:
 			return fmt.Errorf("%s exists: the spec role may only modify files this job created", f.Path)
@@ -972,7 +1055,10 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 		if err := OnlyInserted(string(old), c); err != nil {
 			return fmt.Errorf("%s: insert-only: %v", f.Path, err)
 		}
-		allowed = withContractImports(allowed, c)
+		// Only the host-fixture exception may add contract imports beyond the per-kind allow-list.
+		if fixture {
+			allowed = withContractImports(allowed, c)
+		}
 	}
 	if err := CheckImports(f.Path, c, kind, allowed, existing); err != nil {
 		return err
@@ -1005,6 +1091,10 @@ func checkOne(f GeneratedFile, wc WriteContext) error {
 	if existed {
 		s := string(old)
 		prev = &s
+	}
+	if f.Insert && f.AddedLines != nil {
+		// An INSERT is judged on exactly the lines it added.
+		return checkSource(f.Path, c, prev, f.AddedLines, wc.Validate.AllowedHosts)
 	}
 	return CheckSource(f.Path, c, prev, wc.Validate.AllowedHosts)
 }
@@ -1207,7 +1297,12 @@ var testSkipRe = regexp.MustCompile(`\b(?:test|it|describe|testInfo)\b[\w.()\s]*
 // triggers on a create/factory call in a checked line and is satisfied by a cleanup.add( anywhere
 // in the file.
 func CheckSource(rel, content string, old *string, allowedHosts []string) error {
-	checked := checkedLines(old, content)
+	return checkSource(rel, content, old, checkedLines(old, content), allowedHosts)
+}
+
+// checkSource is CheckSource with the judged lines given (checked, indexed like
+// strings.Split(content, "\n")).
+func checkSource(rel, content string, old *string, checked []bool, allowedHosts []string) error {
 	for _, fb := range forbidden {
 		if matchesChecked(fb.re, content, checked) {
 			return fmt.Errorf("%s: the file %s", rel, fb.why)

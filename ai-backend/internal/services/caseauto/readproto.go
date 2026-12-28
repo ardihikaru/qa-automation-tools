@@ -324,6 +324,21 @@ func (s *ReadSession) ReadForPrompt(rp RepoPath, max int) (string, bool, error) 
 	return s.cfg.Redact.Redact(text), full, nil
 }
 
+// ReadExcerptForPrompt reads rp like ReadForPrompt (confinement, deny list, secret screen) and
+// returns InsertExcerpt(base, file, mask): the lines a job added with context, clipped at max and
+// redacted. It does not count against the turn budget and never marks rp served in full.
+func (s *ReadSession) ReadExcerptForPrompt(rp RepoPath, base string, mask []bool, max int) (string, error) {
+	b, refusal := s.readFile(rp)
+	if refusal != "" {
+		return "", errors.New(strings.Trim(refusal, "[]"))
+	}
+	text := InsertExcerpt(base, string(b), mask)
+	if len(text) > max {
+		text = clipBytes(text, max) + fmt.Sprintf("\n[clipped at %d KiB of %d]", max>>10, len(text))
+	}
+	return s.cfg.Redact.Redact(text), nil
+}
+
 func (s *ReadSession) sha(repo string) string {
 	if c, ok := s.cfg.Checkouts[repo]; ok && c.SHA != "" {
 		return c.SHA

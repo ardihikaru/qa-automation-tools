@@ -217,3 +217,51 @@ func TestPoolRepoReadsManifest(t *testing.T) {
 		}
 	}
 }
+
+// TestPoolRepoV2WriteRoleInsert: the adapter writes an INSERT result into a file over 20 KiB only
+// when the file is still the base the reply was applied to and the result only adds lines.
+func TestPoolRepoV2WriteRoleInsert(t *testing.T) {
+	wt := t.TempDir()
+	p := &poolRepo{repo: &automationRepo{}}
+	ws := caseauto.Workspace{Dir: wt}
+	g := caseauto.GuardScope{Code: "TC-AB-001", Kind: "be", Lane: caseauto.LaneGraphQL, Contract: true}
+	const rel = "src/api/graphql/sut/user/user.kit.ts"
+	base := strings.Repeat("export const a = 1; // filler line of the large kit\n", 600)
+	if len(base) <= caseauto.MaxWriteFileBytes {
+		t.Fatalf("base is only %d bytes", len(base))
+	}
+	abs := filepath.Join(wt, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte(base), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	next := base + "export const b = 2;\n"
+	// A changed existing line, or a file that moved on since the INSERT was applied, is refused.
+	if err := p.WriteRoleInsert(ws, caseauto.RoleSlice, g, rel, []byte(base), []byte(strings.Replace(next, "a = 1", "a = 9", 1))); err == nil {
+		t.Error("a changed line was written")
+	}
+	if err := p.WriteRoleInsert(ws, caseauto.RoleSlice, g, rel, []byte(base+"x\n"), []byte(next+"x\n")); err == nil {
+		t.Error("an INSERT applied to a stale base was written")
+	}
+	// A protected path is refused whatever it adds.
+	if err := p.WriteRoleInsert(ws, caseauto.RoleSlice, g, "src/api/graphql/sut/user/user.db.ts", []byte(base), []byte(next)); err == nil {
+		t.Error("a *.db.ts file was extended")
+	}
+	// A symlink in place of the file is never written through.
+	link := filepath.Join(filepath.Dir(abs), "link.kit.ts")
+	if err := os.Symlink(abs, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteRoleInsert(ws, caseauto.RoleSlice, g, "src/api/graphql/sut/user/link.kit.ts", []byte(base), []byte(next)); err == nil {
+		t.Error("an INSERT was written through a symlink")
+	}
+	// The valid INSERT lands on disk.
+	if err := p.WriteRoleInsert(ws, caseauto.RoleSlice, g, rel, []byte(base), []byte(next)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(abs); string(b) != next {
+		t.Fatalf("the kit on disk is %d bytes", len(b))
+	}
+}
