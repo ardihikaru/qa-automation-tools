@@ -21,7 +21,7 @@ import (
 // Read protocol limits (§5.1).
 const (
 	MaxReadRequests      = 8        // requests per reply
-	MaxReadReplies       = 4        // request replies per role turn
+	MaxReadReplies       = 8        // request replies per role turn
 	MaxReadServedBytes   = 64 << 10 // bytes served per role turn
 	ReadClipBytes        = 12 << 10 // clip of a file outside the role's write scope
 	ReadFullBytes        = 20 << 10 // unclipped limit of a file inside the write scope
@@ -260,7 +260,7 @@ type ReadAnswer struct {
 }
 
 // Answer serves one request reply within the turn's budgets: at most 8 requests (later ones are
-// refused), at most 4 request replies and 64 KiB served per turn. After the budget, the next
+// refused), at most 8 request replies and 64 KiB served per turn. After the budget, the next
 // request reply is answered once with ReadBudgetSpent; a further one is Refused.
 func (s *ReadSession) Answer(reqs []ReadRequest) ReadAnswer {
 	if s.spent {
