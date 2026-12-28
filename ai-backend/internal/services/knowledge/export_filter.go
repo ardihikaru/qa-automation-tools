@@ -113,6 +113,8 @@ type ChecklistFilter struct {
 	// ShowProgress adds the PROD / Non-PROD percentages to the PDF. Any scope; the percentages
 	// always cover the whole catalogue.
 	ShowProgress bool
+	// HideTOC leaves the table of contents (Daftar Isi) out of the PDF. Any scope.
+	HideTOC bool
 }
 
 // statuses are the release statuses the scope selects; nil for the full export.
@@ -145,6 +147,9 @@ func (f ChecklistFilter) variant() string {
 	}
 	if f.ShowProgress {
 		v += "/progress"
+	}
+	if f.HideTOC {
+		v += "/notoc"
 	}
 	return v
 }

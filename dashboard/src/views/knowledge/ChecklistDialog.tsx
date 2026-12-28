@@ -55,6 +55,7 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
   const [checkColumn, setCheckColumn] = useState(true);
   const [devPeriod, setDevPeriod] = useState(false);
   const [progress, setProgress] = useState(false);
+  const [toc, setToc] = useState(true);
   const [lastUpdate, setLastUpdate] = useState(true);
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -111,6 +112,7 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
           checkColumn: selected ? checkColumn : true,
           devPeriod,
           progress,
+          toc,
           lastUpdate,
           force,
         },
@@ -225,11 +227,23 @@ export default function ChecklistDialog({ pid, onClose }: Props) {
         {format === 'pdf' && (
           <div>
             <label className="inline-flex items-center gap-2 text-sm text-gray-800">
+              <input type="checkbox" checked={toc} disabled={busy} onChange={(e) => setToc(e.target.checked)} aria-describedby="checklist-toc-help" />
+              Include the table of contents (Daftar Isi)
+            </label>
+            <p id="checklist-toc-help" className="text-xs text-gray-500 mt-1 ml-6">
+              Lists every part and module with its page number; click an entry to jump to that page.
+            </p>
+          </div>
+        )}
+
+        {format === 'pdf' && (
+          <div>
+            <label className="inline-flex items-center gap-2 text-sm text-gray-800">
               <input type="checkbox" checked={progress} disabled={busy} onChange={(e) => setProgress(e.target.checked)} aria-describedby="checklist-progress-help" />
               Add completion percentage (PROD vs Non-PROD)
             </label>
             <p id="checklist-progress-help" className="text-xs text-gray-500 mt-1 ml-6">
-              Shown overall and per part in Ringkasan Total. Always calculated from the whole catalogue, whatever the scope; Non-PROD is everything that is not in production yet.
+              Shown overall, per part in Ringkasan Total, and at the start of each part. Always calculated from the whole catalogue, whatever the scope; Non-PROD is everything that is not in production yet.
             </p>
           </div>
         )}
