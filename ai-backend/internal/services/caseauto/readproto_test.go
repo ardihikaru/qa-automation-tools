@@ -319,18 +319,18 @@ func TestReadBudgets(t *testing.T) {
 	if ans.Items[7].Status != ReadStatusFull || ans.Items[8].Status != ReadStatusRefused || ans.Items[9].Status != ReadStatusRefused {
 		t.Fatal("more than 8 requests served")
 	}
-	// Request replies 2..4 are served, the 5th gets "budget spent", the 6th is refused.
-	for i := 2; i <= 4; i++ {
+	// Request replies 2..MaxReadReplies are served, the next gets "budget spent", the one after is refused.
+	for i := 2; i <= MaxReadReplies; i++ {
 		if a := s.Answer([]ReadRequest{need("automation:AGENTS.md")}); a.BudgetSpent || a.Refused {
 			t.Fatalf("reply %d not served", i)
 		}
 	}
 	a := s.Answer([]ReadRequest{need("automation:AGENTS.md")})
 	if !a.BudgetSpent || a.Text != ReadBudgetSpent || len(a.Items) != 0 {
-		t.Fatalf("5th reply: %+v", a)
+		t.Fatalf("reply %d: %+v", MaxReadReplies+1, a)
 	}
 	if a := s.Answer([]ReadRequest{need("automation:AGENTS.md")}); !a.Refused {
-		t.Fatal("6th reply not refused")
+		t.Fatalf("reply %d not refused", MaxReadReplies+2)
 	}
 	// A new turn has a new budget; servedFull survives.
 	s.StartTurn()

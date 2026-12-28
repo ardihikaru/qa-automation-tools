@@ -1586,7 +1586,7 @@ func (v *v2) check(ctx context.Context) (string, error) {
 
 const sliceRules = `You are the SLICE role (Page Object slice, SOP phase 2) of an automated pipeline. You write or audit the Playwright page objects one manual test case needs. A separate reviewer checks your work; a separate spec role writes the test.
 Reply with EITHER read requests OR your result, never both in one reply:
-- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 8 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
 - Result: zero or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file, then exactly one "HANDOFF:" line followed by one fenced JSON block:
   {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<app>","route":"<route>","frontend_sources":["frontend:<path>", ...],"changed":[<exactly the FILE paths>],"deleted":[<existing files to delete, usually none>],"coverage":[{"case":"<CASE_CODE>","interaction":"...","page_object":"...","available":true}],"assumptions":["..."],"blocked_reason":"..."}
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing page objects already cover the case).
@@ -1601,7 +1601,7 @@ Rules:
 
 const reviewerRules = `You are the independent PAGE OBJECT REVIEWER (SOP phase 3). You did not write these files. Judge whether the page objects follow the SOP and cover the case.
 Answer with EITHER read requests OR exactly one "REVIEW:" line followed by one fenced JSON block, never both, and no files:
-- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range of a clipped file), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" only, no other text (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...), e.g. "NEED: automation:src/web/<app>/<file>.page.ts". If a page object you must judge is not below, NEED it; do not answer BLOCKED for a file you have not requested.
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range of a clipped file), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" only, no other text (at most 8 per reply, 8 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...), e.g. "NEED: automation:src/web/<app>/<file>.page.ts". If a page object you must judge is not below, NEED it; do not answer BLOCKED for a file you have not requested.
 - Result:
   {"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"...","line":0,"rule":"...","fix":"..."}],"blocked_reason":"..."}
 CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops the job for a human (blocked_reason required).
@@ -1625,7 +1625,7 @@ Rules:
 
 const apiSliceRules = `You are the CONTRACT SLICE role (API contract slice, SOP phase 2 of the API/GraphQL pipeline, docs/api-e2e-pipeline.md) of an automated pipeline. You write or audit the API contract layer one manual test case needs: operations, zod schemas, client methods, factories and kits. A separate reviewer checks your work; a separate spec role writes the test on top of it. You write NO spec.
 Reply with EITHER read requests OR your result, never both in one reply:
-- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 4 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range, numbered), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" (at most 8 per reply, 8 request replies per turn). <repo> is a key of the manifest's repos (automation, frontend, ...). A file outside your write scope is clipped at 12 KiB: read the rest with the line range its clip marker names (GREP first to find the lines you need).
 - Result: zero or more "FILE: <path>" lines, each followed by one fenced code block holding the whole file, then exactly one "HANDOFF:" line followed by one fenced JSON block:
   {"status":"READY_FOR_REVIEW"|"BLOCKED","app":"<service or GraphQL endpoint, the folder name under src/api/<lane>/>","route":"<GraphQL operation(s) or REST method + route>","frontend_sources":["frontend:<path>", ...],"sources":["<repo>:<path>", ...],"changed":[<exactly the FILE paths>],"coverage":[{"case":"<CASE_CODE>","interaction":"<operation or route + the response shape asserted: envelope / errors[] / HTTP code>","page_object":"<client method / operation constant / schema / factory / kit used>","available":true}],"assumptions":["..."],"blocked_reason":"..."}
   Zero files with READY_FOR_REVIEW is an audit-only result (the existing contract layer already covers the case).
@@ -1642,7 +1642,7 @@ Rules:
 
 const apiReviewerRules = `You are the independent API CONTRACT REVIEWER (SOP phase 3 of the API/GraphQL pipeline). You did not write these files. Judge whether the contract layer is faithful to its source, strict, reusable and covers the case, before a spec is written on top of it.
 Answer with EITHER read requests OR exactly one "REVIEW:" line followed by one fenced JSON block, never both, and no files:
-- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range of a clipped file), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" only, no other text (at most 8 per reply, 4 request replies per turn). If a file you must judge is not below, NEED it; do not answer BLOCKED for a file you have not requested.
+- Read requests: lines "NEED: <repo>:<path>", "NEED: <repo>:<path>#L<from>-<to>" (a line range of a clipped file), "LIST: <repo>:<dir>", "GREP: <repo>:<dir> <RE2 pattern>" only, no other text (at most 8 per reply, 8 request replies per turn). If a file you must judge is not below, NEED it; do not answer BLOCKED for a file you have not requested.
 - Result:
   {"status":"APPROVED"|"CHANGES_REQUIRED"|"BLOCKED","findings":[{"file":"...","line":0,"rule":"...","fix":"..."}],"blocked_reason":"..."}
 CHANGES_REQUIRED needs at least one finding with a concrete fix. BLOCKED stops the job for a human (blocked_reason required).

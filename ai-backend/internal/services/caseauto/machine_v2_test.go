@@ -964,7 +964,7 @@ func TestV2BudgetsAndCallCap(t *testing.T) {
 	}
 	r := newV2Rig(t, replies, nil)
 	_, err := r.m.Run(context.Background(), v2Job())
-	// Read budget: 4 request replies, then "budget spent", then a refused reply (slice_fixes).
+	// Read budget: 8 request replies, then "budget spent", then a refused reply (slice_fixes).
 	if err == nil || err.Error() != "slice could not produce a valid page object" {
 		t.Fatalf("%v", err)
 	}
