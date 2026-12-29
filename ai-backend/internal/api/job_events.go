@@ -113,6 +113,8 @@ func (r *Router) handleJobSub(w http.ResponseWriter, req *http.Request, jobID, s
 		r.handleJobConversation(w, req, jobID) // AI_CONVERSATIONS.md
 	case "gaos-fix":
 		r.handleJobGAOSFix(w, req, jobID)
+	case "complete":
+		r.handleJobComplete(w, req, jobID) // CASE_MANUAL_COMPLETE.md
 	default:
 		writeJSONError(w, http.StatusNotFound, "not found")
 	}
@@ -186,6 +188,10 @@ func (r *Router) handleJobEvents(w http.ResponseWriter, req *http.Request, jobID
 	}
 	if rep, ok := jobReportMap(job); ok {
 		out["report"] = rep
+	}
+	// CASE_MANUAL_COMPLETE.md §3: Set Complete preconditions and the last state (case_create only).
+	if mc := r.manualCompleteViewFor(ctx, d, *job); mc != nil {
+		out["manual_complete"] = mc
 	}
 	// CASE_AUTOMATION_AGENT.md §9/§10: the v2 machine's payload, for the job page and its
 	// approval card (absent for v1 jobs).

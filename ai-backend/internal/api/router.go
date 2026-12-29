@@ -317,6 +317,8 @@ type jobDetail struct {
 	CaseCode  string `json:"case_code,omitempty"`
 	ProductID int    `json:"product_id,omitempty"`
 	ElapsedMs int64  `json:"elapsed_ms"`
+	// ManualComplete is the Set Complete state of a case_create job (CASE_MANUAL_COMPLETE.md §3).
+	ManualComplete *manualCompleteView `json:"manual_complete,omitempty"`
 }
 
 // newJobDetail derives case_code and product_id from the payload and elapsed_ms as
@@ -362,7 +364,10 @@ func (r *Router) handleGetJob(w http.ResponseWriter, req *http.Request, jobID st
 		r.jobs.mu.RLock()
 		cp := *job
 		r.jobs.mu.RUnlock()
-		json.NewEncoder(w).Encode(newJobDetail(cp, time.Now().UTC()))
+		detail := newJobDetail(cp, time.Now().UTC())
+		// Set Complete: DB-only preconditions and the last state (CASE_MANUAL_COMPLETE.md §3).
+		detail.ManualComplete = r.manualCompleteViewFor(req.Context(), r.getDB(), cp)
+		json.NewEncoder(w).Encode(detail)
 		return
 	}
 
@@ -388,7 +393,10 @@ func (r *Router) handleGetJob(w http.ResponseWriter, req *http.Request, jobID st
 		return
 	}
 
-	json.NewEncoder(w).Encode(newJobDetail(jobFromDB, time.Now().UTC()))
+	detail := newJobDetail(jobFromDB, time.Now().UTC())
+	// Set Complete: DB-only preconditions and the last state (CASE_MANUAL_COMPLETE.md §3).
+	detail.ManualComplete = r.manualCompleteViewFor(req.Context(), db, jobFromDB)
+	json.NewEncoder(w).Encode(detail)
 }
 
 func (r *Router) handleListJobs(w http.ResponseWriter, req *http.Request) {

@@ -69,6 +69,11 @@ type conflictJob struct {
 	check    func(files []GeneratedFile, conflicts map[string]ConflictFile) error
 	policy   func(paths []string) string // the coding policy for paths ("" = none)
 	rerun    func(ctx context.Context) (rerunResult, error)
+	// noRerun skips the spec run after the merge (CASE_MANUAL_COMPLETE.md §5.2): Set Complete
+	// pushes a merge of a job whose spec never passed, so a passing re-run cannot gate it.
+	noRerun bool
+	// giveUp, when set, replaces conflictComment as the pull request comment of a give-up.
+	giveUp func(job Job, ws Workspace, reason string) string
 }
 
 // ConflictNote says how a conflict was resolved; the pull request body carries its text.
@@ -76,6 +81,8 @@ type ConflictNote struct {
 	Files []string
 	By    string // the model, "" when no reply was needed
 	Base  string
+	// NoRerun: the merge was pushed without a spec run (Set Complete, CASE_MANUAL_COMPLETE.md).
+	NoRerun bool
 }
 
 func (n *ConflictNote) String() string {
@@ -90,6 +97,10 @@ func (n *ConflictNote) String() string {
 		how += " resolved by " + n.By
 	} else {
 		how += " resolved automatically"
+	}
+	if n.NoRerun {
+		// Set Complete: the job's spec never passed, and the merge was not run on staging.
+		return how + "; the result was not run on staging (completed by hand). That merge was not reviewed by a person."
 	}
 	return how + " after the approval, and the spec passed again on the result. That merge was not reviewed by a person."
 }
@@ -170,6 +181,16 @@ func (m *Machine) resolveConflict(ctx context.Context, job Job, ws Workspace, r 
 		m.setPayload(ctx, job, "rebase_conflict", rec)
 		return nil, nil
 	}
+	if cj.noRerun {
+		// Set Complete: nothing was run, so there is no run result to record or adopt.
+		m.setPayload(ctx, job, "rebase_conflict", rec)
+		s.ev(ctx, "info", "conflict resolved, not run on staging (Set Complete); force-pushed "+job.Branch)
+		note := &ConflictNote{Files: s.paths, Base: ws.Base, NoRerun: true}
+		if s.rounds > 0 {
+			note.By = UpstreamName(m.LLM)
+		}
+		return note, nil
+	}
 	rec.Run = map[string]int{"passed": s.result.Passed, "failed": s.result.Failed, "skipped": s.result.Skipped}
 	m.setPayload(ctx, job, "rebase_conflict", rec)
 	s.result.adopt()
@@ -194,6 +215,10 @@ func (s *conflictSession) add(role, text, kind string) {
 
 // verify runs the spec on the merged branch before it is pushed.
 func (s *conflictSession) verify(ctx context.Context) error {
+	// Set Complete pushes the merge without a run (CASE_MANUAL_COMPLETE.md §5.2).
+	if s.cj.noRerun {
+		return nil
+	}
 	s.ev(ctx, "info", "running "+s.cj.specPath+" on the branch rebased onto origin/"+s.ws.Base)
 	res, err := s.cj.rerun(ctx)
 	if err != nil {

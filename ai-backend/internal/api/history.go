@@ -201,6 +201,12 @@ type historyBuild struct {
 	IsBlocked   bool                 `json:"is_blocked"`
 	GAOSFixSent bool                 `json:"gaos_fix_sent"`
 	GAOSURL     string               `json:"gaos_url,omitempty"`
+	// ManualComplete* (CASE_MANUAL_COMPLETE.md §6): the state and author of the last Set Complete
+	// ("interrupted" for a running record of a job that is not running), and whether a failed build
+	// has a spec and a recorded run, so the row links to the job page where the full check runs.
+	ManualCompleteState     string `json:"manual_complete_state,omitempty"`
+	ManualCompleteBy        string `json:"manual_complete_by,omitempty"`
+	ManualCompleteCandidate bool   `json:"manual_complete_candidate,omitempty"`
 	sums        []runhistory.StepSum // from job_events
 	lastAt      *time.Time           // the job's last event
 }
@@ -337,7 +343,11 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 		COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(j.result, '$.worker_id')), ''), JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.worker_id')), ''),
 		COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(j.result, '$.worker_name')), ''), JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.worker_name')), ''),
 		COALESCE(p.name, ''), COALESCE(t.epic_code, ''),
-		(SELECT c.id FROM ai_conversations c WHERE c.kind = 'job' AND c.ref = j.id COLLATE utf8mb4_general_ci AND c.archived_at IS NULL)
+		(SELECT c.id FROM ai_conversations c WHERE c.kind = 'job' AND c.ref = j.id COLLATE utf8mb4_general_ci AND c.archived_at IS NULL),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.manual_complete.state')), ''),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.manual_complete.by')), ''),
+		(j.type = 'case_create' AND j.status = 'failed' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.spec_path')), '') <> ''
+		  AND EXISTS (SELECT 1 FROM pw_runs pr WHERE pr.job_id COLLATE utf8mb4_general_ci = j.id COLLATE utf8mb4_general_ci AND pr.source = 'case-create'))
 		FROM job_runs j
 		LEFT JOIN products p ON p.id = `+jobPID+`
 		LEFT JOIN kb_test_cases t ON t.product_id = `+jobPID+` AND t.code = `+jobCase+
@@ -353,7 +363,8 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 		b := &historyBuild{Steps: []runhistory.StepMs{}}
 		var st, ct sql.NullTime
 		if err := rows.Scan(&b.ID, &b.Type, &b.Status, &b.Error, &b.CreatedAt, &st, &ct, &b.ProductID, &b.CaseCode, &b.BatchID,
-			&b.PRURL, &b.Outcome, &b.TriggeredBy, &b.TriggeredByName, &b.WorkerID, &b.WorkerName, &b.ProductName, &b.EpicCode, &b.ConversationID); err != nil {
+			&b.PRURL, &b.Outcome, &b.TriggeredBy, &b.TriggeredByName, &b.WorkerID, &b.WorkerName, &b.ProductName, &b.EpicCode, &b.ConversationID,
+			&b.ManualCompleteState, &b.ManualCompleteBy, &b.ManualCompleteCandidate); err != nil {
 			rows.Close()
 			historyInternal(w, "builds scan", err)
 			return
@@ -363,6 +374,10 @@ func (r *Router) historyBuilds(w http.ResponseWriter, req *http.Request, d *db.D
 		}
 		if ct.Valid {
 			b.CompletedAt = &ct.Time
+		}
+		// A running Set Complete record of a job another path ended reads as interrupted.
+		if b.ManualCompleteState == mcRunning && b.Status != string(jobStatusRunning) {
+			b.ManualCompleteState = mcInterrupted
 		}
 		if b.TriggeredByName == "" && b.TriggeredBy != "" {
 			needUsers[b.TriggeredBy] = struct{}{}

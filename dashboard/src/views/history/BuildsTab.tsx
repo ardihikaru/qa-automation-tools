@@ -266,7 +266,24 @@ export default function BuildsTab({
                           <span className={`badge whitespace-nowrap ${JOB_CHIP_CLASS[st] ?? 'bg-gray-100 text-gray-700'}`}>{st}</span>
                           {b.is_blocked && <span className="badge whitespace-nowrap bg-red-600 text-white">blocked</span>}
                           {b.gaos_fix_sent && <span className="badge whitespace-nowrap bg-indigo-100 text-indigo-800">GAOS</span>}
+                          {/* CASE_MANUAL_COMPLETE.md §6: completed by hand. */}
+                          {b.manual_complete_state === 'done' && (
+                            <span className="badge whitespace-nowrap bg-green-100 text-green-800" title={b.manual_complete_by ? `Set Complete oleh ${b.manual_complete_by}` : 'Set Complete'}>
+                              complete manual
+                            </span>
+                          )}
                         </div>
+                        {/* A failed build with a spec and a run: the job page holds the check, confirm and progress. */}
+                        {b.manual_complete_candidate && (
+                          <Link
+                            to={jobHref(b.id)}
+                            state={{ pid: b.product_id, code: b.case_code }}
+                            className="mt-1 block btn btn-secondary h-7 px-2 text-xs w-fit"
+                            aria-label={`Set Complete ${b.id}`}
+                          >
+                            Set Complete
+                          </Link>
+                        )}
                         {b.approval?.status === 'open' && answerable?.has(b.id) && onAnswer && (
                           <button
                             type="button"
