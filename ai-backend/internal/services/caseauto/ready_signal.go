@@ -80,6 +80,12 @@ func readyComment(job Job, result string) string {
 // readySignals runs after finalPR reported a ready pull request and before pr_url is recorded:
 // pr_state, then the labels, then the comment. Labels and comment are best effort.
 func (m *Machine) readySignals(ctx context.Context, job Job, ws Workspace, url, result string) {
+	m.readySignalsWith(ctx, job, ws, url, readyComment(job, result))
+}
+
+// readySignalsWith is readySignals with the ready comment given: Set Complete posts its own text
+// (CASE_MANUAL_COMPLETE.md §5.3).
+func (m *Machine) readySignalsWith(ctx context.Context, job Job, ws Workspace, url, comment string) {
 	m.setPayload(ctx, job, "pr_state", PRStateReady)
 	if l, ok := m.Repo.(PRLabeler); ok {
 		if err := l.LabelPR(ctx, ws, url, ReadyLabel); err != nil {
@@ -90,7 +96,7 @@ func (m *Machine) readySignals(ctx context.Context, job Job, ws Workspace, url, 
 	}
 	m.labelAssisted(ctx, job, ws, url)
 	if d, ok := m.Repo.(PRDrafter); ok {
-		if err := d.CommentPR(ctx, ws, url, m.Redact.Redact(readyComment(job, result))); err != nil {
+		if err := d.CommentPR(ctx, ws, url, m.Redact.Redact(comment)); err != nil {
 			m.prWarn(ctx, job, "the ready comment could not be added", err)
 		}
 	}

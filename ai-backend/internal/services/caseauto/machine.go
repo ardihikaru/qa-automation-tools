@@ -268,6 +268,9 @@ type Machine struct {
 	MaxCall         int
 	Now             func() time.Time
 	Sleep           func(ctx context.Context, d time.Duration) error
+	// onWarn, when set, sees every warn event (step, message) before it is stored; Set Complete
+	// keeps the last one as the reason of a failure (CASE_MANUAL_COMPLETE.md §5.3).
+	onWarn func(step, msg string)
 }
 
 // NewMachine returns a Machine with the production defaults.
@@ -301,6 +304,9 @@ func (m *Machine) sleep(ctx context.Context, d time.Duration) error {
 // ev writes one redacted, clipped event. A failing store never stops the job.
 func (m *Machine) ev(ctx context.Context, job Job, level, step, msg string) {
 	msg = Clip(m.Redact.Redact(msg), 1000)
+	if level == "warn" && m.onWarn != nil {
+		m.onWarn(step, msg)
+	}
 	if m.Events == nil {
 		return
 	}

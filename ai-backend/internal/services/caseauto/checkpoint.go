@@ -170,7 +170,12 @@ func (m *Machine) finalPR(ctx context.Context, job Job, ws Workspace, title stri
 				}
 				m.setPayload(ctx, job, "pr_state", PRStateDraft)
 				reason := Clip(m.Redact.Redact(err.Error()), 900)
-				if err := d.CommentPR(ctx, cp.ws, cp.prURL, m.Redact.Redact(conflictComment(job, cp.ws, reason))); err != nil {
+				// Set Complete has its own give-up text (CASE_MANUAL_COMPLETE.md §5.2).
+				comment := conflictComment(job, cp.ws, reason)
+				if cj.giveUp != nil {
+					comment = cj.giveUp(job, cp.ws, reason)
+				}
+				if err := d.CommentPR(ctx, cp.ws, cp.prURL, m.Redact.Redact(comment)); err != nil {
 					m.prWarn(ctx, job, "the conflict could not be commented on the pull request", err)
 				}
 				return cp.prURL, false, nil, nil

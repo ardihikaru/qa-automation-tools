@@ -31,6 +31,7 @@ import {
 } from './knowledge/api';
 import { JOB_CHIP_CLASS, jobChipStatus, jobHref } from './knowledge/CaseAutomation';
 import JobConversationCard from './conversations/JobConversationCard';
+import ManualCompleteCard from './ManualCompleteCard';
 import { AgentApprovalDetails, AgentCard } from './CaseAgentPanels';
 import { answerSourceLabel } from './history/api';
 import JobHistory from './knowledge/JobHistory';
@@ -492,6 +493,11 @@ export default function JobView() {
         <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
           {error} Retrying every {POLL_MS / 1000} s.
         </p>
+      )}
+
+      {/* CASE_MANUAL_COMPLETE.md: Set Complete of a failed case_create build. */}
+      {id && meta.manual_complete && (
+        <ManualCompleteCard jobId={id} status={meta.status} mc={meta.manual_complete} onStarted={() => setPoll((n) => n + 1)} />
       )}
 
       {(newerJob || prevJob) && (

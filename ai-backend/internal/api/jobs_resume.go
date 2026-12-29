@@ -41,6 +41,10 @@ type orphanFacts struct {
 	PRURL          string // payload.pr_url
 	PushReached    bool   // job_events has step push or pr
 	ApprovalStatus string // latest non-open case_approvals status of the job, "" = none
+	// ManualComplete: a Set Complete was running (payload.manual_complete.state = running);
+	// PrevError is the job's error before it (CASE_MANUAL_COMPLETE.md §4, Restart).
+	ManualComplete bool
+	PrevError      string
 }
 
 type orphanDecision struct {
@@ -59,6 +63,15 @@ func decideOrphan(f orphanFacts) orphanDecision {
 	case "case_run", "case_create":
 	default:
 		return orphanDecision{Action: orphanFail, Message: orphanBaseMsg}
+	}
+	// A Set Complete cut by the restart: back to failed with the job's own error, never completed
+	// or re-run (checked before the pr_url and push rules).
+	if f.Type == "case_create" && f.ManualComplete {
+		msg := f.PrevError
+		if msg == "" {
+			msg = orphanBaseMsg
+		}
+		return orphanDecision{Action: orphanFail, Message: msg}
 	}
 	if f.Type == "case_create" {
 		if f.PRURL != "" {
@@ -198,6 +211,11 @@ func (r *Router) resumeOrphan(ctx context.Context, rec *jobRecord) orphanAction 
 	if rec.Type == "case_create" {
 		step = caseauto.StepPrepare
 		f.PRURL, _ = rec.Payload["pr_url"].(string)
+		// A running Set Complete (CASE_MANUAL_COMPLETE.md §4).
+		if mc := manualCompleteRecord(rec.Payload); mc != nil && mc["state"] == mcRunning {
+			f.ManualComplete = true
+			f.PrevError, _ = mc["prev_error"].(string)
+		}
 		es := &caseauto.EventStore{DB: d, Redact: r.caseAuto.redact}
 		if p, err := es.Progress(ctx, rec.ID); err != nil {
 			// Unknown progress: never risk a second PR.
@@ -224,6 +242,14 @@ func (r *Router) resumeOrphan(ctx context.Context, rec *jobRecord) orphanAction 
 
 	switch dec.Action {
 	case orphanFail:
+		if f.ManualComplete {
+			// The Set Complete record says why it stopped; the job keeps its own error.
+			r.addJobEvent(rec.ID, "warn", caseauto.StepManualComplete, "backend restarted during Set Complete; the build stays failed")
+			r.setJobPayload(rec.ID, manualCompleteKey, mergeRecord(manualCompleteRecord(rec.Payload),
+				map[string]interface{}{"state": mcFailed, "reason": "backend restarted during Set Complete"}))
+			r.finishJob(rec.ID, jobStatusFailed, dec.Message, nil)
+			break
+		}
 		r.addJobEvent(rec.ID, "error", step, dec.Message)
 		r.finishJob(rec.ID, jobStatusFailed, dec.Message, nil)
 	case orphanComplete:

@@ -853,6 +853,25 @@ export interface JobEvents {
   codes?: Record<string, string> | null;
   /** v2 case_create only (CASE_AUTOMATION_AGENT.md section 10); absent for v1 jobs. */
   agent?: JobAgent | null;
+  /** case_create: whether Set Complete is allowed now and the state of the last one (CASE_MANUAL_COMPLETE.md). */
+  manual_complete?: ManualComplete;
+}
+/** Set Complete state of a case_create build (CASE_MANUAL_COMPLETE.md §3). */
+export interface ManualComplete {
+  /** True when every database precondition holds; the git host checks run on POST. */
+  allowed: boolean;
+  /** The first failing precondition (no_spec, no_run, case_busy, ...). */
+  code?: string;
+  /** Why it is not allowed, for a person. */
+  message?: string;
+  /** The last Set Complete: running, done, failed or interrupted. */
+  state?: 'running' | 'done' | 'failed' | 'interrupted';
+  /** Who pressed it last. */
+  by?: string;
+  /** When it was pressed (RFC3339). */
+  at?: string;
+  /** Why the last one failed. */
+  reason?: string;
 }
 /** One row of GET .../test-cases/{code}/jobs. */
 export interface CaseJob {
@@ -963,6 +982,8 @@ export const getJobEvents = (jobId: number | string, since: number, signal?: Abo
   api<JobEvents>(`/api/jobs/${enc(String(jobId))}/events?since=${since}`, { signal }).then((r) => ({ ...r, events: Array.isArray(r?.events) ? r.events : [] }));
 export const answerApproval = (jobId: number | string, decision: ApprovalDecision, text?: string) =>
   api<unknown>(`/api/jobs/${enc(String(jobId))}/approval`, json('POST', { decision, ...(text ? { text } : {}) }));
+/** POST /api/jobs/{id}/complete: start Set Complete on a failed case_create build (202; 409 with a code when refused). */
+export const completeJob = (jobId: number | string) => api<{ job_id: string }>(`/api/jobs/${enc(String(jobId))}/complete`, json('POST', {}));
 
 // ---- EPIC_AUTOMATION.md: automate an epic's planned cases, two at a time ----
 export type EpicCaseState = 'pending' | 'active' | 'awaiting_approval' | 'pr' | 'declined' | 'failed' | 'needs_person' | 'skipped';

@@ -44,6 +44,11 @@ export interface Build {
   linked_to?: string | null;
   is_blocked?: boolean;
   gaos_fix_sent?: boolean;
+  /** CASE_MANUAL_COMPLETE.md §6: the last Set Complete (running, done, failed, interrupted) and who pressed it. */
+  manual_complete_state?: string;
+  manual_complete_by?: string;
+  /** A failed case_create build with a spec and a recorded run: the job page decides whether Set Complete is allowed. */
+  manual_complete_candidate?: boolean;
   /** Read-only tokenized GAOS URL recorded when sent to GAOS. */
   gaos_url?: string;
 }
