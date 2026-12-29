@@ -101,7 +101,7 @@ func IsAPILane(lane string) bool { return lane == LaneREST || lane == LaneGraphQ
 // without "/" matches the base name at any depth (gitignore style); one with "/" is anchored at
 // the repo root. "**" spans directories, "*" and "?" stay inside one segment.
 var ProtectedFloor = []string{
-	"playwright.config.ts", "config/**", "src/fixtures/**", "src/api/core/**", "**/*.db.ts",
+	"playwright.config.ts", "config/**", "src/fixtures/**", "src/api/core/**",
 	".github/**", ".claude/**", ".qa-tool/**", "docs/**", "env/**", "mobile/**", "scripts/**",
 	"eslint.config.mjs", "tsconfig*.json", "package.json", "package-lock.json", "bun.lock",
 	".gitignore", ".prettierrc*", ".prettierignore", "AGENTS.md", "CLAUDE.md",
@@ -221,8 +221,8 @@ type GuardScope struct {
 
 // WriteGuard is the stateless part of §6.2: rel must be a clean repo path ending in .ts, at most
 // 20 KiB, not protected, and inside what role may create or modify (slice: src/web/<app>/**;
-// spec: the case spec, tests/<web|api/rest>/<module>/** helpers, src/data/**, src/api/<dir>/**
-// except *.db.ts). It does not know which files existed at prepare or were served in full;
+// spec: the case spec, tests/<web|api/rest>/<module>/** helpers, src/data/**, src/api/<dir>/**).
+// A *.db.ts file is read-only towards the database (dbWriteRe, sqlWriteRe). It does not know which files existed at prepare or were served in full;
 // CheckReply adds those rules. The repo adapter calls it again before every write.
 func WriteGuard(role, rel string, size int, g GuardScope) error {
 	return writeGuard(role, rel, size, g)
@@ -318,7 +318,7 @@ func writeGuard(role, rel string, size int, g GuardScope) error {
 
 // contractSliceGuard is the contract slice's write scope on an API lane: the lane's contract
 // folder below a service or endpoint (src/api/rest/<service>/**, src/api/graphql/<endpoint>/**)
-// and src/data/**. src/api/core/** and *.db.ts stay on the protected floor.
+// and src/data/**. src/api/core/** stays on the protected floor; *.db.ts helpers are writable.
 func contractSliceGuard(rel, lane string) error {
 	dir := "src/api/" + lane + "/"
 	switch {
@@ -1300,6 +1300,14 @@ func CheckSource(rel, content string, old *string, allowedHosts []string) error 
 	return checkSource(rel, content, old, checkedLines(old, content), allowedHosts)
 }
 
+// Write markers refused in the added lines of a *.db.ts file (§6.4).
+var (
+	// dbWriteRe matches the harness's guarded write helper, also when imported under an alias.
+	dbWriteRe = regexp.MustCompile(`\bdbWrite\b`)
+	// sqlWriteRe matches the opening words of a DML or DDL statement, also across lines.
+	sqlWriteRe = regexp.MustCompile(`(?i)\b(INSERT\s+(IGNORE\s+)?INTO|REPLACE\s+INTO|DELETE\s+FROM|UPDATE\s+[\w.` + "`" + `]+\s+(\w+\s+)?SET|TRUNCATE\s+TABLE|(DROP|ALTER|CREATE)\s+TABLE)\b`)
+)
+
 // checkSource is CheckSource with the judged lines given (checked, indexed like
 // strings.Split(content, "\n")).
 func checkSource(rel, content string, old *string, checked []bool, allowedHosts []string) error {
@@ -1312,6 +1320,10 @@ func checkSource(rel, content string, old *string, checked []bool, allowedHosts 
 		if err := checkProcessUse(rel, content, *old, checked); err != nil {
 			return err
 		}
+	}
+	// A DB helper only reads: what the role adds must neither call the write harness nor carry DML/DDL.
+	if strings.HasSuffix(rel, ".db.ts") && (matchesChecked(dbWriteRe, content, checked) || matchesChecked(sqlWriteRe, content, checked)) {
+		return fmt.Errorf("%s: a DB helper is read-only: use dbSelect with SELECT, never dbWrite or a write statement", rel)
 	}
 	if matchesChecked(dynImportRe, content, checked) {
 		return fmt.Errorf("%s: dynamic import and require are not allowed", rel)

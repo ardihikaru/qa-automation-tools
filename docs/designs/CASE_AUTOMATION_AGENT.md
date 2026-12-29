@@ -140,10 +140,11 @@ Conversation messages are visible to every `canVerify` user regardless of produc
 | Role | May create | May modify (existing at `prepare`) |
 |---|---|---|
 | `slice` | `src/web/<app>/**/*.ts` | `src/web/<app>/**/*.ts`, including `src/web/<app>/<app>.app.ts` |
-| `spec` | the case spec (`PathRe`); `tests/<web\|api/rest>/<module>/**/*.ts` helpers; `src/data/**/*.ts`; `src/api/<app>/**/*.ts` except `*.db.ts` | **nothing** except files this job created |
+| `spec` | the case spec (`PathRe`); `tests/<web\|api/rest>/<module>/**/*.ts` helpers; `src/data/**/*.ts`; `src/api/<app>/**/*.ts` | **nothing** except files this job created |
 
 * `<app>` comes from the app map and must be the app of the case's route; a `src/web/**` path of another app is refused.
-* **Protected floor** (never writable by a role; `manifest.protected` adds to it): `playwright.config.ts`, `config/**`, `src/fixtures/**`, `src/api/core/**`, `**/*.db.ts`, `.github/**`, `.claude/**`, `.qa-tool/**`, `docs/**`, `env/**`, `mobile/**`, `scripts/**`, `eslint.config.mjs`, `tsconfig*.json`, `package.json`, `package-lock.json`, `bun.lock`, `.gitignore`, `.prettierrc*`, `.prettierignore`, `AGENTS.md`, `CLAUDE.md`. A role that needs one answers `BLOCKED` with `protected: <file>: <why>`.
+* **Protected floor** (never writable by a role; `manifest.protected` adds to it): `playwright.config.ts`, `config/**`, `src/fixtures/**`, `src/api/core/**`, `.github/**`, `.claude/**`, `.qa-tool/**`, `docs/**`, `env/**`, `mobile/**`, `scripts/**`, `eslint.config.mjs`, `tsconfig*.json`, `package.json`, `package-lock.json`, `bun.lock`, `.gitignore`, `.prettierrc*`, `.prettierignore`, `AGENTS.md`, `CLAUDE.md`. A role that needs one answers `BLOCKED` with `protected: <file>: <why>`.
+* **DB helpers** (`*.db.ts`): writable like the rest of the contract layer (contract slice; spec role only without one), but read-only towards the database: an added line may not use `dbWrite` or carry a DML/DDL statement (§6.4). This is a text check, not an SQL parser; `db.py` stays the runtime guard. `manifest.protected` may protect them again.
 * **Insert-only exception**: the spec role may extend `src/fixtures/api.fixtures.ts` (to expose a contract client on its host fixture, AGENTS.md §5.11) by **adding lines only**: every original line must stay, unchanged and in order (`OnlyInserted`); the file must be served in full first; an added import may name only a contract file (`@api/rest/…`, `@api/graphql/…`, `@data/…`) and the import deny floor still applies. A `manifest.protected` pattern matching the file wins and keeps it protected.
 * **No blind rewrites**: rewriting an existing file with `FILE:` requires that this role conversation was served it unclipped (`servedFull`); an existing file over 20 KiB cannot be rewritten. Extending an existing file with `INSERT:` (§6.5) is not a rewrite: it needs neither a full read nor a small file. Violations are refused replies.
 * Every file: `.ts`, ≤ 20 KiB, UTF-8, inside the worktree after `realpath`; ≤ 6 files per reply, ≤ 60 KiB in total. For an `INSERT:` file the 20 KiB and 60 KiB count the added bytes only.
@@ -168,6 +169,7 @@ All v1 `forbidden` patterns, the dynamic-import rule and the literal-host rule, 
 
 | Kind | Refused |
 |---|---|
+| DB helper (`*.db.ts`) | `dbWrite`; `INSERT INTO`, `REPLACE INTO`, `DELETE FROM`, `UPDATE … SET`, `TRUNCATE TABLE`, `DROP/ALTER/CREATE TABLE` |
 | every file | any `process.env` (v2 files get configuration only through fixtures and existing helpers); `.only/.skip/.fixme/.fail/.slow` (unchanged v1 regex); `waitForTimeout`; `setTimeout(`; `force: true` |
 | spec (`tests/**`) | in a web spec: `page.locator(`, `page.getBy`, `page.$(`, `request.(get\|post\|put\|patch\|delete\|fetch)(`; a file that calls a factory or a `create*` client method without any `cleanup.add(` |
 | page object (`src/web/**`) | `expect(` outside a method named `expectLoaded`; `xpath=` or a selector string starting with `//`; `.nth(`/`.first()`/`.last()` without a `// why:` comment on the same or previous line |

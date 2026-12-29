@@ -111,7 +111,7 @@ func TestPoolRepoV2AdapterGuards(t *testing.T) {
 		{caseauto.RoleSlice, "tests/web/ab/TC-AB-001.spec.ts"},
 		{caseauto.RoleSpec, "playwright.config.ts"},
 		{caseauto.RoleSpec, "src/fixtures/web.fixtures.ts"},
-		{caseauto.RoleSpec, "src/api/sut/users.db.ts"},
+		{caseauto.RoleSpec, "src/api/core/users.db.ts"},
 		{caseauto.RoleSpec, "docs/test-catalog/e.md"},
 		{caseauto.RoleSpec, ".qa-tool/case-agent.json"},
 		{caseauto.RoleSpec, "tests/web/ab/TC-AB-002.spec.ts"},

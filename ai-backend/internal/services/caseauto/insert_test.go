@@ -174,12 +174,12 @@ func TestCheckReplyInsertLargeFile(t *testing.T) {
 }
 
 func TestCheckReplyInsertScope(t *testing.T) {
-	const dbPath = "src/api/graphql/sut-backend/user/user.db.ts"
+	const corePath = "src/api/core/http.ts"
 	const fixture = "src/fixtures/base.fixtures.ts"
-	files := map[string]string{dbPath: "export const a = 1;\n", fixture: "export const a = 1;\n", bigKitPath: "export const a = 1;\n"}
+	files := map[string]string{corePath: "export const a = 1;\n", fixture: "export const a = 1;\n", bigKitPath: "export const a = 1;\n"}
 	add := []string{"export const b = 2;"}
-	// The protected floor still wins: *.db.ts and src/fixtures/** are never extended.
-	for _, p := range []string{dbPath, fixture} {
+	// The protected floor still wins: src/api/core/** and src/fixtures/** are never extended.
+	for _, p := range []string{corePath, fixture} {
 		if err := CheckReply([]GeneratedFile{resolved(t, p, files[p], []string{"export const a = 1;"}, add)}, contractWC(files)); err == nil || !strings.Contains(err.Error(), "protected") {
 			t.Errorf("%s: %v", p, err)
 		}
@@ -238,9 +238,9 @@ func TestV2GQLContractSliceInsertsIntoLargeKit(t *testing.T) {
 	slice := strings.Replace(sliceReply(StatusReadyForReview, map[string]string{gqlOps: goodOps}),
 		`"changed":["`+gqlOps+`"]`, `"changed":["`+gqlOps+`","`+bigKitPath+`"]`, 1)
 	slice = insertBlock(bigKitPath, anchor, []string{method}) + slice
-	// First an INSERT into a protected *.db.ts file: refused before the file is read, then the
+	// First an INSERT into a protected src/api/core file: refused before the file is read, then the
 	// valid reply.
-	bad := strings.ReplaceAll(slice, bigKitPath, "src/api/graphql/sut-backend/user/user.db.ts")
+	bad := strings.ReplaceAll(slice, bigKitPath, "src/api/core/http.ts")
 	r := newV2Rig(t, []string{bad, slice, reviewReply(StatusApproved, 0), reply(gqlSpecPath, goodGQLSpec())}, []RunResult{passedN(1)})
 	writeTree(t, r.repo.dir, map[string]string{
 		ManifestPath:                 apiManifestV2,
@@ -258,7 +258,7 @@ func TestV2GQLContractSliceInsertsIntoLargeKit(t *testing.T) {
 	if !strings.Contains(string(got), method) || OnlyInserted(kit, string(got)) != nil || len(got) <= MaxWriteFileBytes {
 		t.Fatalf("the kit on disk (%d bytes) was not extended in place", len(got))
 	}
-	if all := r.ev.all(); !strings.Contains(all, "extending "+bigKitPath) || !strings.Contains(all, "protected: src/api/graphql/sut-backend/user/user.db.ts") {
+	if all := r.ev.all(); !strings.Contains(all, "extending "+bigKitPath) || !strings.Contains(all, "protected: src/api/core/http.ts") {
 		t.Fatalf("no insert write event or no protected refusal:\n%s", all)
 	}
 	review := r.llm.calls[2][0].Content

@@ -123,9 +123,9 @@ func TestWriteGuardTable(t *testing.T) {
 	}
 	refused := map[string][]string{
 		RoleSlice: {"src/web/other/login.page.ts", "src/web/app/login.page.js", "tests/web/app/a.ts", "src/data/x.ts",
-			"src/web/app/legacy/old.ts", "src/web/app/../other/a.ts", "/src/web/app/a.ts", "src/web/app/x.db.ts"},
+			"src/web/app/legacy/old.ts", "src/web/app/../other/a.ts", "/src/web/app/a.ts"},
 		RoleSpec: {"tests/web/app/TC-APP-002.spec.ts", "tests/web/app/other.spec.ts", "tests/web/app/x.test.ts",
-			"src/api/core/http.ts", "src/api/patient/patient.db.ts", "src/api/client.ts", "src/web/app/login.page.ts",
+			"src/api/core/http.ts", "src/api/client.ts", "src/web/app/login.page.ts",
 			"src/fixtures/web.fixtures.ts", "config/env.ts", "playwright.config.ts", "tests/graphql/x/a.ts",
 			"tests/web/a.ts", ".qa-tool/x.ts", "docs/x.ts", "scripts/x.ts", "src/data/secretData.ts",
 			// a feature folder is not an app: the web projects only run tests/web/<app>/
@@ -179,7 +179,7 @@ func TestWriteGuardTable(t *testing.T) {
 
 func TestProtectedFloor(t *testing.T) {
 	yes := []string{"playwright.config.ts", "config/env.ts", "config/a/b.json", "src/fixtures/web.fixtures.ts", "src/api/core/http.ts",
-		"src/api/x/patient.db.ts", "a/b/c.db.ts", ".github/workflows/ci.yml", ".claude/rules/learned-x.md", ".qa-tool/case-agent.json",
+		".github/workflows/ci.yml", ".claude/rules/learned-x.md", ".qa-tool/case-agent.json",
 		"docs/test-catalog/epic.md", "env/staging.env", "mobile/a.ts", "scripts/x.mjs", "eslint.config.mjs", "tsconfig.json",
 		"tsconfig.build.json", "package.json", "sub/package.json", "package-lock.json", "bun.lock", ".gitignore", ".prettierrc",
 		".prettierrc.json", ".prettierignore", "AGENTS.md", "CLAUDE.md"}
