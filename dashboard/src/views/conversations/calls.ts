@@ -31,7 +31,25 @@ export interface LLMCall {
   callId: string;
   /** ai-manager request-reply requests of this call, oldest first (one per fallback step). */
   requests: LLMRequest[];
+  /** UTF-8 size of the messages this call added to the prompt (the part shown under Prompt). */
+  promptBytes: number;
+  /** UTF-8 size of the whole prompt the model received: every earlier message plus the new ones. */
+  contextBytes: number;
+  /** Sum of the recorded sizes of the attachments that were sent (only read results record one). */
+  attachmentBytes: number;
+  /** True when at least one sent attachment records its size, so attachmentBytes means something. */
+  attachmentBytesKnown: boolean;
+  /** UTF-8 size of the answer or failure note; 0 when none is stored. */
+  answerBytes: number;
 }
+
+/** Shared encoder: counts bytes as the backend stores them (UTF-8), not UTF-16 string length. */
+const encoder = new TextEncoder();
+
+/** UTF-8 size of the given messages' content, summed. */
+export const messageBytes = (messages: ConvMessage[]) =>
+  // Each message is measured on its own; the backend stores them as separate rows.
+  messages.reduce((sum, m) => sum + encoder.encode(m.content).length, 0);
 
 /** The request-reply status of a call: its latest request's, or "" when none was recorded. */
 export const callStatus = (call: LLMCall) => call.requests[call.requests.length - 1]?.status ?? '';
@@ -112,6 +130,8 @@ export function groupCalls(messages: ConvMessage[], requests: LLMRequest[] = [])
   // Requests by call ID, in the order the backend recorded them.
   const byCall = new Map<string, LLMRequest[]>();
   for (const r of requests) byCall.set(r.call_id, [...(byCall.get(r.call_id) ?? []), r]);
+  // Running UTF-8 size of every message stored before the current call (its prompt context).
+  let earlierBytes = 0;
   const calls: LLMCall[] = groups.map((group, i) => {
     const last = group[group.length - 1];
     const outcome = isOutcome(last) ? last : null;
@@ -119,12 +139,51 @@ export function groupCalls(messages: ConvMessage[], requests: LLMRequest[] = [])
     const callId = group.find((m) => m.call_id)?.call_id ?? '';
     const own = (callId && byCall.get(callId)) || [];
     byCall.delete(callId);
-    return { n: i + 1, sent, outcome, attachments: listAttachments(sent), rebuilt: sent.some((m) => m.kind === 'rebuilt'), callId, requests: own };
+    const attachments = listAttachments(sent);
+    const rebuilt = sent.some((m) => m.kind === 'rebuilt');
+    // Only attachments whose content reached the model count towards the total.
+    const sized = attachments.filter((a) => wasSent(a) && a.bytes !== undefined);
+    const promptBytes = messageBytes(sent);
+    const answerBytes = outcome ? messageBytes([outcome]) : 0;
+    // A rebuilt call sends its own messages as the whole conversation; otherwise earlier ones ride along.
+    const contextBytes = rebuilt ? promptBytes : earlierBytes + promptBytes;
+    // The next call's context is this call's context plus its answer.
+    earlierBytes = contextBytes + answerBytes;
+    return {
+      n: i + 1,
+      sent,
+      outcome,
+      attachments,
+      rebuilt,
+      callId,
+      requests: own,
+      promptBytes,
+      contextBytes,
+      // Sum of the recorded sizes; 0 when none was recorded.
+      attachmentBytes: sized.reduce((sum, a) => sum + (a.bytes ?? 0), 0),
+      attachmentBytesKnown: sized.length > 0,
+      answerBytes,
+    };
   });
   // Requests whose call has no stored messages yet: the call is still running (or its exchange
   // was not stored). Shown after the stored calls, in submit order.
   for (const [callId, own] of byCall) {
-    calls.push({ n: calls.length + 1, sent: [], outcome: null, attachments: [], rebuilt: false, callId, requests: own });
+    // Nothing is stored for a running call yet, so its prompt, attachment and answer sizes are 0;
+    // its context is everything stored so far.
+    calls.push({
+      n: calls.length + 1,
+      sent: [],
+      outcome: null,
+      attachments: [],
+      rebuilt: false,
+      callId,
+      requests: own,
+      promptBytes: 0,
+      contextBytes: earlierBytes,
+      attachmentBytes: 0,
+      attachmentBytesKnown: false,
+      answerBytes: 0,
+    });
   }
   return calls;
 }

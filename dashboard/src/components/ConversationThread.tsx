@@ -297,6 +297,12 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
   const { outcome, sent, attachments } = call;
   // Refused and unreadable files are listed, but not counted as sent.
   const files = attachments.filter(wasSent).length;
+  // "3 file(s)", plus their total size when at least one size was recorded (read results only).
+  const filesText = `${files} file(s)${call.attachmentBytesKnown ? `, ${formatBytes(call.attachmentBytes)}` : ''}`;
+  // Tooltip of the prompt size: the new part is shown, the whole prompt sent is larger after call 1.
+  const promptHint = `New in this call: ${formatBytes(call.promptBytes)}. Whole prompt sent (with earlier messages): ${formatBytes(call.contextBytes)}.`;
+  // Tooltip of the attachment total: says which sizes it is made of.
+  const filesHint = call.attachmentBytesKnown ? 'Total size of the attachments that record one (read results)' : 'No attachment of this call records its size';
   const failed = outcome?.kind === 'error';
   // Request-reply status of the call ("" when ai-manager was not called in that mode).
   const status = callStatus(call);
@@ -325,7 +331,19 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
           {outcome ? (LABEL[outcome.kind] ?? outcome.kind) : running ? 'Waiting for the answer' : 'No answer stored'}
         </span>
         {status && <RequestBadge status={status} />}
-        {sent.length > 0 && <span className="tabular-nums">{files} file(s)</span>}
+        {/* Sizes of the call: prompt sent, attachments, answer. Text labels, never colour alone. */}
+        {sent.length > 0 && (
+          <span className="tabular-nums" title={promptHint}>
+            Prompt {formatBytes(call.promptBytes)}
+          </span>
+        )}
+        {sent.length > 0 && (
+          <span className="tabular-nums" title={filesHint}>
+            Attachments {filesText}
+          </span>
+        )}
+        {/* The answer size is only known once the answer is stored. */}
+        {outcome && <span className="tabular-nums">Answer {formatBytes(call.answerBytes)}</span>}
         <time dateTime={at} className="ml-auto">{fmtTime(at)}</time>
       </button>
       {open && (
@@ -340,13 +358,17 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
           {sent.length === 0 && !outcome && <p className="text-sm text-gray-500">The prompt and the answer are stored when the call finishes.</p>}
           {sent.length > 0 && (
           <section className="space-y-2">
-            <PartTitle>Attachments ({files})</PartTitle>
+            <PartTitle>Attachments ({filesText})</PartTitle>
             <AttachmentList items={attachments} />
           </section>
           )}
           {sent.length > 0 && (
           <section className="space-y-2">
-            <PartTitle>Prompt</PartTitle>
+            {/* New part first; the whole prompt sent differs from it only after the first call. */}
+            <PartTitle>
+              Prompt ({formatBytes(call.promptBytes)}
+              {call.contextBytes !== call.promptBytes && `, whole prompt sent ${formatBytes(call.contextBytes)}`})
+            </PartTitle>
             {/* The model always receives the whole conversation; only the new part is repeated here. */}
             {call.n > 1 && !call.rebuilt && <p className="text-xs text-gray-500">New in this call. The earlier messages of this conversation were sent along as context.</p>}
             <ol className="space-y-2">
@@ -359,7 +381,7 @@ function CallBlock({ call, conversationId, startOpen }: { call: LLMCall; convers
           )}
           {outcome && (
             <section className="space-y-2">
-              <PartTitle>Answer</PartTitle>
+              <PartTitle>Answer ({formatBytes(call.answerBytes)})</PartTitle>
               <ol>
                 <MessageBlock m={outcome} idPrefix={`c${conversationId}-${outcome.seq}-`} startOpen />
               </ol>
