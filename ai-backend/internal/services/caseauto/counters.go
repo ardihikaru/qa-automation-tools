@@ -141,9 +141,11 @@ func (c *Counters) Reset(name string) error {
 
 // Prompt size limits (§7.1 Prompt size).
 const (
-	MaxCallBytes       = 160 << 10 // one call's messages, after redaction
-	MaxRolePartsBytes  = 64 << 10  // parts 1-2 of a role's first prompt
-	MaxPromptFileBytes = 24 << 10  // each role prompt file
+	// NoSizeLimit is a size no prompt or read can reach; it switches a byte cap off.
+	NoSizeLimit        = 1 << 40
+	MaxCallBytes       = NoSizeLimit // one call's messages: not capped
+	MaxRolePartsBytes  = NoSizeLimit // parts 1-2 of a role's first prompt: not capped
+	MaxPromptFileBytes = 24 << 10    // each role prompt file
 )
 
 // Message kinds of the v2 conversations that the size rules know about.
@@ -164,14 +166,14 @@ type PromptPart struct {
 // AssembledPrompt is a role's first prompt.
 type AssembledPrompt struct {
 	Text string
-	// Cut names the always parts that were left out to stay under 64 KiB (for the warn event).
+	// Cut names the always parts that were left out to stay under MaxRolePartsBytes (for the warn event).
 	Cut []string
 }
 
 // AssembleRolePrompt builds a role's first prompt in the fixed §7.1 order: (1) the role's prompt
 // files, each clipped at 24 KiB; (2) the always sections in manifest order; (3) rest (the case,
 // fixtures, client docs, examples, learned policies, existing page objects; clipped by the
-// caller as v1 does). Parts 1-2 together stay ≤ 64 KiB: part 1 alone over 64 KiB is
+// caller as v1 does). Parts 1-2 together stay ≤ MaxRolePartsBytes (not capped today): part 1 alone over it is
 // ErrRolePromptTooLarge; otherwise always parts are dropped whole, the last one first, until
 // parts 1-2 fit, and named in Cut. The size counts the headers this function adds.
 func AssembleRolePrompt(promptFiles, always []PromptPart, rest string) (AssembledPrompt, error) {
