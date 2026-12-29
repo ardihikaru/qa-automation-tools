@@ -943,14 +943,7 @@ func TestV2ManifestRemovedAndInvalid(t *testing.T) {
 	if _, err := r.m.Run(context.Background(), v2Job()); err == nil || !strings.Contains(err.Error(), `no heading starts with "## 5."`) {
 		t.Fatalf("%v", err)
 	}
-	// A role prompt over 64 KiB.
-	r = newV2Rig(t, nil, nil)
-	writeTree(t, r.repo.dir, map[string]string{".claude/agents/e2e.md": strings.Repeat("x", 23<<10)})
-	writeTree(t, r.repo.dir, map[string]string{ManifestPath: strings.Replace(v2Manifest, `"spec": {"prompt": ["automation:.claude/agents/e2e.md"]}`,
-		`"spec": {"prompt": ["automation:.claude/agents/e2e.md", "automation:.claude/agents/e2e.md", "automation:.claude/agents/e2e.md"]}`, 1)})
-	if _, err := r.m.Run(context.Background(), v2Job()); err == nil || err.Error() != "role prompt too large (spec)" {
-		t.Fatalf("%v", err)
-	}
+
 }
 
 func TestV2NoAppAndV1Adapters(t *testing.T) {

@@ -73,26 +73,23 @@ func TestAssembleRolePrompt(t *testing.T) {
 	if !strings.Contains(got.Text, fmt.Sprintf("[clipped at 24 KiB of %d]", 30<<10)) || strings.Count(got.Text, "s") > 25<<10 {
 		t.Fatal("prompt file not clipped")
 	}
-	// 24 + 20 (a+b) + 20 (c) > 64 KiB: the last always section is cut and named.
-	if len(got.Cut) != 1 || got.Cut[0] != "automation:pipeline.md#7" || strings.Contains(got.Text, "ccc") {
+	// Parts 1-2 are not capped: every always section stays.
+	if len(got.Cut) != 0 || !strings.Contains(got.Text, "ccc") {
 		t.Fatalf("cut: %v", got.Cut)
 	}
 	if !strings.HasSuffix(got.Text, "CASE: TC-APP-001") {
 		t.Fatal("rest missing")
 	}
-	// Cut last first: when two must go, the last two go.
-	big := []PromptPart{{Name: "x1", Text: strings.Repeat("a", 30<<10)}, {Name: "x2", Text: strings.Repeat("b", 10<<10)}, {Name: "x3", Text: strings.Repeat("c", 10<<10)}}
-	got, err = AssembleRolePrompt(files, big, "")
-	if err != nil || len(got.Cut) != 2 || got.Cut[0] != "x3" || got.Cut[1] != "x2" {
-		t.Fatalf("cut order: %v %v", got.Cut, err)
-	}
-	// Part 1 over 64 KiB fails.
+	// A part 1 far beyond the old 64 KiB cap is accepted.
 	var many []PromptPart
-	for i := 0; i < 3; i++ {
+	// Six files of 23 KiB make a part 1 of about 138 KiB.
+	for i := 0; i < 6; i++ {
+		// Each file stays under the 24 KiB per-file clip.
 		many = append(many, PromptPart{Name: fmt.Sprintf("p%d", i), Text: strings.Repeat("p", 23<<10)})
 	}
-	if _, err := AssembleRolePrompt(many, nil, ""); !errors.Is(err, ErrRolePromptTooLarge) || err.Error() != "role prompt too large" {
-		t.Fatalf("role prompt too large: %v", err)
+	// Assembling must succeed now that the cap is off.
+	if _, err := AssembleRolePrompt(many, nil, ""); err != nil {
+		t.Fatalf("large role prompt: %v", err)
 	}
 }
 

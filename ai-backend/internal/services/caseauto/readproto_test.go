@@ -341,27 +341,24 @@ func TestReadBudgets(t *testing.T) {
 		t.Fatal("servedFull lost")
 	}
 
-	// 64 KiB served: a request that would pass it is refused, the next reply gets "budget spent".
+	// Served bytes are not capped: 70 KiB in one turn is served in full.
 	s2, dirs := readRig(t)
+	// Seven page objects of 10 KiB each.
 	big := map[string]string{}
 	for i := 0; i < 7; i++ {
 		big[fmt.Sprintf("src/web/app/p%d.page.ts", i)] = strings.Repeat("y", 10<<10)
 	}
 	writeTree(t, dirs["auto"], big)
+	// Ask for all of them in a single reply.
 	var r2 []ReadRequest
 	for i := 0; i < 7; i++ {
 		r2 = append(r2, need(fmt.Sprintf("automation:src/web/app/p%d.page.ts", i)))
 	}
-	a = s2.Answer(r2)
-	served := 0
-	for _, it := range a.Items {
-		served += it.Bytes
-	}
-	if served > MaxReadServedBytes || a.Items[6].Status != ReadStatusRefused || a.Items[5].Status != ReadStatusFull {
-		t.Fatalf("64 KiB cap: served %d, statuses %s %s", served, a.Items[5].Status, a.Items[6].Status)
-	}
-	if !strings.Contains(a.Items[6].Text, "64 KiB") {
-		t.Fatalf("refusal text: %q", a.Items[6].Text)
+	// Every item must be served, none refused.
+	for i, it := range s2.Answer(r2).Items {
+		if it.Status == ReadStatusRefused {
+			t.Fatalf("item %d refused: %q", i, it.Text)
+		}
 	}
 }
 

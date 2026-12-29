@@ -785,7 +785,7 @@ func (v *v2) addSource(rp RepoPath) {
 }
 
 // loadPrompts reads every role's prompt files and always sections, and checks that each role's
-// parts 1-2 fit (§7.1): a prompt over 64 KiB fails the job, cut always parts are a warn event.
+// parts 1-2 fit (§7.1): a prompt over MaxRolePartsBytes fails the job, cut always parts are a warn event.
 func (v *v2) loadPrompts(ctx context.Context) error {
 	sess := v.backendSession()
 	read := func(s string) (string, error) {
@@ -841,7 +841,7 @@ func (v *v2) loadPrompts(ctx context.Context) error {
 			return v.fail(ctx, StepContext, "%v", err)
 		}
 		if len(ap.Cut) > 0 {
-			v.ev(ctx, "warn", StepContext, fmt.Sprintf("the %s prompt leaves out %s (parts 1-2 over 64 KiB)", role, strings.Join(ap.Cut, ", ")))
+			v.ev(ctx, "warn", StepContext, fmt.Sprintf("the %s prompt leaves out %s (parts 1-2 over the size limit)", role, strings.Join(ap.Cut, ", ")))
 		}
 		v.prompts[role] = parts
 	}
