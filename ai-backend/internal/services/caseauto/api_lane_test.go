@@ -155,7 +155,7 @@ func TestLaneRules(t *testing.T) {
 		{RoleSlice, "src/api/graphql/x.ts", gql, false},
 		{RoleSlice, "src/api/rest/sut/x.client.ts", gql, false},
 		{RoleSlice, "src/api/core/graphql-client.ts", gql, false},
-		{RoleSlice, "src/api/graphql/sut-backend/logaudit/logaudit.db.ts", gql, false},
+		{RoleSlice, "src/api/graphql/sut-backend/logaudit/logaudit.db.ts", gql, true},
 		{RoleSlice, "src/web/sutfe/x.page.ts", gql, false},
 		{RoleSpec, gqlSpecPath, gql, true},
 		{RoleSpec, "tests/api/graphql/sut-backend/logaudit/helpers.ts", gql, true},
